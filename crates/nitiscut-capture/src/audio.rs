@@ -115,7 +115,7 @@ impl AudioSource for CpalAudioSource {
                                     samples: Arc::from(data),
                                 };
                                 if let Err(TrySendError::Full(_)) = tx.try_send(chunk) {
-                                    tracing::warn!("audio channel full; dropping PCM chunk");
+                                    tracing::trace!("audio channel full; dropping PCM chunk");
                                 }
                             },
                             err_fn,
@@ -140,7 +140,7 @@ impl AudioSource for CpalAudioSource {
                                     samples: Arc::from(converted),
                                 };
                                 if let Err(TrySendError::Full(_)) = tx.try_send(chunk) {
-                                    tracing::warn!("audio channel full; dropping PCM chunk");
+                                    tracing::trace!("audio channel full; dropping PCM chunk");
                                 }
                             },
                             err_fn,

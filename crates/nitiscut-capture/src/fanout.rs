@@ -134,14 +134,16 @@ impl FrameFanOut {
             self.metrics.motion_dropped.fetch_add(1, Ordering::Relaxed);
         }
 
-        // 3. Hardware recorder (high-capacity buffer; log if encoder/disk cannot keep up)
+        // 3. Hardware recorder (high-capacity buffer; log periodically if encoder/disk cannot keep up)
         if let Err(TrySendError::Full(_)) = self.recorder_tx.try_send(frame) {
             let drops = self
                 .metrics
                 .recorder_dropped
                 .fetch_add(1, Ordering::Relaxed)
                 + 1;
-            tracing::warn!(drops, "recorder channel full; dropping video frame");
+            if drops == 1 || drops.is_multiple_of(60) {
+                tracing::warn!(drops, "recorder channel full; dropping video frame");
+            }
         }
     }
 
