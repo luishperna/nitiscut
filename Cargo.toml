@@ -33,6 +33,11 @@ nitiscut-ui = { path = "crates/nitiscut-ui" }
 
 # Shared external dependencies
 anyhow = "1.0"
+cpal = "0.15"
+crossbeam-channel = "0.5"
+image = { version = "0.25", default-features = false }
+nokhwa = { version = "0.10", features = ["input-native"] }
+rayon = "1.10"
 slint = "1.9"
 slint-build = "1.9"
 thiserror = "2.0"
