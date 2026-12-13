@@ -119,6 +119,9 @@ pub fn build_recorder_args(
 
     args.extend(encoder.live_preset_args().iter().map(|s| (*s).to_owned()));
     args.extend([
+        // 1 keyframe per second so editor timeline scrubbing seeks in O(1) without long GOP decode
+        "-g".to_owned(),
+        profile.fps().to_string(),
         "-pix_fmt".to_owned(),
         "yuv420p".to_owned(),
         "-movflags".to_owned(),
