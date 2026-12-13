@@ -29,8 +29,7 @@ export component ProjectsView inherits Rectangle {
 
     VerticalLayout {
         padding: 32px;
-        spacing: 24px;
-        alignment: start;
+        spacing: 20px;
 
         // Header
         HorizontalLayout {
@@ -79,7 +78,7 @@ export component ProjectsView inherits Rectangle {
 
         // Quick Create New Project Bar
         Rectangle {
-            height: 62px;
+            height: 64px;
             border-radius: Theme.radius-md;
             background: Theme.surface;
             border-width: Theme.border-width;
@@ -88,73 +87,94 @@ export component ProjectsView inherits Rectangle {
             HorizontalLayout {
                 padding-left: Theme.spacing-md;
                 padding-right: Theme.spacing-md;
+                padding-top: 13px;
+                padding-bottom: 13px;
                 spacing: Theme.spacing-md;
-                alignment: space-between;
 
-                VerticalLayout {
+                Rectangle {
                     horizontal-stretch: 1;
-                    alignment: center;
+                    min-width: 260px;
+                    height: 38px;
+                    border-radius: Theme.radius-sm;
+                    background: Theme.code-bg;
+                    border-width: input.has-focus ? 2px : Theme.border-width;
+                    border-color: input.has-focus ? Theme.timeline-focus : Theme.border-strong;
 
-                    Rectangle {
-                        height: 36px;
+                    TouchArea {
+                        clicked => { input.focus(); }
+                    }
+
+                    if root.new-project-name == "" : Text {
+                        x: 12px;
+                        y: 0px;
+                        width: parent.width - 42px;
+                        height: parent.height;
+                        text: "Digite o nome do projeto...";
+                        color: Theme.ink-subtle;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+
+                    input := TextInput {
+                        x: 12px;
+                        y: 0px;
+                        width: parent.width - 42px;
+                        height: parent.height;
+                        text <=> root.new-project-name;
+                        color: Theme.ink;
+                        selection-background-color: Theme.timeline-focus;
+                        selection-foreground-color: Theme.accent-ink;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        single-line: true;
+                        accepted => {
+                            root.create-project(root.new-project-name);
+                        }
+                    }
+
+                    if root.new-project-name != "" : Rectangle {
+                        x: parent.width - 32px;
+                        y: 6px;
+                        width: 26px;
+                        height: 26px;
                         border-radius: Theme.radius-sm;
-                        background: Theme.code-bg;
-                        border-width: Theme.border-width;
-                        border-color: input.has-focus ? Theme.timeline-focus : Theme.border-strong;
+                        background: clear-touch.has-hover ? Theme.surface-hover : transparent;
 
-                        TouchArea {
-                            clicked => { input.focus(); }
-                        }
-
-                        if root.new-project-name == "" : Text {
-                            x: 12px;
-                            width: parent.width - 24px;
-                            height: parent.height;
-                            text: "Digite o nome do projeto (ex: Pintura Space Marine 4K)";
-                            color: Theme.ink-subtle;
-                            font-size: 12px;
+                        Text {
+                            text: "×";
+                            color: clear-touch.has-hover ? Theme.ink : Theme.ink-muted;
+                            font-size: 14px;
+                            horizontal-alignment: center;
                             vertical-alignment: center;
                         }
 
-                        input := TextInput {
-                            x: 12px;
-                            width: parent.width - 24px;
-                            height: parent.height;
-                            text <=> root.new-project-name;
-                            color: Theme.ink;
-                            selection-background-color: Theme.timeline-focus;
-                            selection-foreground-color: Theme.accent-ink;
-                            font-size: 13px;
-                            vertical-alignment: center;
-                            single-line: true;
-                            accepted => {
-                                root.create-project(root.new-project-name);
+                        clear-touch := TouchArea {
+                            clicked => {
+                                root.new-project-name = "";
+                                input.focus();
                             }
                         }
                     }
                 }
 
-                VerticalLayout {
-                    alignment: center;
-                    Rectangle {
-                        height: 34px;
-                        min-width: 148px;
-                        border-radius: Theme.radius-sm;
-                        background: create-touch.has-hover ? Theme.accent-hover : Theme.accent;
+                Rectangle {
+                    width: 152px;
+                    height: 38px;
+                    border-radius: Theme.radius-sm;
+                    background: create-touch.has-hover ? Theme.accent-hover : Theme.accent;
 
-                        Text {
-                            text: "+ Novo Projeto";
-                            color: Theme.accent-ink;
-                            font-size: 12px;
-                            font-weight: 700;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
+                    Text {
+                        text: "+ Novo Projeto";
+                        color: Theme.accent-ink;
+                        font-size: 12px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
 
-                        create-touch := TouchArea {
-                            clicked => {
-                                root.create-project(root.new-project-name);
-                            }
+                    create-touch := TouchArea {
+                        clicked => {
+                            root.create-project(root.new-project-name);
                         }
                     }
                 }
@@ -188,10 +208,30 @@ export component ProjectsView inherits Rectangle {
             }
         }
 
+        // Section label for saved projects
+        if root.projects.length > 0 : HorizontalLayout {
+            alignment: space-between;
+            height: 20px;
+            Text {
+                text: "Projetos Salvos (" + root.projects.length + ")";
+                color: Theme.ink;
+                font-size: 13px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            Text {
+                text: "Clique em um projeto para abrir";
+                color: Theme.ink-subtle;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+        }
+
         // Responsive Square-Card Grid
         if root.projects.length > 0 : grid-flick := Flickable {
             vertical-stretch: 1;
             horizontal-stretch: 1;
+            min-height: 220px;
 
             property <length> card-size: 204px;
             property <length> gap: 16px;
@@ -227,7 +267,6 @@ export component ProjectsView inherits Rectangle {
                         // Subtle center media badge
                         VerticalLayout {
                             alignment: center;
-                            spacing: 6px;
 
                             HorizontalLayout {
                                 alignment: center;
@@ -248,49 +287,6 @@ export component ProjectsView inherits Rectangle {
                                     }
                                 }
                             }
-
-                            Text {
-                                text: "MP4 · Pasta Local";
-                                color: Theme.ink-subtle;
-                                font-size: 10px;
-                                horizontal-alignment: center;
-                            }
-                        }
-
-                        // Top-right takes badge
-                        Rectangle {
-                            x: parent.width - self.width - 10px;
-                            y: 10px;
-                            height: 22px;
-                            border-radius: Theme.radius-sm;
-                            background: proj.has-takes ? Theme.highlight-soft : Theme.surface;
-                            border-width: Theme.border-width;
-                            border-color: proj.has-takes ? Theme.highlight : Theme.border-subtle;
-
-                            HorizontalLayout {
-                                padding-left: 8px;
-                                padding-right: 8px;
-                                spacing: 5px;
-                                alignment: center;
-
-                                VerticalLayout {
-                                    alignment: center;
-                                    Rectangle {
-                                        width: 5px;
-                                        height: 5px;
-                                        border-radius: 3px;
-                                        background: proj.has-takes ? Theme.highlight : Theme.ink-subtle;
-                                    }
-                                }
-
-                                Text {
-                                    text: proj.takes-label;
-                                    color: proj.has-takes ? Theme.highlight : Theme.ink-muted;
-                                    font-size: 10px;
-                                    font-weight: 600;
-                                    vertical-alignment: center;
-                                }
-                            }
                         }
                     }
 
@@ -300,42 +296,33 @@ export component ProjectsView inherits Rectangle {
                         background: Theme.border-subtle;
                     }
 
-                    // Square Card Footer (Project Title & Action Hint)
+                    // Square Card Footer (Project Name Only)
                     Rectangle {
-                        height: 64px;
+                        height: 52px;
                         background: transparent;
 
-                        VerticalLayout {
-                            padding: 12px;
-                            spacing: 4px;
-                            alignment: center;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            alignment: space-between;
+                            spacing: 6px;
 
                             Text {
                                 text: proj.name;
                                 color: Theme.ink;
                                 font-size: 13px;
                                 font-weight: 600;
+                                vertical-alignment: center;
                                 overflow: elide;
+                                horizontal-stretch: 1;
                             }
 
-                            HorizontalLayout {
-                                alignment: space-between;
-                                spacing: 6px;
-
-                                Text {
-                                    text: card-touch.has-hover ? "Abrir projeto" : proj.path-label;
-                                    color: card-touch.has-hover ? Theme.timeline-focus : Theme.ink-subtle;
-                                    font-size: 10px;
-                                    overflow: elide;
-                                    horizontal-stretch: 1;
-                                }
-
-                                Text {
-                                    text: "→";
-                                    color: card-touch.has-hover ? Theme.timeline-focus : Theme.ink-subtle;
-                                    font-size: 11px;
-                                    font-weight: 700;
-                                }
+                            Text {
+                                text: "→";
+                                color: card-touch.has-hover ? Theme.timeline-focus : Theme.ink-subtle;
+                                font-size: 12px;
+                                font-weight: 700;
+                                vertical-alignment: center;
                             }
                         }
                     }
