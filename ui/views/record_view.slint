@@ -3,6 +3,12 @@
 
 import { Theme } from "../theme.slint";
 
+export struct CameraProfileItem {
+    index: int,
+    label: string,
+    detail: string,
+}
+
 component StepperRow inherits Rectangle {
     in property <string> label;
     in property <string> value-text;
@@ -86,32 +92,6 @@ component StepperRow inherits Rectangle {
                 }
             }
         }
-    }
-}
-
-component ProfilePill inherits Rectangle {
-    in property <string> label;
-    in property <bool> selected;
-    callback clicked();
-
-    height: 26px;
-    horizontal-stretch: 1;
-    border-radius: Theme.radius-sm;
-    background: root.selected ? Theme.surface-active : (touch.has-hover ? Theme.surface-hover : Theme.code-bg);
-    border-width: Theme.border-width;
-    border-color: root.selected ? Theme.timeline-focus : Theme.border-subtle;
-
-    Text {
-        text: root.label;
-        color: root.selected ? Theme.ink : Theme.ink-muted;
-        font-size: 11px;
-        font-weight: root.selected ? 600 : 500;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-
-    touch := TouchArea {
-        clicked => { root.clicked(); }
     }
 }
 
@@ -385,11 +365,11 @@ export component RecordControlsBar inherits Rectangle {
 }
 
 export component RecordInspectorContent inherits VerticalLayout {
-    // 0 = 4K@60, 1 = 4K@30, 2 = 1080p@60, 3 = 1080p@30
+    in property <[CameraProfileItem]> camera-profiles;
     in-out property <int> selected-profile-index: 0;
-    in property <string> sensitivity-label: "8%";
-    in property <string> pre-roll-label: "2.0s";
-    in property <string> post-roll-label: "3.5s";
+    in property <string> sensitivity-label: "1%";
+    in property <string> pre-roll-label: "0.5s";
+    in property <string> post-roll-label: "1.5s";
 
     callback select-profile(int);
     callback adjust-sensitivity(int);
@@ -398,7 +378,7 @@ export component RecordInspectorContent inherits VerticalLayout {
 
     spacing: Theme.spacing-md;
 
-    // Capture Profile Card (up to 4K/60fps)
+    // Dynamic Hardware Camera Profiles Card (queried directly from camera)
     Rectangle {
         border-radius: Theme.radius-md;
         background: Theme.surface-elevated;
@@ -409,49 +389,74 @@ export component RecordInspectorContent inherits VerticalLayout {
             padding: Theme.spacing-md;
             spacing: Theme.spacing-sm;
 
-            Text {
-                text: "Perfil de Captura (MP4)";
-                color: Theme.ink;
-                font-size: 12px;
-                font-weight: 600;
-            }
-
             HorizontalLayout {
-                spacing: Theme.spacing-xs;
-                ProfilePill {
-                    label: "4K · 60fps";
-                    selected: root.selected-profile-index == 0;
-                    clicked => {
-                        root.selected-profile-index = 0;
-                        root.select-profile(0);
-                    }
+                alignment: space-between;
+                Text {
+                    text: "Resolução & FPS da Câmera";
+                    color: Theme.ink;
+                    font-size: 12px;
+                    font-weight: 600;
                 }
-                ProfilePill {
-                    label: "4K · 30fps";
-                    selected: root.selected-profile-index == 1;
-                    clicked => {
-                        root.selected-profile-index = 1;
-                        root.select-profile(1);
-                    }
+                Text {
+                    text: root.camera-profiles.length > 0 ? root.camera-profiles.length + " modos" : "...";
+                    color: Theme.ink-subtle;
+                    font-size: 10px;
+                    vertical-alignment: center;
                 }
             }
 
-            HorizontalLayout {
-                spacing: Theme.spacing-xs;
-                ProfilePill {
-                    label: "1080p · 60fps";
-                    selected: root.selected-profile-index == 2;
-                    clicked => {
-                        root.selected-profile-index = 2;
-                        root.select-profile(2);
+            if root.camera-profiles.length == 0 : Text {
+                text: "Detectando resoluções suportadas pela câmera...";
+                color: Theme.ink-subtle;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+
+            if root.camera-profiles.length > 0 : profiles-flick := Flickable {
+                height: Math.min(200px, root.camera-profiles.length * 32px);
+                content-width: self.width;
+                content-height: root.camera-profiles.length * 32px;
+
+                for prof[i] in root.camera-profiles : Rectangle {
+                    x: 0px;
+                    y: i * 32px;
+                    width: parent.width;
+                    height: 28px;
+                    border-radius: Theme.radius-sm;
+                    background: root.selected-profile-index == prof.index
+                        ? Theme.surface-active
+                        : (p-touch.has-hover ? Theme.surface-hover : Theme.code-bg);
+                    border-width: Theme.border-width;
+                    border-color: root.selected-profile-index == prof.index
+                        ? Theme.timeline-focus
+                        : Theme.border-subtle;
+
+                    HorizontalLayout {
+                        padding-left: Theme.spacing-sm;
+                        padding-right: Theme.spacing-sm;
+                        alignment: space-between;
+
+                        Text {
+                            text: prof.label;
+                            color: root.selected-profile-index == prof.index ? Theme.ink : Theme.ink-muted;
+                            font-size: 11px;
+                            font-weight: root.selected-profile-index == prof.index ? 600 : 500;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            text: prof.detail;
+                            color: root.selected-profile-index == prof.index ? Theme.timeline-focus : Theme.ink-subtle;
+                            font-size: 10px;
+                            vertical-alignment: center;
+                        }
                     }
-                }
-                ProfilePill {
-                    label: "1080p · 30fps";
-                    selected: root.selected-profile-index == 3;
-                    clicked => {
-                        root.selected-profile-index = 3;
-                        root.select-profile(3);
+
+                    p-touch := TouchArea {
+                        clicked => {
+                            root.selected-profile-index = prof.index;
+                            root.select-profile(prof.index);
+                        }
                     }
                 }
             }

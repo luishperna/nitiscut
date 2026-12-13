@@ -2,18 +2,19 @@
 // License: GPL-3.0-only
 
 import { Theme } from "../theme.slint";
-import { RecordInspectorContent } from "../views/record_view.slint";
+import { CameraProfileItem, RecordInspectorContent } from "../views/record_view.slint";
 import { ClipInspectorContent } from "clip_inspector.slint";
 
 export component InspectorShell inherits Rectangle {
-    in property <bool> open: true;
+    in-out property <bool> open: true;
     in property <int> active-mode: 0;
 
     // Record mode bindings (TASK-09)
+    in property <[CameraProfileItem]> camera-profiles;
     in-out property <int> selected-profile-index: 0;
-    in property <string> sensitivity-label: "8%";
-    in property <string> pre-roll-label: "2.0s";
-    in property <string> post-roll-label: "3.5s";
+    in property <string> sensitivity-label: "1%";
+    in property <string> pre-roll-label: "0.5s";
+    in property <string> post-roll-label: "1.5s";
 
     // Edit mode contextual/batch inspector bindings (TASK-11)
     in property <int> selected-count: 0;
@@ -36,8 +37,7 @@ export component InspectorShell inherits Rectangle {
     callback adjust-clip-volume(int);
     callback delete-selected-clips();
 
-    width: root.open ? 300px : 0px;
-    visible: root.open;
+    width: root.open ? 300px : 38px;
     background: Theme.surface;
     clip: true;
 
@@ -50,7 +50,58 @@ export component InspectorShell inherits Rectangle {
             background: Theme.border-subtle;
         }
 
-        VerticalLayout {
+        // Collapsed Rail (like a collapsible web sidebar — click anywhere to expand)
+        if !root.open : Rectangle {
+            horizontal-stretch: 1;
+            background: rail-touch.has-hover ? Theme.surface-elevated : Theme.surface;
+
+            rail-touch := TouchArea {
+                clicked => {
+                    root.open = true;
+                }
+            }
+
+            VerticalLayout {
+                padding-top: Theme.spacing-md;
+                padding-bottom: Theme.spacing-md;
+                spacing: Theme.spacing-md;
+                alignment: start;
+
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 26px;
+                        height: 26px;
+                        border-radius: Theme.radius-sm;
+                        background: rail-touch.has-hover ? Theme.surface-hover : Theme.surface-elevated;
+                        border-width: Theme.border-width;
+                        border-color: rail-touch.has-hover ? Theme.timeline-focus : Theme.border-strong;
+
+                        Text {
+                            text: "◂";
+                            color: rail-touch.has-hover ? Theme.timeline-focus : Theme.ink;
+                            font-size: 13px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: center;
+                    Text {
+                        text: "☰";
+                        color: rail-touch.has-hover ? Theme.ink : Theme.ink-muted;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+        }
+
+        // Expanded Inspector Panel
+        if root.open : VerticalLayout {
             horizontal-stretch: 1;
             padding: Theme.spacing-md;
             spacing: Theme.spacing-md;
@@ -69,21 +120,26 @@ export component InspectorShell inherits Rectangle {
                 }
 
                 Rectangle {
-                    width: 22px;
-                    height: 22px;
+                    width: 24px;
+                    height: 24px;
                     border-radius: Theme.radius-sm;
-                    background: close-area.has-hover ? Theme.surface-hover : transparent;
+                    background: close-area.has-hover ? Theme.surface-hover : Theme.surface-elevated;
+                    border-width: Theme.border-width;
+                    border-color: close-area.has-hover ? Theme.border-strong : Theme.border-subtle;
 
                     Text {
-                        text: "×";
-                        color: Theme.ink-muted;
-                        font-size: 14px;
+                        text: "▸";
+                        color: close-area.has-hover ? Theme.ink : Theme.ink-muted;
+                        font-size: 13px;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
 
                     close-area := TouchArea {
-                        clicked => { root.close-requested(); }
+                        clicked => {
+                            root.open = false;
+                            root.close-requested();
+                        }
                     }
                 }
             }
@@ -94,6 +150,7 @@ export component InspectorShell inherits Rectangle {
             }
 
             if root.active-mode == 1 : RecordInspectorContent {
+                camera-profiles: root.camera-profiles;
                 selected-profile-index <=> root.selected-profile-index;
                 sensitivity-label: root.sensitivity-label;
                 pre-roll-label: root.pre-roll-label;

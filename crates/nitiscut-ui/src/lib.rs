@@ -35,7 +35,8 @@ mod generated {
 }
 
 pub use generated::{
-    AudioClipItem, MainWindow, OverlayTrackItem, ProjectCardItem, Theme, TimelineClipItem,
+    AudioClipItem, CameraProfileItem, MainWindow, OverlayTrackItem, ProjectCardItem, Theme,
+    TimelineClipItem,
 };
 
 /// Errors emitted by the Slint presentation layer.
@@ -192,17 +193,11 @@ pub fn wire_record_controls(window: &MainWindow, command_tx: Option<Sender<Recor
 
     {
         let vm = Rc::clone(&vm);
-        let weak = window.as_weak();
         let tx = command_tx.clone();
         window.on_select_profile(move |idx| {
-            let mut state = vm.borrow_mut();
-            state.profile_index = idx;
-            let profile = RecordViewModel::profile_for_index(idx);
-            if let Some(win) = weak.upgrade() {
-                sync_record_vm(&win, &state);
-            }
+            vm.borrow_mut().profile_index = idx;
             if let Some(sender) = &tx {
-                let _ = sender.try_send(RecordCommand::SelectProfile(profile));
+                let _ = sender.try_send(RecordCommand::SelectProfileIndex(idx.max(0) as usize));
             }
         });
     }

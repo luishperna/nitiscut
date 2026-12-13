@@ -6,7 +6,7 @@ import { TitleBar } from "components/titlebar.slint";
 import { Viewport } from "components/viewport.slint";
 import { InspectorShell } from "components/inspector_shell.slint";
 import { ProjectsView, ProjectCardItem } from "views/projects_view.slint";
-import { RecordControlsBar } from "views/record_view.slint";
+import { CameraProfileItem, RecordControlsBar } from "views/record_view.slint";
 import { EditToolbar } from "components/edit_toolbar.slint";
 import { VoiceoverOverlay } from "components/voiceover_overlay.slint";
 import { ExportModal } from "components/export_modal.slint";
@@ -17,7 +17,7 @@ import {
     AudioClipItem,
 } from "components/timeline.slint";
 
-export { Theme, ProjectCardItem, TimelineClipItem, OverlayTrackItem, AudioClipItem }
+export { Theme, ProjectCardItem, CameraProfileItem, TimelineClipItem, OverlayTrackItem, AudioClipItem }
 
 export component MainWindow inherits Window {
     title: "NitisCut";
@@ -57,7 +57,8 @@ export component MainWindow inherits Window {
     in-out property <string> active-project-dir: "";
     in-out property <string> last-saved-label: "";
     in-out property <bool> last-saved-is-ok: false;
-    in-out property <int> selected-profile-index: 3;
+    in property <[CameraProfileItem]> camera-profiles;
+    in-out property <int> selected-profile-index: 0;
     in-out property <string> sensitivity-label: "1%";
     in-out property <string> pre-roll-label: "0.5s";
     in-out property <string> post-roll-label: "1.5s";
@@ -295,8 +296,9 @@ export component MainWindow inherits Window {
                 }
 
                 InspectorShell {
-                    open: root.inspector-open;
+                    open <=> root.inspector-open;
                     active-mode: root.active-mode;
+                    camera-profiles: root.camera-profiles;
                     selected-profile-index <=> root.selected-profile-index;
                     sensitivity-label: root.sensitivity-label;
                     pre-roll-label: root.pre-roll-label;

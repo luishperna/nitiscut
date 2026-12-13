@@ -20,6 +20,8 @@ pub enum RecordCommand {
     SetMotionAutoCut(bool),
     /// Change active capture profile (up to 4K/60fps).
     SelectProfile(CaptureProfile),
+    /// Select a profile by index from the camera's discovered hardware profiles list.
+    SelectProfileIndex(usize),
     /// Update motion detector configuration.
     UpdateMotionConfig(MotionConfig),
 }
@@ -64,6 +66,20 @@ impl RecordViewModel {
             2 => CaptureProfile::fhd_1080p_60(),
             _ => CaptureProfile::fhd_1080p_30(),
         }
+    }
+
+    /// Formats a human-readable `(short_label, resolution_detail)` pair for any camera profile.
+    #[must_use]
+    pub fn format_profile_item(profile: CaptureProfile) -> (String, String) {
+        let tier = match profile.height() {
+            2160.. => "4K".to_owned(),
+            1440..=2159 => "2K".to_owned(),
+            h => format!("{h}p"),
+        };
+        (
+            format!("{tier} · {}fps", profile.fps()),
+            format!("{}×{}", profile.width(), profile.height()),
+        )
     }
 
     /// Formats a viewport badge string for the active capture profile.
