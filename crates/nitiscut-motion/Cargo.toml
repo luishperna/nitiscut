@@ -11,5 +11,8 @@ description = "Parallel motion detection engine with pre-roll and post-roll stat
 workspace = true
 
 [dependencies]
+image.workspace = true
 nitiscut-domain.workspace = true
+rayon.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
