@@ -1,0 +1,154 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use nitiscut_domain::{
+    AspectRatio, AudioClip, CropFrame, DomainEvent, OverlayContent, OverlayItem, OverlayPosition,
+    PlaybackSpeed, TimecodeMs, VideoClip, VolumeLevel,
+};
+use nitiscut_editor::{EditorError, EditorSession};
+use std::path::PathBuf;
+
+fn make_clip(duration_ms: u64) -> VideoClip {
+    VideoClip::new(PathBuf::from("paint_4k.mp4"), 0, duration_ms).unwrap()
+}
+
+#[test]
+fn split_and_magnetic_delete_with_undo_redo_rf01_rf05() {
+    let mut editor = EditorSession::default();
+    editor.append_video_clip(make_clip(10_000));
+
+    // Split at 4s -> [0..4s] + [4s..10s]
+    editor.seek(TimecodeMs::new(4_000));
+    let event = editor.split_at_playhead().unwrap();
+    assert!(matches!(event, DomainEvent::ClipSplit { .. }));
+    assert_eq!(editor.timeline().base_track.len(), 2);
+
+    // Delete right half (auto-selected after split)
+    let del_event = editor.delete_selected_clips().unwrap();
+    assert!(matches!(del_event, DomainEvent::ClipsDeleted { .. }));
+    assert_eq!(editor.timeline().base_track.len(), 1);
+    assert_eq!(editor.timeline().total_duration_ms(), 4_000);
+
+    // Undo delete -> restores both clips (10s)
+    editor.undo().unwrap();
+    assert_eq!(editor.timeline().base_track.len(), 2);
+    assert_eq!(editor.timeline().total_duration_ms(), 10_000);
+
+    // Undo split -> back to 1 clip (10s)
+    editor.undo().unwrap();
+    assert_eq!(editor.timeline().base_track.len(), 1);
+
+    // Redo split -> 2 clips again
+    editor.redo().unwrap();
+    assert_eq!(editor.timeline().base_track.len(), 2);
+}
+
+#[test]
+fn batch_select_all_applies_speed_zoom_and_mute_to_all_clips_rf03_rf04() {
+    let mut editor = EditorSession::default();
+    let id1 = editor.append_video_clip(make_clip(4_000));
+    let id2 = editor.append_video_clip(make_clip(6_000));
+    let id3 = editor.append_video_clip(make_clip(2_000));
+
+    // Single clip edit (RF03)
+    editor.select_clip(id1).unwrap();
+    assert!(!editor.selection().is_batch());
+    editor.set_selected_muted(true).unwrap();
+    assert!(editor.timeline().base_track.clip(id1).unwrap().muted);
+    assert!(!editor.timeline().base_track.clip(id2).unwrap().muted);
+
+    // Select all (Ctrl+A, RF04)
+    let count = editor.select_all_clips();
+    assert_eq!(count, 3);
+    assert!(editor.selection().is_batch());
+
+    // Batch 2.0x speed halves total duration from 12s to 6s
+    let updated = editor
+        .set_selected_speed(PlaybackSpeed::new(2.0).unwrap())
+        .unwrap();
+    assert_eq!(updated, 3);
+    assert_eq!(editor.timeline().total_duration_ms(), 6_000);
+
+    // Batch vertical 9:16 crop + zoom
+    let crop_9x16 = CropFrame::new(1.25, 0.0, 0.0, AspectRatio::Vertical9x16).unwrap();
+    editor.set_selected_crop(crop_9x16).unwrap();
+    for id in [id1, id2, id3] {
+        assert_eq!(
+            editor.timeline().base_track.clip(id).unwrap().crop,
+            crop_9x16
+        );
+    }
+
+    // Undo batch crop restores identity crop on all 3 clips
+    editor.undo().unwrap();
+    assert_eq!(
+        editor.timeline().base_track.clip(id2).unwrap().crop,
+        CropFrame::identity()
+    );
+}
+
+#[test]
+fn overlay_stacking_order_and_dedicated_voiceover_track_rf06_rf07_rf08_rf10() {
+    let mut editor = EditorSession::default();
+    editor.append_video_clip(make_clip(15_000));
+
+    let text = OverlayItem::new(
+        0,
+        3_000,
+        OverlayPosition::centered(),
+        OverlayContent::Text {
+            text: "Layer 1".to_owned(),
+            font_size_px: 36,
+        },
+    )
+    .unwrap();
+    let img = OverlayItem::new(
+        1_000,
+        4_000,
+        OverlayPosition::centered(),
+        OverlayContent::Image {
+            source_path: PathBuf::from("badge.png"),
+        },
+    )
+    .unwrap();
+    let pip = OverlayItem::new(
+        2_000,
+        5_000,
+        OverlayPosition::centered(),
+        OverlayContent::PipVideo {
+            source_path: PathBuf::from("palette_cam.mp4"),
+            in_ms: 0,
+            out_ms: 5_000,
+            muted: true,
+        },
+    )
+    .unwrap();
+
+    editor.add_overlay_on_new_layer("Text", text);
+    editor.add_overlay_on_new_layer("Image", img);
+    editor.add_overlay_on_new_layer("PiP", pip);
+
+    let initial_order = editor.overlay_layer_ids();
+    assert_eq!(initial_order.len(), 3);
+
+    // Move bottom overlay layer (0) to top (2)
+    editor.reorder_overlay_layer(0, 2).unwrap();
+    let reordered = editor.overlay_layer_ids();
+    assert_eq!(reordered[2], initial_order[0]);
+    assert_eq!(reordered[0], initial_order[1]);
+
+    // Attach voiceover (RF08, RF10)
+    let vo = AudioClip::new(PathBuf::from("narration.wav"), 1_000, 8_000, true).unwrap();
+    let (vo_id, ev) = editor.attach_audio_clip(vo);
+    assert!(matches!(ev, Some(DomainEvent::VoiceoverAttached { .. })));
+    editor
+        .set_audio_clip_volume(vo_id, VolumeLevel::new(1.5).unwrap())
+        .unwrap();
+    assert_eq!(editor.timeline().audio_track.clips().len(), 1);
+
+    // Empty selection error guard
+    editor.clear_selection();
+    assert_eq!(
+        editor.delete_selected_clips(),
+        Err(EditorError::NoClipsSelected)
+    );
+}

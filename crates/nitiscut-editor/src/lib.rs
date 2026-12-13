@@ -1,11 +1,11 @@
 //! Editor application layer (use cases, batch selection, layer management, Undo/Redo).
 //!
-//! Full editing use cases for RF01, RF03–RF08 are implemented in TASK-05.
+//! Pure Rust application layer with zero dependency on Slint, hardware capture, or FFmpeg.
 
-/// Errors emitted by editor use cases.
-#[derive(Debug, thiserror::Error)]
-pub enum EditorError {
-    /// Wrapper for domain-level failures.
-    #[error(transparent)]
-    Domain(#[from] nitiscut_domain::DomainError),
-}
+pub mod error;
+pub mod selection;
+pub mod session;
+
+pub use error::EditorError;
+pub use selection::SelectionState;
+pub use session::EditorSession;

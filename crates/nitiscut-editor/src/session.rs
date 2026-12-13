@@ -1,0 +1,395 @@
+//! Editor application service (`EditorSession`) orchestrating magnetic timeline edits,
+//! contextual/batch operations (RF01, RF03–RF08, RF10), and Undo/Redo history.
+
+use crate::error::EditorError;
+use crate::selection::SelectionState;
+use nitiscut_domain::{
+    AudioClip, AudioClipId, ClipId, CropFrame, DomainError, DomainEvent, LayerId, OverlayId,
+    OverlayItem, PlaybackSpeed, TimecodeMs, Timeline, VideoClip, VolumeLevel,
+};
+use std::collections::HashSet;
+
+const DEFAULT_MAX_HISTORY: usize = 100;
+
+#[derive(Debug, Clone)]
+struct EditorSnapshot {
+    timeline: Timeline,
+    selection: SelectionState,
+    playhead: TimecodeMs,
+}
+
+/// Stateful application service for Edit mode (`[ Editar ]`).
+///
+/// Pure Rust with zero dependency on UI, capture hardware, or FFmpeg.
+#[derive(Debug)]
+pub struct EditorSession {
+    timeline: Timeline,
+    selection: SelectionState,
+    playhead: TimecodeMs,
+    undo_stack: Vec<EditorSnapshot>,
+    redo_stack: Vec<EditorSnapshot>,
+    max_history: usize,
+}
+
+impl Default for EditorSession {
+    fn default() -> Self {
+        Self::new(Timeline::new())
+    }
+}
+
+impl EditorSession {
+    /// Creates a new editing session wrapping an initial [`Timeline`].
+    #[must_use]
+    pub fn new(timeline: Timeline) -> Self {
+        Self {
+            timeline,
+            selection: SelectionState::new(),
+            playhead: TimecodeMs::ZERO,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            max_history: DEFAULT_MAX_HISTORY,
+        }
+    }
+
+    /// Read-only access to the current [`Timeline`].
+    #[must_use]
+    pub fn timeline(&self) -> &Timeline {
+        &self.timeline
+    }
+
+    /// Read-only access to the current [`SelectionState`].
+    #[must_use]
+    pub fn selection(&self) -> &SelectionState {
+        &self.selection
+    }
+
+    /// Current playhead position on the timeline.
+    #[must_use]
+    pub const fn playhead(&self) -> TimecodeMs {
+        self.playhead
+    }
+
+    /// Moves the playhead, clamping automatically to `[0, total_duration_ms]`.
+    pub fn seek(&mut self, position: TimecodeMs) {
+        let max_ms = self.timeline.total_duration_ms();
+        self.playhead = TimecodeMs::new(position.as_u64().min(max_ms));
+    }
+
+    /// Returns `true` if an undo step is available.
+    #[must_use]
+    pub fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    /// Returns `true` if a redo step is available.
+    #[must_use]
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
+    }
+
+    /// Appends a recorded `.mp4` clip to the magnetic base track (RF01, RF06).
+    pub fn append_video_clip(&mut self, clip: VideoClip) -> ClipId {
+        self.push_undo_snapshot();
+        let id = self.timeline.base_track.append_clip(clip);
+        self.selection.select_single(id);
+        tracing::debug!(?id, "appended video clip to magnetic base track");
+        id
+    }
+
+    /// Selects a single clip for contextual inspection (RF03).
+    pub fn select_clip(&mut self, id: ClipId) -> Result<(), EditorError> {
+        if self.timeline.base_track.clip(id).is_none() {
+            return Err(EditorError::Domain(DomainError::ClipNotFound(id)));
+        }
+        self.selection.select_single(id);
+        Ok(())
+    }
+
+    /// Toggles selection state for a clip.
+    pub fn toggle_clip_selection(&mut self, id: ClipId) -> Result<(), EditorError> {
+        if self.timeline.base_track.clip(id).is_none() {
+            return Err(EditorError::Domain(DomainError::ClipNotFound(id)));
+        }
+        self.selection.toggle(id);
+        Ok(())
+    }
+
+    /// Selects all clips on the magnetic base track simultaneously (`Ctrl+A`, RF04).
+    pub fn select_all_clips(&mut self) -> usize {
+        let all_ids: Vec<ClipId> = self
+            .timeline
+            .base_track
+            .clips()
+            .iter()
+            .map(|c| c.id)
+            .collect();
+        let count = all_ids.len();
+        self.selection.select_all(all_ids);
+        count
+    }
+
+    /// Clears the current clip selection.
+    pub fn clear_selection(&mut self) {
+        self.selection.clear();
+    }
+
+    /// Splits the clip under the current playhead without creating gaps (RF01, RF05).
+    pub fn split_at_playhead(&mut self) -> Result<DomainEvent, EditorError> {
+        let mut candidate = self.timeline.clone();
+        let (original_id, left_id, right_id) = candidate
+            .base_track
+            .split_at_timeline_ms(self.playhead.as_u64())?;
+
+        self.push_undo_snapshot();
+        self.timeline = candidate;
+        self.selection.select_single(right_id);
+
+        tracing::debug!(?original_id, ?left_id, ?right_id, "split clip at playhead");
+        Ok(DomainEvent::ClipSplit {
+            original_id,
+            left_id,
+            right_id,
+        })
+    }
+
+    /// Deletes all currently selected clips and closes gaps magnetically (RF01, RF03, RF04, RF05).
+    pub fn delete_selected_clips(&mut self) -> Result<DomainEvent, EditorError> {
+        if self.selection.is_empty() {
+            return Err(EditorError::NoClipsSelected);
+        }
+
+        let ids = self.selection.clip_ids();
+        self.push_undo_snapshot();
+        self.timeline.base_track.remove_clips(&ids);
+        self.selection.clear();
+        self.clamp_playhead();
+
+        tracing::debug!(
+            count = ids.len(),
+            "deleted selected clips with magnetic ripple"
+        );
+        Ok(DomainEvent::ClipsDeleted { deleted_ids: ids })
+    }
+
+    /// Reorders a clip on the magnetic base track without leaving gaps (RF01).
+    pub fn move_clip(&mut self, from_index: usize, to_index: usize) -> Result<(), EditorError> {
+        let mut candidate = self.timeline.clone();
+        candidate.base_track.move_clip(from_index, to_index)?;
+        self.push_undo_snapshot();
+        self.timeline = candidate;
+        Ok(())
+    }
+
+    /// Applies playback speed (`0.5x`–`4.0x`) to the selected clip(s) (RF03, RF04, RF05).
+    pub fn set_selected_speed(&mut self, speed: PlaybackSpeed) -> Result<usize, EditorError> {
+        self.mutate_selected_clips(|clip| clip.speed = speed)
+    }
+
+    /// Applies zoom/pan/aspect-ratio framing to the selected clip(s) (RF03, RF04, RF05).
+    pub fn set_selected_crop(&mut self, crop: CropFrame) -> Result<usize, EditorError> {
+        self.mutate_selected_clips(|clip| clip.crop = crop)
+    }
+
+    /// Applies audio volume level to the selected clip(s) (RF03, RF04, RF05).
+    pub fn set_selected_volume(&mut self, volume: VolumeLevel) -> Result<usize, EditorError> {
+        self.mutate_selected_clips(|clip| clip.volume = volume)
+    }
+
+    /// Mutes or unmutes the selected clip(s) (RF03, RF04, RF05).
+    pub fn set_selected_muted(&mut self, muted: bool) -> Result<usize, EditorError> {
+        self.mutate_selected_clips(|clip| clip.muted = muted)
+    }
+
+    /// Adds an overlay (Text, Image, or PiP Video) onto a new top-most layer above the base
+    /// video track (RF05, RF06, RF07).
+    pub fn add_overlay_on_new_layer(
+        &mut self,
+        layer_name: impl Into<String>,
+        item: OverlayItem,
+    ) -> DomainEvent {
+        self.push_undo_snapshot();
+        let (layer_id, overlay_id) = self.timeline.add_overlay_on_new_layer(layer_name, item);
+        tracing::debug!(?layer_id, ?overlay_id, "added overlay on new upper layer");
+        DomainEvent::OverlayAdded {
+            layer_id,
+            overlay_id,
+        }
+    }
+
+    /// Reorders an overlay layer in the strict bottom-to-top rendering stack (RF07).
+    pub fn reorder_overlay_layer(
+        &mut self,
+        from_index: usize,
+        to_index: usize,
+    ) -> Result<(), EditorError> {
+        let mut candidate = self.timeline.clone();
+        candidate.move_overlay_layer(from_index, to_index)?;
+        self.push_undo_snapshot();
+        self.timeline = candidate;
+        Ok(())
+    }
+
+    /// Removes an overlay item by ID (pruning empty layers automatically).
+    pub fn remove_overlay(&mut self, overlay_id: OverlayId) -> Result<OverlayItem, EditorError> {
+        let mut candidate = self.timeline.clone();
+        let removed = candidate.remove_overlay(overlay_id)?;
+        self.push_undo_snapshot();
+        self.timeline = candidate;
+        self.clamp_playhead();
+        Ok(removed)
+    }
+
+    /// Attaches an external audio clip or recorded voiceover to the dedicated bottom audio track
+    /// (RF08, RF10).
+    pub fn attach_audio_clip(&mut self, clip: AudioClip) -> (AudioClipId, Option<DomainEvent>) {
+        self.push_undo_snapshot();
+        let start_ms = clip.start_ms;
+        let duration_ms = clip.duration_ms();
+        let is_voiceover = clip.is_voiceover;
+        let id = self.timeline.audio_track.add_clip(clip);
+
+        let event = if is_voiceover {
+            Some(DomainEvent::VoiceoverAttached {
+                audio_clip_id: id,
+                start_ms,
+                duration_ms,
+            })
+        } else {
+            None
+        };
+
+        (id, event)
+    }
+
+    /// Removes an audio clip from the dedicated bottom audio track (RF08).
+    pub fn remove_audio_clip(&mut self, id: AudioClipId) -> Result<AudioClip, EditorError> {
+        let mut candidate = self.timeline.clone();
+        let removed = candidate.audio_track.remove_clip(id)?;
+        self.push_undo_snapshot();
+        self.timeline = candidate;
+        self.clamp_playhead();
+        Ok(removed)
+    }
+
+    /// Updates mute state on a specific clip in the dedicated audio track (RF08).
+    pub fn set_audio_clip_muted(
+        &mut self,
+        id: AudioClipId,
+        muted: bool,
+    ) -> Result<(), EditorError> {
+        if self.timeline.audio_track.clip_mut(id).is_none() {
+            return Err(EditorError::Domain(DomainError::AudioClipNotFound(id)));
+        }
+        self.push_undo_snapshot();
+        if let Some(clip) = self.timeline.audio_track.clip_mut(id) {
+            clip.muted = muted;
+        }
+        Ok(())
+    }
+
+    /// Updates volume level on a specific clip in the dedicated audio track (RF08).
+    pub fn set_audio_clip_volume(
+        &mut self,
+        id: AudioClipId,
+        volume: VolumeLevel,
+    ) -> Result<(), EditorError> {
+        if self.timeline.audio_track.clip_mut(id).is_none() {
+            return Err(EditorError::Domain(DomainError::AudioClipNotFound(id)));
+        }
+        self.push_undo_snapshot();
+        if let Some(clip) = self.timeline.audio_track.clip_mut(id) {
+            clip.volume = volume;
+        }
+        Ok(())
+    }
+
+    /// Reverts the last editing action.
+    pub fn undo(&mut self) -> Result<(), EditorError> {
+        let prev = self.undo_stack.pop().ok_or(EditorError::NothingToUndo)?;
+        let current = self.capture_snapshot();
+        self.redo_stack.push(current);
+        self.restore_snapshot(prev);
+        Ok(())
+    }
+
+    /// Reapplies the last undone editing action.
+    pub fn redo(&mut self) -> Result<(), EditorError> {
+        let next = self.redo_stack.pop().ok_or(EditorError::NothingToRedo)?;
+        let current = self.capture_snapshot();
+        self.undo_stack.push(current);
+        self.restore_snapshot(next);
+        Ok(())
+    }
+
+    /// Returns the IDs of all overlay layers in strict bottom-to-top order (RF07).
+    #[must_use]
+    pub fn overlay_layer_ids(&self) -> Vec<LayerId> {
+        self.timeline
+            .overlay_layers_bottom_to_top()
+            .iter()
+            .map(|l| l.id)
+            .collect()
+    }
+
+    fn mutate_selected_clips(
+        &mut self,
+        mut apply: impl FnMut(&mut VideoClip),
+    ) -> Result<usize, EditorError> {
+        if self.selection.is_empty() {
+            return Err(EditorError::NoClipsSelected);
+        }
+
+        let selected_ids: HashSet<ClipId> = self.selection.clip_ids().into_iter().collect();
+        self.push_undo_snapshot();
+
+        let mut updated = 0_usize;
+        for clip in self.timeline.base_track.clips_mut() {
+            if selected_ids.contains(&clip.id) {
+                apply(clip);
+                updated += 1;
+            }
+        }
+
+        self.clamp_playhead();
+        Ok(updated)
+    }
+
+    fn capture_snapshot(&self) -> EditorSnapshot {
+        EditorSnapshot {
+            timeline: self.timeline.clone(),
+            selection: self.selection.clone(),
+            playhead: self.playhead,
+        }
+    }
+
+    fn restore_snapshot(&mut self, snapshot: EditorSnapshot) {
+        self.timeline = snapshot.timeline;
+        self.selection = snapshot.selection;
+        self.playhead = snapshot.playhead;
+        let valid_ids: HashSet<ClipId> = self
+            .timeline
+            .base_track
+            .clips()
+            .iter()
+            .map(|c| c.id)
+            .collect();
+        self.selection.retain_valid(&valid_ids);
+        self.clamp_playhead();
+    }
+
+    fn push_undo_snapshot(&mut self) {
+        let snap = self.capture_snapshot();
+        if self.undo_stack.len() >= self.max_history {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(snap);
+        self.redo_stack.clear();
+    }
+
+    fn clamp_playhead(&mut self) {
+        let max_ms = self.timeline.total_duration_ms();
+        if self.playhead.as_u64() > max_ms {
+            self.playhead = TimecodeMs::new(max_ms);
+        }
+    }
+}
