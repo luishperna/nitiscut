@@ -396,7 +396,7 @@ impl MotionConfig {
 impl Default for MotionConfig {
     fn default() -> Self {
         Self {
-            sensitivity: 0.01,
+            sensitivity: 0.02,
             analysis_width: 320,
             analysis_height: 180,
             analysis_max_fps: 10,
