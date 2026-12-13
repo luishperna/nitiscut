@@ -11,5 +11,9 @@ description = "Camera (up to 4K/60fps) and microphone capture adapter with bound
 workspace = true
 
 [dependencies]
+cpal.workspace = true
+crossbeam-channel.workspace = true
 nitiscut-domain.workspace = true
+nokhwa.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
