@@ -1,8 +1,7 @@
 //! Parallel motion detection engine (`image` + `rayon`) implementing [`FrameAnalyzer`].
 
 use crate::ring_buffer::PreRollBuffer;
-use image::imageops::{resize, FilterType};
-use image::{GrayImage, ImageBuffer, Rgb, Rgba};
+use image::GrayImage;
 use nitiscut_domain::{
     AnalysisOutcome, DomainError, FrameAnalyzer, MotionConfig, MotionState, PixelFormat, VideoFrame,
 };
@@ -180,78 +179,114 @@ fn parallel_normalized_diff(prev: &[u8], curr: &[u8]) -> f32 {
     (total_diff as f64 / max_possible) as f32
 }
 
-/// Converts a [`VideoFrame`] into a downscaled grayscale luma buffer (`target_w * target_h`).
+/// Directly subsamples a [`VideoFrame`] into a downscaled grayscale luma buffer
+/// (`target_w * target_h`) without allocating or converting full 4K frames.
 fn downscale_to_luma(
     frame: &VideoFrame,
     target_w: u32,
     target_h: u32,
 ) -> Result<Vec<u8>, DomainError> {
-    let w = frame.width;
-    let h = frame.height;
+    let w = frame.width as usize;
+    let h = frame.height as usize;
+    let tw = target_w as usize;
+    let th = target_h as usize;
     let data = frame.data.as_ref();
 
-    let gray: GrayImage = match frame.format {
+    if w == 0 || h == 0 || tw == 0 || th == 0 {
+        return Err(DomainError::PortFailure(
+            "invalid zero frame or target analysis dimension".to_owned(),
+        ));
+    }
+
+    let mut out = vec![0_u8; tw * th];
+
+    match frame.format {
         PixelFormat::Rgb24 => {
-            let expected = (w as usize) * (h as usize) * 3;
+            let expected = w * h * 3;
             if data.len() < expected {
                 return Err(DomainError::PortFailure(format!(
                     "Rgb24 frame too small: got {}, expected {expected}",
                     data.len()
                 )));
             }
-            let img: ImageBuffer<Rgb<u8>, &[u8]> = ImageBuffer::from_raw(w, h, &data[..expected])
-                .ok_or_else(|| {
-                DomainError::PortFailure("failed to construct Rgb24 buffer".to_owned())
-            })?;
-            image::imageops::grayscale(&img)
+            for y in 0..th {
+                let src_y = (y * h) / th;
+                let row_offset = src_y * w * 3;
+                let out_row = y * tw;
+                for x in 0..tw {
+                    let src_x = (x * w) / tw;
+                    let idx = row_offset + src_x * 3;
+                    let luma = (77 * u32::from(data[idx])
+                        + 150 * u32::from(data[idx + 1])
+                        + 29 * u32::from(data[idx + 2]))
+                        >> 8;
+                    out[out_row + x] = luma as u8;
+                }
+            }
         }
         PixelFormat::Rgba32 => {
-            let expected = (w as usize) * (h as usize) * 4;
+            let expected = w * h * 4;
             if data.len() < expected {
                 return Err(DomainError::PortFailure(format!(
                     "Rgba32 frame too small: got {}, expected {expected}",
                     data.len()
                 )));
             }
-            let img: ImageBuffer<Rgba<u8>, &[u8]> = ImageBuffer::from_raw(w, h, &data[..expected])
-                .ok_or_else(|| {
-                    DomainError::PortFailure("failed to construct Rgba32 buffer".to_owned())
-                })?;
-            image::imageops::grayscale(&img)
+            for y in 0..th {
+                let src_y = (y * h) / th;
+                let row_offset = src_y * w * 4;
+                let out_row = y * tw;
+                for x in 0..tw {
+                    let src_x = (x * w) / tw;
+                    let idx = row_offset + src_x * 4;
+                    let luma = (77 * u32::from(data[idx])
+                        + 150 * u32::from(data[idx + 1])
+                        + 29 * u32::from(data[idx + 2]))
+                        >> 8;
+                    out[out_row + x] = luma as u8;
+                }
+            }
         }
         PixelFormat::Nv12 => {
-            // NV12 begins with a full-resolution W*H luma (Y) plane
-            let y_len = (w as usize) * (h as usize);
+            let y_len = w * h;
             if data.len() < y_len {
                 return Err(DomainError::PortFailure(format!(
                     "Nv12 frame too small: got {}, expected at least {y_len}",
                     data.len()
                 )));
             }
-            GrayImage::from_raw(w, h, data[..y_len].to_vec()).ok_or_else(|| {
-                DomainError::PortFailure("failed to construct Nv12 luma buffer".to_owned())
-            })?
+            for y in 0..th {
+                let src_y = (y * h) / th;
+                let row_offset = src_y * w;
+                let out_row = y * tw;
+                for x in 0..tw {
+                    let src_x = (x * w) / tw;
+                    out[out_row + x] = data[row_offset + src_x];
+                }
+            }
         }
         PixelFormat::Yuyv => {
-            // YUYV stores [Y0, U, Y1, V] -> every even byte is a luma sample
-            let expected = (w as usize) * (h as usize) * 2;
+            let expected = w * h * 2;
             if data.len() < expected {
                 return Err(DomainError::PortFailure(format!(
                     "Yuyv frame too small: got {}, expected {expected}",
                     data.len()
                 )));
             }
-            let luma: Vec<u8> = data[..expected].iter().step_by(2).copied().collect();
-            GrayImage::from_raw(w, h, luma).ok_or_else(|| {
-                DomainError::PortFailure("failed to construct Yuyv luma buffer".to_owned())
-            })?
+            for y in 0..th {
+                let src_y = (y * h) / th;
+                let row_offset = src_y * w * 2;
+                let out_row = y * tw;
+                for x in 0..tw {
+                    let src_x = (x * w) / tw;
+                    out[out_row + x] = data[row_offset + src_x * 2];
+                }
+            }
         }
-    };
+    }
 
-    let resized = if w == target_w && h == target_h {
-        gray
-    } else {
-        resize(&gray, target_w, target_h, FilterType::Nearest)
-    };
-    Ok(resized.into_raw())
+    let gray = GrayImage::from_raw(target_w, target_h, out).ok_or_else(|| {
+        DomainError::PortFailure("failed to build downscaled luma GrayImage".to_owned())
+    })?;
+    Ok(gray.into_raw())
 }
