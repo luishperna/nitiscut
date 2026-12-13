@@ -38,6 +38,7 @@ slint-build = "1.9"
 thiserror = "2.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1.11", features = ["v4"] }
 
 [package]
 name = "nitis-cut"

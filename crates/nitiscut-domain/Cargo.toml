@@ -12,3 +12,4 @@ workspace = true
 
 [dependencies]
 thiserror.workspace = true
+uuid.workspace = true

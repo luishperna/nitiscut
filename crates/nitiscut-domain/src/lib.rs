@@ -1,23 +1,28 @@
 //! Pure Domain-Driven Design (DDD) core for NitisCut.
 //!
-//! This crate has zero dependencies on UI frameworks, hardware capture, or FFmpeg.
-//! Domain entities, value objects, events, and ports (traits) are implemented in TASK-02.
+//! This crate has zero dependencies on UI frameworks (`slint`), capture hardware
+//! (`nokhwa`, `cpal`), async runtimes (`tokio`), image processing (`image`), or FFmpeg.
 
-/// Top-level error type for domain invariant violations.
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
-pub enum DomainError {
-    /// Placeholder variant until TASK-02 introduces full domain invariants.
-    #[error("domain invariant violation: {0}")]
-    InvariantViolation(String),
-}
+pub mod error;
+pub mod events;
+pub mod media;
+pub mod ports;
+pub mod timeline;
+pub mod value_objects;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn domain_error_formats_message() {
-        let err = DomainError::InvariantViolation("test".to_owned());
-        assert_eq!(err.to_string(), "domain invariant violation: test");
-    }
-}
+pub use error::DomainError;
+pub use events::DomainEvent;
+pub use media::{AudioChunk, MotionState, PixelFormat, VideoFrame};
+pub use ports::{
+    AnalysisOutcome, AudioSource, ExportReport, FrameAnalyzer, MediaExporter, MediaRecorder,
+    RecordedVoiceover, VideoSource, VoiceoverRecorder,
+};
+pub use timeline::{
+    AudioClip, AudioClipId, AudioTrack, ClipId, ClipPlacement, LayerId, MagneticTrack,
+    OverlayContent, OverlayId, OverlayItem, OverlayLayer, OverlayPosition, Timeline, VideoClip,
+};
+pub use value_objects::{
+    AspectRatio, CaptureProfile, CropFrame, ExportPreset, MotionConfig, PlaybackSpeed, TimecodeMs,
+    VideoCodec, VolumeLevel, MAX_CAPTURE_FPS, MAX_CAPTURE_HEIGHT, MAX_CAPTURE_WIDTH,
+    MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED,
+};
