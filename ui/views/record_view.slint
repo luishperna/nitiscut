@@ -121,10 +121,12 @@ export component RecordControlsBar inherits Rectangle {
     in-out property <bool> motion-auto-cut: true;
     in property <float> motion-level: 0.0;
     in property <float> motion-threshold: 0.08;
+    in property <int> recorded-takes-count: 0;
 
     callback toggle-recording();
     callback toggle-mic(bool);
     callback toggle-motion-auto-cut(bool);
+    callback go-to-editor();
 
     height: 64px;
     background: Theme.surface;
@@ -255,41 +257,73 @@ export component RecordControlsBar inherits Rectangle {
             }
         }
 
-        // Right: Live Motion Intensity Meter
-        VerticalLayout {
-            alignment: center;
-            spacing: 4px;
-            width: 160px;
+        // Right: Recorded Takes Counter + Explicit "Ir para Editar" + Motion Meter
+        HorizontalLayout {
+            spacing: Theme.spacing-md;
+            alignment: end;
 
-            HorizontalLayout {
-                alignment: space-between;
-                Text {
-                    text: "Movimento";
-                    color: Theme.ink-subtle;
-                    font-size: 10px;
-                }
-                Text {
-                    text: Math.round(root.motion-level * 100) + "%";
-                    color: root.motion-level >= root.motion-threshold ? Theme.rec : Theme.ink-muted;
-                    font-size: 10px;
-                    font-weight: 600;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 30px;
+                    border-radius: Theme.radius-sm;
+                    background: edit-btn.has-hover ? Theme.surface-hover : Theme.surface-elevated;
+                    border-width: Theme.border-width;
+                    border-color: root.recorded-takes-count > 0 ? Theme.highlight : Theme.border-subtle;
+
+                    HorizontalLayout {
+                        padding-left: Theme.spacing-sm;
+                        padding-right: Theme.spacing-sm;
+                        Text {
+                            text: root.recorded-takes-count + " cortes · Editar →";
+                            color: root.recorded-takes-count > 0 ? Theme.highlight : Theme.ink-muted;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    edit-btn := TouchArea {
+                        clicked => { root.go-to-editor(); }
+                    }
                 }
             }
 
-            Rectangle {
-                height: 6px;
-                border-radius: 3px;
-                background: Theme.code-bg;
-                border-width: Theme.border-width;
-                border-color: Theme.border-subtle;
-                clip: true;
+            VerticalLayout {
+                alignment: center;
+                spacing: 4px;
+                width: 130px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "Movimento";
+                        color: Theme.ink-subtle;
+                        font-size: 10px;
+                    }
+                    Text {
+                        text: Math.round(root.motion-level * 100) + "%";
+                        color: root.motion-level >= root.motion-threshold ? Theme.rec : Theme.ink-muted;
+                        font-size: 10px;
+                        font-weight: 600;
+                    }
+                }
 
                 Rectangle {
-                    x: 0px;
-                    y: 0px;
-                    height: parent.height;
-                    width: parent.width * Math.clamp(root.motion-level, 0.0, 1.0);
-                    background: root.motion-level >= root.motion-threshold ? Theme.rec : Theme.standby;
+                    height: 6px;
+                    border-radius: 3px;
+                    background: Theme.code-bg;
+                    border-width: Theme.border-width;
+                    border-color: Theme.border-subtle;
+                    clip: true;
+
+                    Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        height: parent.height;
+                        width: parent.width * Math.clamp(root.motion-level, 0.0, 1.0);
+                        background: root.motion-level >= root.motion-threshold ? Theme.rec : Theme.standby;
+                    }
                 }
             }
         }

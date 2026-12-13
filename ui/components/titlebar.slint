@@ -57,8 +57,9 @@ component WindowControlButton inherits Rectangle {
 }
 
 export component TitleBar inherits Rectangle {
-    // 0 = Gravar, 1 = Editar
+    // 0 = Projetos, 1 = Gravar, 2 = Editar
     in-out property <int> active-mode: 0;
+    in property <string> active-project-name: "";
     // 0 = Standby, 1 = Recording, 2 = Highlight/Exported
     in property <int> status-kind: 0;
     in property <string> status-label: "STANDBY";
@@ -110,6 +111,13 @@ export component TitleBar inherits Rectangle {
                 vertical-alignment: center;
             }
 
+            if root.active-project-name != "" : Text {
+                text: "/ " + root.active-project-name;
+                color: Theme.ink-muted;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+
             VerticalLayout {
                 alignment: center;
 
@@ -149,7 +157,7 @@ export component TitleBar inherits Rectangle {
             }
         }
 
-        // Center: 2-Mode Switcher [ Gravar ] | [ Editar ]
+        // Center: Mode Switcher [ Projetos ] | [ Gravar ] | [ Editar ]
         VerticalLayout {
             alignment: center;
 
@@ -165,7 +173,7 @@ export component TitleBar inherits Rectangle {
                     spacing: 2px;
 
                     ModeTab {
-                        label: "Gravar";
+                        label: "Projetos";
                         active: root.active-mode == 0;
                         clicked => {
                             root.active-mode = 0;
@@ -174,11 +182,20 @@ export component TitleBar inherits Rectangle {
                     }
 
                     ModeTab {
-                        label: "Editar";
+                        label: "Gravar";
                         active: root.active-mode == 1;
                         clicked => {
                             root.active-mode = 1;
                             root.mode-changed(1);
+                        }
+                    }
+
+                    ModeTab {
+                        label: "Editar";
+                        active: root.active-mode == 2;
+                        clicked => {
+                            root.active-mode = 2;
+                            root.mode-changed(2);
                         }
                     }
                 }
@@ -190,7 +207,7 @@ export component TitleBar inherits Rectangle {
             spacing: Theme.spacing-sm;
             alignment: end;
 
-            VerticalLayout {
+            if root.active-mode != 0 : VerticalLayout {
                 alignment: center;
                 Rectangle {
                     height: 26px;
@@ -218,7 +235,7 @@ export component TitleBar inherits Rectangle {
                 }
             }
 
-            VerticalLayout {
+            if root.active-mode != 0 : VerticalLayout {
                 alignment: center;
                 Rectangle {
                     height: 26px;

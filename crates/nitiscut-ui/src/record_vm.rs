@@ -3,12 +3,16 @@
 //! Translates UI intents into typed commands without coupling `nitiscut-ui` to
 //! `nokhwa`, `cpal`, or FFmpeg.
 
-use nitiscut_domain::{CaptureProfile, MotionConfig, MotionState};
+use nitiscut_domain::{CaptureProfile, MotionConfig, MotionState, ProjectWorkspace};
 
 /// Commands emitted by the Record mode UI toward the backend orchestrator.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RecordCommand {
-    /// Start or stop recording.
+    /// Activate or deactivate camera & microphone hardware strictly on demand (TASK-17).
+    SetCameraActive(bool),
+    /// Set the active folder-based project workspace where takes are stored.
+    SetActiveProject(ProjectWorkspace),
+    /// Start or stop recording session.
     ToggleRecording,
     /// Enable or mute microphone capture before or during recording (RF09).
     SetMicEnabled(bool),

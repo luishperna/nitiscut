@@ -1,10 +1,11 @@
-// NitisCut Main Frameless Application Shell (TASK-08 through TASK-12)
+// NitisCut Main Frameless Application Shell (EPIC 1–8: Projects Hub, Record, Edit)
 // License: GPL-3.0-only
 
 import { Theme } from "theme.slint";
 import { TitleBar } from "components/titlebar.slint";
 import { Viewport } from "components/viewport.slint";
 import { InspectorShell } from "components/inspector_shell.slint";
+import { ProjectsView, ProjectCardItem } from "views/projects_view.slint";
 import { RecordControlsBar } from "views/record_view.slint";
 import { EditToolbar } from "components/edit_toolbar.slint";
 import { VoiceoverOverlay } from "components/voiceover_overlay.slint";
@@ -16,7 +17,7 @@ import {
     AudioClipItem,
 } from "components/timeline.slint";
 
-export { Theme, TimelineClipItem, OverlayTrackItem, AudioClipItem }
+export { Theme, ProjectCardItem, TimelineClipItem, OverlayTrackItem, AudioClipItem }
 
 export component MainWindow inherits Window {
     title: "NitisCut";
@@ -27,8 +28,9 @@ export component MainWindow inherits Window {
     min-width: 960px;
     min-height: 600px;
 
-    // Navigation & Shell State (RF02)
+    // Navigation & Shell State: 0 = Projetos (camera OFF), 1 = Gravar (camera ON), 2 = Editar (camera OFF)
     in-out property <int> active-mode: 0;
+    in-out property <string> active-project-name: "";
     in-out property <bool> inspector-open: true;
     in-out property <int> status-kind: 0;
     in-out property <string> status-label: "STANDBY";
@@ -40,13 +42,19 @@ export component MainWindow inherits Window {
     in-out property <image> editor-frame;
     in-out property <string> editor-clip-label: "";
 
-    // Record Mode Properties (TASK-09, RF09)
+    // Projects Hub Properties (TASK-16)
+    in property <[ProjectCardItem]> projects;
+    in-out property <string> projects-root-label: "NitisCut Projects";
+    in-out property <string> new-project-name: "";
+
+    // Record Mode Properties (TASK-09, RF09, TASK-17)
     in-out property <bool> is-recording: false;
     in-out property <bool> mic-enabled: true;
     in-out property <bool> motion-auto-cut: true;
     in-out property <float> motion-level: 0.0;
     in-out property <float> motion-threshold: 0.08;
-    in-out property <int> selected-profile-index: 0;
+    in-out property <int> recorded-takes-count: 0;
+    in-out property <int> selected-profile-index: 3;
     in-out property <string> sensitivity-label: "8%";
     in-out property <string> pre-roll-label: "2.0s";
     in-out property <string> post-roll-label: "3.5s";
@@ -84,8 +92,12 @@ export component MainWindow inherits Window {
     callback request-toggle-maximize();
     callback request-close();
     callback drag-window(length, length);
-    callback import-video-clicked();
-    callback toggle-playback();
+
+    // Projects Hub Callbacks (TASK-16)
+    callback create-project(string);
+    callback open-project-record(int);
+    callback open-project-edit(int);
+    callback open-project-folder();
 
     // Record Mode Callbacks (TASK-09)
     callback toggle-recording();
@@ -97,6 +109,8 @@ export component MainWindow inherits Window {
     callback adjust-post-roll(int);
 
     // Edit Mode Callbacks (TASK-10, TASK-11)
+    callback import-video-clicked();
+    callback toggle-playback();
     callback seek-fraction(float);
     callback clip-clicked(int);
     callback split-clicked();
@@ -118,18 +132,18 @@ export component MainWindow inherits Window {
     callback select-export-preset(int);
     callback confirm-export();
 
-    // Keyboard shortcut handler (Ctrl+A = Select All in Edit mode, RF04)
+    // Keyboard shortcuts in Edit mode (active-mode == 2)
     FocusScope {
         key-pressed(event) => {
-            if (event.modifiers.control && (event.text == "a" || event.text == "A") && root.active-mode == 1) {
+            if (event.modifiers.control && (event.text == "a" || event.text == "A") && root.active-mode == 2) {
                 root.select-all-clips();
                 return accept;
             }
-            if (event.modifiers.control && (event.text == "z" || event.text == "Z") && root.active-mode == 1) {
+            if (event.modifiers.control && (event.text == "z" || event.text == "Z") && root.active-mode == 2) {
                 root.undo-clicked();
                 return accept;
             }
-            if (event.text == " " && root.active-mode == 1) {
+            if (event.text == " " && root.active-mode == 2) {
                 root.toggle-playback();
                 return accept;
             }
@@ -141,6 +155,7 @@ export component MainWindow inherits Window {
 
             TitleBar {
                 active-mode <=> root.active-mode;
+                active-project-name: root.active-project-name;
                 inspector-open <=> root.inspector-open;
                 status-kind: root.status-kind;
                 status-label: root.status-label;
@@ -161,7 +176,20 @@ export component MainWindow inherits Window {
                 background: Theme.border-subtle;
             }
 
-            HorizontalLayout {
+            // MODE 0: PROJECTS HUB (Camera OFF)
+            if root.active-mode == 0 : ProjectsView {
+                projects: root.projects;
+                projects-root-label: root.projects-root-label;
+                new-project-name <=> root.new-project-name;
+
+                create-project(name) => { root.create-project(name); }
+                open-project-record(idx) => { root.open-project-record(idx); }
+                open-project-edit(idx) => { root.open-project-edit(idx); }
+                open-folder-clicked => { root.open-project-folder(); }
+            }
+
+            // MODE 1 (Gravar) & MODE 2 (Editar)
+            if root.active-mode != 0 : HorizontalLayout {
                 vertical-stretch: 1;
                 spacing: 0px;
 
@@ -201,19 +229,24 @@ export component MainWindow inherits Window {
                         background: Theme.border-subtle;
                     }
 
-                    if root.active-mode == 0 : RecordControlsBar {
+                    if root.active-mode == 1 : RecordControlsBar {
                         is-recording: root.is-recording;
                         mic-enabled <=> root.mic-enabled;
                         motion-auto-cut <=> root.motion-auto-cut;
                         motion-level: root.motion-level;
                         motion-threshold: root.motion-threshold;
+                        recorded-takes-count: root.recorded-takes-count;
 
                         toggle-recording => { root.toggle-recording(); }
                         toggle-mic(enabled) => { root.toggle-mic(enabled); }
                         toggle-motion-auto-cut(enabled) => { root.toggle-motion-auto-cut(enabled); }
+                        go-to-editor => {
+                            root.active-mode = 2;
+                            root.mode-changed(2);
+                        }
                     }
 
-                    if root.active-mode == 1 : VerticalLayout {
+                    if root.active-mode == 2 : VerticalLayout {
                         spacing: 0px;
 
                         EditToolbar {

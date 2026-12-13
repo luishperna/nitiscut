@@ -38,6 +38,22 @@ pub enum ExportCommand {
         /// Target playhead position in milliseconds.
         position_ms: u64,
     },
+    /// Create a new folder-based project and open it in Record mode (TASK-16).
+    CreateProject {
+        /// User-entered project name.
+        name: String,
+    },
+    /// Open an existing saved project by list index into Record (mode=1) or Edit (mode=2).
+    OpenProject {
+        /// Zero-based index in the scanned projects list.
+        index: usize,
+        /// Target mode (`1` = Gravar, `2` = Editar).
+        target_mode: i32,
+    },
+    /// Open a native folder picker to load an existing project folder.
+    OpenProjectFolder,
+    /// Refresh the list of saved projects from disk.
+    RefreshProjects,
 }
 
 /// ViewModel managing Export Modal preset selection and strategy hint.

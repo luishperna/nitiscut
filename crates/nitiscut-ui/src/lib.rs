@@ -34,7 +34,9 @@ mod generated {
     slint::include_modules!();
 }
 
-pub use generated::{AudioClipItem, MainWindow, OverlayTrackItem, Theme, TimelineClipItem};
+pub use generated::{
+    AudioClipItem, MainWindow, OverlayTrackItem, ProjectCardItem, Theme, TimelineClipItem,
+};
 
 /// Errors emitted by the Slint presentation layer.
 #[derive(Debug, thiserror::Error)]
@@ -120,6 +122,7 @@ pub fn sync_editor_ui(window: &MainWindow, session: &EditorSession, export_vm: &
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     window.set_editor_clip_label(SharedString::from(clip_label));
+    window.set_recorded_takes_count(session.timeline().base_track.len() as i32);
     if session.timeline().base_track.is_empty() {
         window.set_has_editor_frame(false);
     }
@@ -658,7 +661,7 @@ pub fn wire_editor_and_export_controls(
 
     {
         let session = Rc::clone(&session);
-        let tx = export_tx;
+        let tx = export_tx.clone();
         window.on_toggle_playback(move || {
             if let Some(sender) = &tx {
                 let ed = session.borrow();
@@ -666,6 +669,54 @@ pub fn wire_editor_and_export_controls(
                     timeline: ed.timeline().clone(),
                     start_ms: ed.playhead().as_u64(),
                 });
+            }
+        });
+    }
+
+    // Projects Hub callbacks (TASK-16)
+    {
+        let tx = export_tx.clone();
+        let weak = window.as_weak();
+        window.on_create_project(move |name| {
+            let trimmed = name.trim().to_owned();
+            if let Some(win) = weak.upgrade() {
+                win.set_new_project_name(SharedString::new());
+            }
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::CreateProject { name: trimmed });
+            }
+        });
+    }
+
+    {
+        let tx = export_tx.clone();
+        window.on_open_project_record(move |idx| {
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::OpenProject {
+                    index: idx.max(0) as usize,
+                    target_mode: 1,
+                });
+            }
+        });
+    }
+
+    {
+        let tx = export_tx.clone();
+        window.on_open_project_edit(move |idx| {
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::OpenProject {
+                    index: idx.max(0) as usize,
+                    target_mode: 2,
+                });
+            }
+        });
+    }
+
+    {
+        let tx = export_tx;
+        window.on_open_project_folder(move || {
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::OpenProjectFolder);
             }
         });
     }
