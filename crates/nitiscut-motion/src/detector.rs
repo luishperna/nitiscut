@@ -106,12 +106,16 @@ impl FrameAnalyzer for MotionDetector {
         self.prev_luma = Some(current_luma);
         self.last_score = score;
 
-        let motion_active = score >= self.config.sensitivity;
+        let trigger_active = score >= self.config.sensitivity;
+        // Hysteresis: while already recording, keep recording on subtle brush/hand movement
+        // and only cut when the scene becomes genuinely still.
+        let keep_alive_threshold = (self.config.sensitivity * 0.4).max(0.002);
+        let sustain_active = score >= keep_alive_threshold;
         let mut should_flush_pre_roll = false;
 
         match self.state {
             MotionState::Standby => {
-                if motion_active {
+                if trigger_active {
                     self.state = MotionState::Recording;
                     self.last_motion_ms = Some(now_ms);
                     should_flush_pre_roll = true;
@@ -123,7 +127,7 @@ impl FrameAnalyzer for MotionDetector {
                 }
             }
             MotionState::Recording => {
-                if motion_active {
+                if sustain_active {
                     self.last_motion_ms = Some(now_ms);
                 } else if self.config.post_roll_ms == 0 {
                     self.state = MotionState::Standby;
@@ -134,7 +138,7 @@ impl FrameAnalyzer for MotionDetector {
                 }
             }
             MotionState::PostRoll => {
-                if motion_active {
+                if sustain_active {
                     self.state = MotionState::Recording;
                     self.last_motion_ms = Some(now_ms);
                     tracing::debug!(score, now_ms, "motion resumed during PostRoll -> Recording");
@@ -165,18 +169,23 @@ impl FrameAnalyzer for MotionDetector {
     }
 }
 
-/// Computes normalized mean absolute difference `[0.0, 1.0]` in parallel with `rayon`.
+/// Minimum per-pixel luma delta (0..=255) required to count a pixel as actively moving.
+/// Filters out static camera sensor noise (~1..10 luma) while staying sensitive to subtle
+/// localized hand/brush movement on a painting desk.
+const PIXEL_NOISE_FLOOR: u8 = 16;
+
+/// Computes the fraction `[0.0, 1.0]` of pixels whose luma changed above [`PIXEL_NOISE_FLOOR`]
+/// in parallel with `rayon`.
 fn parallel_normalized_diff(prev: &[u8], curr: &[u8]) -> f32 {
     if prev.is_empty() {
         return 0.0;
     }
-    let total_diff: u64 = prev
+    let active_pixels: usize = prev
         .par_iter()
         .zip(curr.par_iter())
-        .map(|(&a, &b)| u64::from(a.abs_diff(b)))
-        .sum();
-    let max_possible = (prev.len() as f64) * 255.0;
-    (total_diff as f64 / max_possible) as f32
+        .filter(|(&a, &b)| a.abs_diff(b) >= PIXEL_NOISE_FLOOR)
+        .count();
+    (active_pixels as f64 / prev.len() as f64) as f32
 }
 
 /// Directly subsamples a [`VideoFrame`] into a downscaled grayscale luma buffer

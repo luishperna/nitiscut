@@ -110,3 +110,71 @@ fn analysis_latency_on_downscaled_resolution_is_fast() {
         "motion diff took too long: {elapsed:?}"
     );
 }
+
+fn frame_with_patch(
+    width: u32,
+    height: u32,
+    bg_luma: u8,
+    patch_pixels: usize,
+    patch_luma: u8,
+    timestamp_ms: u64,
+) -> VideoFrame {
+    let total_pixels = (width as usize) * (height as usize);
+    let mut data = vec![bg_luma; total_pixels * 3];
+    for p in 0..patch_pixels.min(total_pixels) {
+        data[p * 3] = patch_luma;
+        data[p * 3 + 1] = patch_luma;
+        data[p * 3 + 2] = patch_luma;
+    }
+    VideoFrame {
+        width,
+        height,
+        format: PixelFormat::Rgb24,
+        timestamp: TimecodeMs::new(timestamp_ms),
+        data: Arc::from(data),
+    }
+}
+
+#[test]
+fn subtle_brush_motion_keeps_recording_while_camera_noise_stays_standby() {
+    let cfg = MotionConfig {
+        sensitivity: 0.01,
+        analysis_width: 100,
+        analysis_height: 100,
+        analysis_max_fps: 20,
+        pre_roll_ms: 500,
+        post_roll_ms: 1_000,
+    };
+    let mut detector = MotionDetector::new(cfg).unwrap();
+
+    // 1. Static drawing with small camera sensor noise (±6 luma across entire frame) -> Standby
+    detector.analyze(&solid_rgb_frame(100, 100, 80, 0)).unwrap();
+    let noisy = detector
+        .analyze(&solid_rgb_frame(100, 100, 86, 100))
+        .unwrap();
+    assert_eq!(noisy.state, MotionState::Standby);
+    assert_eq!(noisy.motion_score, 0.0);
+
+    // 2. Small localized brush/hand movement (1.5% of frame = 150/10_000 px) -> triggers Recording
+    let brush_start = detector
+        .analyze(&frame_with_patch(100, 100, 86, 150, 180, 200))
+        .unwrap();
+    assert_eq!(brush_start.state, MotionState::Recording);
+
+    // 3. Even subtler detail painting (0.6% of frame = 60/10_000 px changed) -> stays Recording via hysteresis
+    let subtle_detail = detector
+        .analyze(&frame_with_patch(100, 100, 86, 90, 180, 300))
+        .unwrap();
+    assert_eq!(subtle_detail.state, MotionState::Recording);
+
+    // 4. Person leaves desk (only small sensor noise remains) -> PostRoll -> Standby
+    let stop1 = detector
+        .analyze(&frame_with_patch(100, 100, 84, 90, 178, 400))
+        .unwrap();
+    assert_eq!(stop1.state, MotionState::PostRoll);
+
+    let stop2 = detector
+        .analyze(&frame_with_patch(100, 100, 86, 90, 180, 1_500))
+        .unwrap();
+    assert_eq!(stop2.state, MotionState::Standby);
+}
