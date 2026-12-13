@@ -110,6 +110,19 @@ pub fn sync_editor_ui(window: &MainWindow, session: &EditorSession, export_vm: &
     window.set_export_strategy_hint(SharedString::from(
         export_vm.strategy_hint(session.timeline()),
     ));
+
+    let clip_label = session
+        .timeline()
+        .base_track
+        .clips()
+        .first()
+        .and_then(|c| c.source_path.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    window.set_editor_clip_label(SharedString::from(clip_label));
+    if session.timeline().base_track.is_empty() {
+        window.set_has_editor_frame(false);
+    }
 }
 
 fn sync_record_vm(window: &MainWindow, vm: &RecordViewModel) {
@@ -250,11 +263,12 @@ pub fn wire_editor_and_export_controls(
     let countdown_timer = Rc::new(Timer::default());
     sync_editor_ui(window, &session.borrow(), &export_vm.borrow());
 
-    // Seek playhead
+    // Seek playhead + request exact preview frame from editor player
     {
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
+        let tx = export_tx.clone();
         window.on_seek_fraction(move |frac| {
             let mut ed = session.borrow_mut();
             let total = ed.timeline().total_duration_ms();
@@ -262,6 +276,12 @@ pub fn wire_editor_and_export_controls(
             ed.seek(TimecodeMs::new(target_ms));
             if let Some(win) = weak.upgrade() {
                 sync_editor_ui(&win, &ed, &export_vm.borrow());
+            }
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::SeekPreview {
+                    timeline: ed.timeline().clone(),
+                    position_ms: target_ms,
+                });
             }
         });
     }
@@ -608,7 +628,7 @@ pub fn wire_editor_and_export_controls(
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
-        let tx = export_tx;
+        let tx = export_tx.clone();
         window.on_confirm_export(move || {
             let evm = export_vm.borrow();
             let timeline_snapshot = session.borrow().timeline().clone();
@@ -626,10 +646,49 @@ pub fn wire_editor_and_export_controls(
             }
         });
     }
+
+    {
+        let tx = export_tx.clone();
+        window.on_import_video_clicked(move || {
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::ImportVideo);
+            }
+        });
+    }
+
+    {
+        let session = Rc::clone(&session);
+        let tx = export_tx;
+        window.on_toggle_playback(move || {
+            if let Some(sender) = &tx {
+                let ed = session.borrow();
+                let _ = sender.try_send(ExportCommand::TogglePlayback {
+                    timeline: ed.timeline().clone(),
+                    start_ms: ed.playhead().as_u64(),
+                });
+            }
+        });
+    }
 }
 
-/// Wires basic frameless window chrome controls (minimize, maximize, close).
+/// Wires basic frameless window chrome controls (drag, minimize, maximize, close).
 pub fn wire_window_controls(window: &MainWindow) {
+    let weak_drag = window.as_weak();
+    window.on_drag_window(move |dx, dy| {
+        if let Some(win) = weak_drag.upgrade() {
+            if win.window().is_maximized() {
+                return;
+            }
+            let pos = win.window().position();
+            let scale = win.window().scale_factor();
+            let new_x = pos.x + (dx * scale).round() as i32;
+            let new_y = pos.y + (dy * scale).round() as i32;
+            win.window().set_position(slint::WindowPosition::Physical(
+                slint::PhysicalPosition::new(new_x, new_y),
+            ));
+        }
+    });
+
     let weak_close = window.as_weak();
     window.on_request_close(move || {
         if let Some(win) = weak_close.upgrade() {

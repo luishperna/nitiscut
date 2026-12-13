@@ -70,9 +70,26 @@ export component TitleBar inherits Rectangle {
     callback request-minimize();
     callback request-toggle-maximize();
     callback request-close();
+    callback drag-window(length, length);
 
     height: Theme.titlebar-height;
     background: Theme.surface;
+
+    // Background drag handle for frameless window movement
+    drag-area := TouchArea {
+        property <length> press-x: 0px;
+        property <length> press-y: 0px;
+
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                self.press-x = self.mouse-x;
+                self.press-y = self.mouse-y;
+            }
+            if (ev.kind == PointerEventKind.move && self.pressed) {
+                root.drag-window(self.mouse-x - self.press-x, self.mouse-y - self.press-y);
+            }
+        }
+    }
 
     HorizontalLayout {
         padding-left: Theme.spacing-lg;

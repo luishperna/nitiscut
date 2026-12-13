@@ -51,12 +51,15 @@ component ToolButton inherits Rectangle {
 }
 
 export component EditToolbar inherits Rectangle {
+    in property <bool> is-playing: false;
     in property <bool> has-selection: false;
     in property <bool> is-batch: false;
     in property <bool> can-undo: false;
     in property <bool> can-redo: false;
     in property <bool> voiceover-active: false;
 
+    callback toggle-playback();
+    callback import-video-clicked();
     callback split-clicked();
     callback delete-clicked();
     callback select-all-clicked();
@@ -76,10 +79,36 @@ export component EditToolbar inherits Rectangle {
         spacing: Theme.spacing-sm;
         alignment: space-between;
 
-        // Left: Core magnetic cutting & batch selection (RF01, RF04, RF05)
+        // Left: Import, core magnetic cutting & batch selection (RF01, RF04, RF05)
         HorizontalLayout {
             spacing: Theme.spacing-xs;
             alignment: start;
+
+            VerticalLayout {
+                alignment: center;
+                ToolButton {
+                    label: root.is-playing ? "⏸ Pausar" : "▶ Play";
+                    active: root.is-playing;
+                    clicked => { root.toggle-playback(); }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                ToolButton {
+                    label: "+ Vídeo";
+                    clicked => { root.import-video-clicked(); }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: Theme.border-width;
+                    height: 18px;
+                    background: Theme.border-subtle;
+                }
+            }
 
             VerticalLayout {
                 alignment: center;

@@ -22,6 +22,22 @@ pub enum ExportCommand {
     },
     /// Stop active voiceover recording and attach resulting clip to `AudioTrack` (RF08, RF10).
     StopVoiceover,
+    /// Open native file dialog to import an existing `.mp4` video into the Edit timeline.
+    ImportVideo,
+    /// Toggle real-time playback in the Edit viewport from the current playhead.
+    TogglePlayback {
+        /// Immutable snapshot of the timeline to play.
+        timeline: Timeline,
+        /// Starting playhead position in milliseconds.
+        start_ms: u64,
+    },
+    /// Render a single preview frame in the Edit viewport for the given timeline position.
+    SeekPreview {
+        /// Immutable snapshot of the timeline.
+        timeline: Timeline,
+        /// Target playhead position in milliseconds.
+        position_ms: u64,
+    },
 }
 
 /// ViewModel managing Export Modal preset selection and strategy hint.
