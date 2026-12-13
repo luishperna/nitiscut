@@ -1,0 +1,19 @@
+[package]
+name = "nitiscut-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Slint 1.x presentation adapter consuming ui/theme.slint for NitisCut."
+
+[lints]
+workspace = true
+
+[dependencies]
+slint.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[build-dependencies]
+slint-build.workspace = true

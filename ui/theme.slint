@@ -1,0 +1,54 @@
+// NitisCut Official Design System Tokens (ui/theme.slint)
+// License: GPL-3.0-only
+//
+// Neutral pure grayscale palette calibrated for color-accurate creative work
+// (e.g., 4K miniature painting), reserving saturated colors strictly for
+// timeline focus and high-visibility recording/motion semantics.
+
+export global Theme {
+    // --- Neutral Surfaces (Pure Grayscale) ---
+    out property <color> canvas: #0b0b0c;
+    out property <color> surface: #131316;
+    out property <color> surface-elevated: #1b1b1f;
+    out property <color> surface-hover: #232329;
+    out property <color> surface-active: #2c2c33;
+    out property <color> code-bg: #0e0e10;
+
+    // --- Borders & Dividers (1px) ---
+    out property <color> border-subtle: #1f1f24;
+    out property <color> border-strong: #32323a;
+
+    // --- Typography & Icons ---
+    out property <color> ink: #f2f2f5;
+    out property <color> ink-muted: #9898a2;
+    out property <color> ink-subtle: #63636e;
+
+    // --- Precision Accents (Editing, Timeline & Primary Action) ---
+    out property <color> accent: #f2f2f5;
+    out property <color> accent-hover: #ffffff;
+    out property <color> accent-ink: #0b0b0c;
+    out property <color> accent-soft: #ffffff14;
+    out property <color> timeline-clip: #1f242d;
+    out property <color> timeline-overlay: #23212e;
+    out property <color> timeline-audio: #182623;
+    out property <color> timeline-focus: #38bdf8;
+
+    // --- Motion Engine & Audio Semantics (Distance-Readable) ---
+    out property <color> rec: #ef4444;
+    out property <color> rec-soft: #ef444422;
+    out property <color> standby: #f59e0b;
+    out property <color> standby-soft: #f59e0b22;
+    out property <color> highlight: #10b981;
+    out property <color> highlight-soft: #10b98122;
+
+    // --- Structural Metrics ---
+    out property <length> border-width: 1px;
+    out property <length> radius-sm: 4px;
+    out property <length> radius-md: 6px;
+    out property <length> radius-lg: 10px;
+    out property <length> spacing-xs: 4px;
+    out property <length> spacing-sm: 8px;
+    out property <length> spacing-md: 12px;
+    out property <length> spacing-lg: 16px;
+    out property <length> titlebar-height: 40px;
+}

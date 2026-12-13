@@ -1,0 +1,121 @@
+// NitisCut Main Window Entrypoint (TASK-01 minimal frameless bootstrap)
+// License: GPL-3.0-only
+//
+// Full shell, 2-mode header, viewport, and collapsible inspector are built in TASK-08.
+
+import { Theme } from "theme.slint";
+
+export { Theme }
+
+export component MainWindow inherits Window {
+    title: "NitisCut";
+    no-frame: true;
+    background: Theme.canvas;
+    preferred-width: 1280px;
+    preferred-height: 760px;
+    min-width: 960px;
+    min-height: 600px;
+
+    callback request-close();
+
+    VerticalLayout {
+        spacing: 0px;
+
+        // Minimal frameless top bar placeholder
+        Rectangle {
+            height: Theme.titlebar-height;
+            background: Theme.surface;
+
+            HorizontalLayout {
+                padding-left: Theme.spacing-lg;
+                padding-right: Theme.spacing-md;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: Theme.spacing-sm;
+                    alignment: start;
+
+                    Text {
+                        text: "NitisCut";
+                        color: Theme.ink;
+                        font-size: 13px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle {
+                        width: 72px;
+                        height: 22px;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.standby-soft;
+                        border-width: Theme.border-width;
+                        border-color: Theme.standby;
+
+                        Text {
+                            text: "STANDBY";
+                            color: Theme.standby;
+                            font-size: 10px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                // Close button
+                close-btn := Rectangle {
+                    width: 28px;
+                    height: 28px;
+                    border-radius: Theme.radius-sm;
+                    background: close-touch.has-hover ? Theme.surface-hover : transparent;
+
+                    Text {
+                        text: "×";
+                        color: Theme.ink-muted;
+                        font-size: 16px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    close-touch := TouchArea {
+                        clicked => {
+                            root.request-close();
+                        }
+                    }
+                }
+            }
+        }
+
+        // 1px structural divider
+        Rectangle {
+            height: Theme.border-width;
+            background: Theme.border-subtle;
+        }
+
+        // Deep canvas viewport placeholder
+        Rectangle {
+            vertical-stretch: 1;
+            background: Theme.canvas;
+
+            VerticalLayout {
+                alignment: center;
+                spacing: Theme.spacing-sm;
+
+                Text {
+                    text: "NitisCut Workspace Initialized";
+                    color: Theme.ink;
+                    font-size: 18px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                }
+
+                Text {
+                    text: "00:00:00:00";
+                    color: Theme.ink-subtle;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+    }
+}
