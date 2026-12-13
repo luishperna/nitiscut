@@ -269,3 +269,30 @@ fn timeline_detects_stream_copy_fast_path_vs_filter_complex() {
     timeline.audio_track.add_clip(voice);
     assert!(!timeline.can_export_with_stream_copy(&yt_4k));
 }
+
+#[test]
+fn project_workspace_sanitizes_names_and_builds_standard_mp4_folder_paths() {
+    use nitiscut_domain::{sanitize_folder_name, ProjectWorkspace};
+    use std::path::Path;
+
+    assert_eq!(
+        sanitize_folder_name("Space Marine: 4K / Paint!"),
+        "Space-Marine-4K-Paint"
+    );
+    assert_eq!(sanitize_folder_name("   "), "projeto");
+
+    let ws = ProjectWorkspace::from_name(Path::new("/projects"), "Miniatura Orc #1").unwrap();
+    assert_eq!(ws.root_dir, PathBuf::from("/projects/Miniatura-Orc-1"));
+    assert_eq!(
+        ws.take_path(1),
+        PathBuf::from("/projects/Miniatura-Orc-1/takes/take_001.mp4")
+    );
+    assert_eq!(
+        ws.voiceover_path(2),
+        PathBuf::from("/projects/Miniatura-Orc-1/voiceovers/voiceover_002.wav")
+    );
+    assert_eq!(
+        ws.default_export_path(),
+        PathBuf::from("/projects/Miniatura-Orc-1/exports/Miniatura-Orc-1_export.mp4")
+    );
+}

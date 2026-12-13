@@ -7,6 +7,7 @@ pub mod error;
 pub mod events;
 pub mod media;
 pub mod ports;
+pub mod project;
 pub mod timeline;
 pub mod value_objects;
 
@@ -17,6 +18,7 @@ pub use ports::{
     AnalysisOutcome, AudioSource, ExportReport, FrameAnalyzer, MediaExporter, MediaRecorder,
     RecordedVoiceover, VideoSource, VoiceoverRecorder,
 };
+pub use project::{sanitize_folder_name, ProjectSummary, ProjectWorkspace};
 pub use timeline::{
     AudioClip, AudioClipId, AudioTrack, ClipId, ClipPlacement, LayerId, MagneticTrack,
     OverlayContent, OverlayId, OverlayItem, OverlayLayer, OverlayPosition, Timeline, VideoClip,
