@@ -690,11 +690,10 @@ pub fn wire_editor_and_export_controls(
 
     {
         let tx = export_tx.clone();
-        window.on_open_project_record(move |idx| {
+        window.on_open_project(move |idx| {
             if let Some(sender) = &tx {
                 let _ = sender.try_send(ExportCommand::OpenProject {
                     index: idx.max(0) as usize,
-                    target_mode: 1,
                 });
             }
         });
@@ -702,21 +701,18 @@ pub fn wire_editor_and_export_controls(
 
     {
         let tx = export_tx.clone();
-        window.on_open_project_edit(move |idx| {
+        window.on_open_project_folder(move || {
             if let Some(sender) = &tx {
-                let _ = sender.try_send(ExportCommand::OpenProject {
-                    index: idx.max(0) as usize,
-                    target_mode: 2,
-                });
+                let _ = sender.try_send(ExportCommand::OpenProjectFolder);
             }
         });
     }
 
     {
         let tx = export_tx;
-        window.on_open_project_folder(move || {
+        window.on_open_active_project_folder(move || {
             if let Some(sender) = &tx {
-                let _ = sender.try_send(ExportCommand::OpenProjectFolder);
+                let _ = sender.try_send(ExportCommand::OpenActiveProjectInExplorer);
             }
         });
     }

@@ -122,13 +122,17 @@ export component RecordControlsBar inherits Rectangle {
     in property <float> motion-level: 0.0;
     in property <float> motion-threshold: 0.08;
     in property <int> recorded-takes-count: 0;
+    in property <string> active-project-dir: "";
+    in property <string> last-saved-label: "";
+    in property <bool> last-saved-is-ok: false;
 
     callback toggle-recording();
     callback toggle-mic(bool);
     callback toggle-motion-auto-cut(bool);
     callback go-to-editor();
+    callback open-project-folder();
 
-    height: 64px;
+    height: 76px;
     background: Theme.surface;
 
     HorizontalLayout {
@@ -257,10 +261,60 @@ export component RecordControlsBar inherits Rectangle {
             }
         }
 
-        // Right: Recorded Takes Counter + Explicit "Ir para Editar" + Motion Meter
+        // Right: Save Location / Feedback + Open Folder + Recorded Takes + Motion Meter
         HorizontalLayout {
-            spacing: Theme.spacing-md;
+            spacing: Theme.spacing-sm;
             alignment: end;
+
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                max-width: 240px;
+
+                Text {
+                    text: root.last-saved-label != "" ? root.last-saved-label : "Pasta de gravação:";
+                    color: root.last-saved-label != "" ? (root.last-saved-is-ok ? Theme.highlight : Theme.standby) : Theme.ink-subtle;
+                    font-size: 10px;
+                    font-weight: 600;
+                    horizontal-alignment: right;
+                    overflow: elide;
+                }
+
+                Text {
+                    text: root.active-project-dir;
+                    color: Theme.ink-muted;
+                    font-size: 10px;
+                    horizontal-alignment: right;
+                    overflow: elide;
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 30px;
+                    border-radius: Theme.radius-sm;
+                    background: folder-btn.has-hover ? Theme.surface-hover : Theme.surface-elevated;
+                    border-width: Theme.border-width;
+                    border-color: Theme.border-strong;
+
+                    HorizontalLayout {
+                        padding-left: Theme.spacing-sm;
+                        padding-right: Theme.spacing-sm;
+                        Text {
+                            text: "Abrir Pasta";
+                            color: Theme.ink;
+                            font-size: 11px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    folder-btn := TouchArea {
+                        clicked => { root.open-project-folder(); }
+                    }
+                }
+            }
 
             VerticalLayout {
                 alignment: center;

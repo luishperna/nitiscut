@@ -43,15 +43,15 @@ pub enum ExportCommand {
         /// User-entered project name.
         name: String,
     },
-    /// Open an existing saved project by list index into Record (mode=1) or Edit (mode=2).
+    /// Open an existing saved project by list index (opens in Edit if it has takes, else Record).
     OpenProject {
         /// Zero-based index in the scanned projects list.
         index: usize,
-        /// Target mode (`1` = Gravar, `2` = Editar).
-        target_mode: i32,
     },
     /// Open a native folder picker to load an existing project folder.
     OpenProjectFolder,
+    /// Open the active project's folder in the OS file manager (Explorer / Finder / xdg-open).
+    OpenActiveProjectInExplorer,
     /// Refresh the list of saved projects from disk.
     RefreshProjects,
 }

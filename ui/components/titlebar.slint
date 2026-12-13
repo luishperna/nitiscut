@@ -98,12 +98,12 @@ export component TitleBar inherits Rectangle {
         spacing: Theme.spacing-md;
         alignment: space-between;
 
-        // Left: Brand + Distance-Readable Status Badge
+        // Left: Brand (on Projects Hub) or Back-to-Projects + Project Name + Status Badge (inside a project)
         HorizontalLayout {
             spacing: Theme.spacing-sm;
             alignment: start;
 
-            Text {
+            if root.active-mode == 0 : Text {
                 text: "NitisCut";
                 color: Theme.ink;
                 font-size: 13px;
@@ -111,14 +111,49 @@ export component TitleBar inherits Rectangle {
                 vertical-alignment: center;
             }
 
-            if root.active-project-name != "" : Text {
-                text: "/ " + root.active-project-name;
-                color: Theme.ink-muted;
+            if root.active-mode != 0 : VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 26px;
+                    min-width: 84px;
+                    border-radius: Theme.radius-sm;
+                    background: back-touch.has-hover ? Theme.surface-hover : transparent;
+                    border-width: Theme.border-width;
+                    border-color: back-touch.has-hover ? Theme.border-strong : Theme.border-subtle;
+
+                    HorizontalLayout {
+                        padding-left: Theme.spacing-sm;
+                        padding-right: Theme.spacing-sm;
+                        spacing: 4px;
+                        alignment: center;
+
+                        Text {
+                            text: "← Projetos";
+                            color: back-touch.has-hover ? Theme.ink : Theme.ink-muted;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    back-touch := TouchArea {
+                        clicked => {
+                            root.active-mode = 0;
+                            root.mode-changed(0);
+                        }
+                    }
+                }
+            }
+
+            if root.active-mode != 0 && root.active-project-name != "" : Text {
+                text: root.active-project-name;
+                color: Theme.ink;
                 font-size: 12px;
+                font-weight: 600;
                 vertical-alignment: center;
             }
 
-            VerticalLayout {
+            if root.active-mode != 0 : VerticalLayout {
                 alignment: center;
 
                 Rectangle {
@@ -157,8 +192,8 @@ export component TitleBar inherits Rectangle {
             }
         }
 
-        // Center: Mode Switcher [ Projetos ] | [ Gravar ] | [ Editar ]
-        VerticalLayout {
+        // Center: Mode Switcher [ Gravar ] | [ Editar ] — shown ONLY inside an open project
+        if root.active-mode != 0 : VerticalLayout {
             alignment: center;
 
             Rectangle {
@@ -171,15 +206,6 @@ export component TitleBar inherits Rectangle {
                 HorizontalLayout {
                     padding: 2px;
                     spacing: 2px;
-
-                    ModeTab {
-                        label: "Projetos";
-                        active: root.active-mode == 0;
-                        clicked => {
-                            root.active-mode = 0;
-                            root.mode-changed(0);
-                        }
-                    }
 
                     ModeTab {
                         label: "Gravar";

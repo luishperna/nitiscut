@@ -52,12 +52,15 @@ export component MainWindow inherits Window {
     in-out property <bool> mic-enabled: true;
     in-out property <bool> motion-auto-cut: true;
     in-out property <float> motion-level: 0.0;
-    in-out property <float> motion-threshold: 0.08;
+    in-out property <float> motion-threshold: 0.04;
     in-out property <int> recorded-takes-count: 0;
+    in-out property <string> active-project-dir: "";
+    in-out property <string> last-saved-label: "";
+    in-out property <bool> last-saved-is-ok: false;
     in-out property <int> selected-profile-index: 3;
-    in-out property <string> sensitivity-label: "8%";
-    in-out property <string> pre-roll-label: "2.0s";
-    in-out property <string> post-roll-label: "3.5s";
+    in-out property <string> sensitivity-label: "4%";
+    in-out property <string> pre-roll-label: "0.5s";
+    in-out property <string> post-roll-label: "1.0s";
 
     // Edit Mode Timeline & Inspector Properties (TASK-10, TASK-11)
     in property <[TimelineClipItem]> base-clips;
@@ -95,9 +98,9 @@ export component MainWindow inherits Window {
 
     // Projects Hub Callbacks (TASK-16)
     callback create-project(string);
-    callback open-project-record(int);
-    callback open-project-edit(int);
+    callback open-project(int);
     callback open-project-folder();
+    callback open-active-project-folder();
 
     // Record Mode Callbacks (TASK-09)
     callback toggle-recording();
@@ -183,8 +186,7 @@ export component MainWindow inherits Window {
                 new-project-name <=> root.new-project-name;
 
                 create-project(name) => { root.create-project(name); }
-                open-project-record(idx) => { root.open-project-record(idx); }
-                open-project-edit(idx) => { root.open-project-edit(idx); }
+                open-project(idx) => { root.open-project(idx); }
                 open-folder-clicked => { root.open-project-folder(); }
             }
 
@@ -236,10 +238,14 @@ export component MainWindow inherits Window {
                         motion-level: root.motion-level;
                         motion-threshold: root.motion-threshold;
                         recorded-takes-count: root.recorded-takes-count;
+                        active-project-dir: root.active-project-dir;
+                        last-saved-label: root.last-saved-label;
+                        last-saved-is-ok: root.last-saved-is-ok;
 
                         toggle-recording => { root.toggle-recording(); }
                         toggle-mic(enabled) => { root.toggle-mic(enabled); }
                         toggle-motion-auto-cut(enabled) => { root.toggle-motion-auto-cut(enabled); }
+                        open-project-folder => { root.open-active-project-folder(); }
                         go-to-editor => {
                             root.active-mode = 2;
                             root.mode-changed(2);
