@@ -28,7 +28,11 @@ expect_used = "deny"
 
 [workspace.dependencies]
 # Internal workspace crates
+nitiscut-capture = { path = "crates/nitiscut-capture" }
 nitiscut-domain = { path = "crates/nitiscut-domain" }
+nitiscut-editor = { path = "crates/nitiscut-editor" }
+nitiscut-media-io = { path = "crates/nitiscut-media-io" }
+nitiscut-motion = { path = "crates/nitiscut-motion" }
 nitiscut-ui = { path = "crates/nitiscut-ui" }
 
 # Shared external dependencies
@@ -59,6 +63,13 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+crossbeam-channel.workspace = true
+nitiscut-capture.workspace = true
+nitiscut-domain.workspace = true
+nitiscut-editor.workspace = true
+nitiscut-media-io.workspace = true
+nitiscut-motion.workspace = true
 nitiscut-ui.workspace = true
+slint.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
