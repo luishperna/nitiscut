@@ -11,6 +11,9 @@ description = "Slint 1.x presentation adapter consuming ui/theme.slint for Nitis
 workspace = true
 
 [dependencies]
+crossbeam-channel.workspace = true
+nitiscut-domain.workspace = true
+nitiscut-editor.workspace = true
 slint.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

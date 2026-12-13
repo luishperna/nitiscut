@@ -1,0 +1,249 @@
+// NitisCut Platform-Ready MP4 Export Modal (TASK-12)
+// License: GPL-3.0-only
+
+import { Theme } from "../theme.slint";
+
+component PresetOption inherits Rectangle {
+    in property <string> title;
+    in property <string> specs;
+    in property <bool> selected;
+    callback clicked();
+
+    height: 40px;
+    border-radius: Theme.radius-sm;
+    background: root.selected ? Theme.surface-active : (touch.has-hover ? Theme.surface-hover : Theme.code-bg);
+    border-width: Theme.border-width;
+    border-color: root.selected ? Theme.timeline-focus : Theme.border-subtle;
+
+    HorizontalLayout {
+        padding-left: Theme.spacing-md;
+        padding-right: Theme.spacing-md;
+        alignment: space-between;
+
+        Text {
+            text: root.title;
+            color: root.selected ? Theme.ink : Theme.ink-muted;
+            font-size: 12px;
+            font-weight: root.selected ? 600 : 500;
+            vertical-alignment: center;
+        }
+
+        Text {
+            text: root.specs;
+            color: Theme.ink-subtle;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ExportModal inherits Rectangle {
+    in property <bool> open: false;
+    in-out property <int> selected-preset-index: 0;
+    in property <string> output-path: "nitiscut_export.mp4";
+    in property <string> strategy-hint: "FFmpeg -c copy (Instantâneo)";
+    in property <bool> is-exporting: false;
+    in property <bool> export-completed: false;
+    in property <float> export-progress: 0.0;
+
+    callback close-requested();
+    callback select-preset(int);
+    callback start-export();
+
+    visible: root.open;
+    background: Theme.canvas;
+
+    // Backdrop click guard
+    TouchArea {}
+
+    Rectangle {
+        width: 520px;
+        height: 460px;
+        border-radius: Theme.radius-lg;
+        background: Theme.surface-elevated;
+        border-width: Theme.border-width;
+        border-color: Theme.border-strong;
+
+        VerticalLayout {
+            padding: Theme.spacing-lg;
+            spacing: Theme.spacing-md;
+
+            // Header
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: "Exportar Vídeo (.mp4)";
+                    color: Theme.ink;
+                    font-size: 15px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    width: 24px;
+                    height: 24px;
+                    border-radius: Theme.radius-sm;
+                    background: close-t.has-hover ? Theme.surface-hover : transparent;
+                    Text { text: "×"; color: Theme.ink-muted; font-size: 16px; horizontal-alignment: center; vertical-alignment: center; }
+                    close-t := TouchArea { clicked => { root.close-requested(); } }
+                }
+            }
+
+            Rectangle {
+                height: Theme.border-width;
+                background: Theme.border-subtle;
+            }
+
+            // Platform Presets
+            VerticalLayout {
+                spacing: Theme.spacing-xs;
+
+                PresetOption {
+                    title: "YouTube 4K 60fps";
+                    specs: "3840×2160 · 16:9 · MP4 H.264";
+                    selected: root.selected-preset-index == 0;
+                    clicked => { root.selected-preset-index = 0; root.select-preset(0); }
+                }
+                PresetOption {
+                    title: "YouTube 4K 30fps";
+                    specs: "3840×2160 · 16:9 · MP4 H.264";
+                    selected: root.selected-preset-index == 1;
+                    clicked => { root.selected-preset-index = 1; root.select-preset(1); }
+                }
+                PresetOption {
+                    title: "YouTube 1080p 60fps";
+                    specs: "1920×1080 · 16:9 · MP4 H.264";
+                    selected: root.selected-preset-index == 2;
+                    clicked => { root.selected-preset-index = 2; root.select-preset(2); }
+                }
+                PresetOption {
+                    title: "Reels / TikTok / Kwai 60fps";
+                    specs: "1080×1920 · 9:16 Vertical · MP4 H.264";
+                    selected: root.selected-preset-index == 4;
+                    clicked => { root.selected-preset-index = 4; root.select-preset(4); }
+                }
+                PresetOption {
+                    title: "Reels / TikTok / Kwai 30fps";
+                    specs: "1080×1920 · 9:16 Vertical · MP4 H.264";
+                    selected: root.selected-preset-index == 5;
+                    clicked => { root.selected-preset-index = 5; root.select-preset(5); }
+                }
+            }
+
+            // Output & Strategy Summary
+            Rectangle {
+                height: 36px;
+                border-radius: Theme.radius-sm;
+                background: Theme.code-bg;
+                border-width: Theme.border-width;
+                border-color: Theme.border-subtle;
+
+                HorizontalLayout {
+                    padding-left: Theme.spacing-md;
+                    padding-right: Theme.spacing-md;
+                    alignment: space-between;
+
+                    Text {
+                        text: root.output-path;
+                        color: Theme.ink;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.strategy-hint;
+                        color: Theme.ink-muted;
+                        font-size: 10px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // Progress / Completion feedback (Theme.highlight #10b981)
+            if root.is-exporting || root.export-completed : VerticalLayout {
+                spacing: 4px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: root.export-completed ? "Exportação concluída com sucesso!" : "Renderizando MP4...";
+                        color: root.export-completed ? Theme.highlight : Theme.ink;
+                        font-size: 11px;
+                        font-weight: 600;
+                    }
+                    Text {
+                        text: Math.round(root.export-progress * 100) + "%";
+                        color: root.export-completed ? Theme.highlight : Theme.ink-muted;
+                        font-size: 11px;
+                    }
+                }
+
+                Rectangle {
+                    height: 6px;
+                    border-radius: 3px;
+                    background: Theme.code-bg;
+                    clip: true;
+
+                    Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        height: parent.height;
+                        width: parent.width * Math.clamp(root.export-progress, 0.0, 1.0);
+                        background: root.export-completed ? Theme.highlight : Theme.timeline-focus;
+                    }
+                }
+            }
+
+            Rectangle { vertical-stretch: 1; }
+
+            // Footer Actions
+            HorizontalLayout {
+                alignment: end;
+                spacing: Theme.spacing-sm;
+
+                Rectangle {
+                    height: 32px;
+                    min-width: 88px;
+                    border-radius: Theme.radius-sm;
+                    background: cancel-t.has-hover ? Theme.surface-hover : Theme.surface;
+                    border-width: Theme.border-width;
+                    border-color: Theme.border-strong;
+
+                    Text {
+                        text: "Fechar";
+                        color: Theme.ink-muted;
+                        font-size: 12px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    cancel-t := TouchArea { clicked => { root.close-requested(); } }
+                }
+
+                Rectangle {
+                    height: 32px;
+                    min-width: 132px;
+                    border-radius: Theme.radius-sm;
+                    background: root.is-exporting ? Theme.surface-active : (go-t.has-hover ? Theme.accent-hover : Theme.accent);
+
+                    Text {
+                        text: root.is-exporting ? "Exportando..." : "Exportar MP4";
+                        color: root.is-exporting ? Theme.ink-muted : Theme.accent-ink;
+                        font-size: 12px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    go-t := TouchArea {
+                        enabled: !root.is-exporting;
+                        clicked => { root.start-export(); }
+                    }
+                }
+            }
+        }
+    }
+}

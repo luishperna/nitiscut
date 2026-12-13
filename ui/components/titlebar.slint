@@ -1,0 +1,260 @@
+// NitisCut Custom Frameless TitleBar (TASK-08)
+// License: GPL-3.0-only
+
+import { Theme } from "../theme.slint";
+
+component ModeTab inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    callback clicked();
+
+    height: 26px;
+    min-width: 78px;
+    border-radius: Theme.radius-sm;
+    background: root.active ? Theme.surface-active : (touch.has-hover ? Theme.surface-hover : transparent);
+    border-width: root.active ? Theme.border-width : 0px;
+    border-color: Theme.border-strong;
+
+    Text {
+        text: root.label;
+        color: root.active ? Theme.ink : Theme.ink-muted;
+        font-size: 12px;
+        font-weight: root.active ? 600 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+component WindowControlButton inherits Rectangle {
+    in property <string> glyph;
+    in property <bool> danger: false;
+    callback clicked();
+
+    width: 30px;
+    height: 26px;
+    border-radius: Theme.radius-sm;
+    background: touch.has-hover ? (root.danger ? Theme.rec-soft : Theme.surface-hover) : transparent;
+
+    Text {
+        text: root.glyph;
+        color: touch.has-hover && root.danger ? Theme.rec : Theme.ink-muted;
+        font-size: 13px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component TitleBar inherits Rectangle {
+    // 0 = Gravar, 1 = Editar
+    in-out property <int> active-mode: 0;
+    // 0 = Standby, 1 = Recording, 2 = Highlight/Exported
+    in property <int> status-kind: 0;
+    in property <string> status-label: "STANDBY";
+    in-out property <bool> inspector-open: true;
+
+    callback mode-changed(int);
+    callback toggle-inspector();
+    callback request-export();
+    callback request-minimize();
+    callback request-toggle-maximize();
+    callback request-close();
+
+    height: Theme.titlebar-height;
+    background: Theme.surface;
+
+    HorizontalLayout {
+        padding-left: Theme.spacing-lg;
+        padding-right: Theme.spacing-sm;
+        spacing: Theme.spacing-md;
+        alignment: space-between;
+
+        // Left: Brand + Distance-Readable Status Badge
+        HorizontalLayout {
+            spacing: Theme.spacing-sm;
+            alignment: start;
+
+            Text {
+                text: "NitisCut";
+                color: Theme.ink;
+                font-size: 13px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+
+            VerticalLayout {
+                alignment: center;
+
+                Rectangle {
+                    height: 20px;
+                    min-width: 72px;
+                    border-radius: Theme.radius-sm;
+                    background: root.status-kind == 1 ? Theme.rec-soft : (root.status-kind == 2 ? Theme.highlight-soft : Theme.standby-soft);
+                    border-width: Theme.border-width;
+                    border-color: root.status-kind == 1 ? Theme.rec : (root.status-kind == 2 ? Theme.highlight : Theme.standby);
+
+                    HorizontalLayout {
+                        padding-left: Theme.spacing-sm;
+                        padding-right: Theme.spacing-sm;
+                        spacing: 5px;
+                        alignment: center;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 6px;
+                                height: 6px;
+                                border-radius: 3px;
+                                background: root.status-kind == 1 ? Theme.rec : (root.status-kind == 2 ? Theme.highlight : Theme.standby);
+                            }
+                        }
+
+                        Text {
+                            text: root.status-label;
+                            color: root.status-kind == 1 ? Theme.rec : (root.status-kind == 2 ? Theme.highlight : Theme.standby);
+                            font-size: 10px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Center: 2-Mode Switcher [ Gravar ] | [ Editar ]
+        VerticalLayout {
+            alignment: center;
+
+            Rectangle {
+                height: 30px;
+                border-radius: Theme.radius-md;
+                background: Theme.canvas;
+                border-width: Theme.border-width;
+                border-color: Theme.border-subtle;
+
+                HorizontalLayout {
+                    padding: 2px;
+                    spacing: 2px;
+
+                    ModeTab {
+                        label: "Gravar";
+                        active: root.active-mode == 0;
+                        clicked => {
+                            root.active-mode = 0;
+                            root.mode-changed(0);
+                        }
+                    }
+
+                    ModeTab {
+                        label: "Editar";
+                        active: root.active-mode == 1;
+                        clicked => {
+                            root.active-mode = 1;
+                            root.mode-changed(1);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Right: 1-Click Collapsible Inspector Toggle (RF02), Primary Export CTA, Window Controls
+        HorizontalLayout {
+            spacing: Theme.spacing-sm;
+            alignment: end;
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 26px;
+                    min-width: 82px;
+                    border-radius: Theme.radius-sm;
+                    background: root.inspector-open ? Theme.surface-elevated : (insp-touch.has-hover ? Theme.surface-hover : transparent);
+                    border-width: Theme.border-width;
+                    border-color: root.inspector-open ? Theme.border-strong : Theme.border-subtle;
+
+                    Text {
+                        text: root.inspector-open ? "Inspetor ▸" : "◂ Inspetor";
+                        color: root.inspector-open ? Theme.ink : Theme.ink-muted;
+                        font-size: 11px;
+                        font-weight: 500;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    insp-touch := TouchArea {
+                        clicked => {
+                            root.inspector-open = !root.inspector-open;
+                            root.toggle-inspector();
+                        }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 26px;
+                    min-width: 78px;
+                    border-radius: Theme.radius-sm;
+                    background: exp-touch.has-hover ? Theme.accent-hover : Theme.accent;
+
+                    Text {
+                        text: "Exportar";
+                        color: Theme.accent-ink;
+                        font-size: 11px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    exp-touch := TouchArea {
+                        clicked => {
+                            root.request-export();
+                        }
+                    }
+                }
+            }
+
+            // Divider before window buttons
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: Theme.border-width;
+                    height: 16px;
+                    background: Theme.border-subtle;
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                HorizontalLayout {
+                    spacing: 2px;
+                    WindowControlButton {
+                        glyph: "—";
+                        clicked => { root.request-minimize(); }
+                    }
+                    WindowControlButton {
+                        glyph: "□";
+                        clicked => { root.request-toggle-maximize(); }
+                    }
+                    WindowControlButton {
+                        glyph: "×";
+                        danger: true;
+                        clicked => { root.request-close(); }
+                    }
+                }
+            }
+        }
+    }
+}

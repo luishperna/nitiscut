@@ -1,0 +1,413 @@
+// NitisCut Record Mode Controls & Inspector Panel (TASK-09, RF02, RF09)
+// License: GPL-3.0-only
+
+import { Theme } from "../theme.slint";
+
+component StepperRow inherits Rectangle {
+    in property <string> label;
+    in property <string> value-text;
+    callback decrement();
+    callback increment();
+
+    height: 30px;
+
+    HorizontalLayout {
+        alignment: space-between;
+        spacing: Theme.spacing-sm;
+
+        Text {
+            text: root.label;
+            color: Theme.ink-muted;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+
+        HorizontalLayout {
+            spacing: Theme.spacing-xs;
+            alignment: end;
+
+            Rectangle {
+                width: 24px;
+                height: 24px;
+                border-radius: Theme.radius-sm;
+                background: dec-touch.has-hover ? Theme.surface-hover : Theme.surface-active;
+                border-width: Theme.border-width;
+                border-color: Theme.border-strong;
+
+                Text {
+                    text: "-";
+                    color: Theme.ink;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                dec-touch := TouchArea {
+                    clicked => { root.decrement(); }
+                }
+            }
+
+            Rectangle {
+                min-width: 56px;
+                height: 24px;
+                border-radius: Theme.radius-sm;
+                background: Theme.code-bg;
+                border-width: Theme.border-width;
+                border-color: Theme.border-subtle;
+
+                Text {
+                    text: root.value-text;
+                    color: Theme.ink;
+                    font-size: 11px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            Rectangle {
+                width: 24px;
+                height: 24px;
+                border-radius: Theme.radius-sm;
+                background: inc-touch.has-hover ? Theme.surface-hover : Theme.surface-active;
+                border-width: Theme.border-width;
+                border-color: Theme.border-strong;
+
+                Text {
+                    text: "+";
+                    color: Theme.ink;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                inc-touch := TouchArea {
+                    clicked => { root.increment(); }
+                }
+            }
+        }
+    }
+}
+
+component ProfilePill inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    callback clicked();
+
+    height: 26px;
+    horizontal-stretch: 1;
+    border-radius: Theme.radius-sm;
+    background: root.selected ? Theme.surface-active : (touch.has-hover ? Theme.surface-hover : Theme.code-bg);
+    border-width: Theme.border-width;
+    border-color: root.selected ? Theme.timeline-focus : Theme.border-subtle;
+
+    Text {
+        text: root.label;
+        color: root.selected ? Theme.ink : Theme.ink-muted;
+        font-size: 11px;
+        font-weight: root.selected ? 600 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+export component RecordControlsBar inherits Rectangle {
+    in property <bool> is-recording: false;
+    in-out property <bool> mic-enabled: true;
+    in-out property <bool> motion-auto-cut: true;
+    in property <float> motion-level: 0.0;
+    in property <float> motion-threshold: 0.08;
+
+    callback toggle-recording();
+    callback toggle-mic(bool);
+    callback toggle-motion-auto-cut(bool);
+
+    height: 64px;
+    background: Theme.surface;
+
+    HorizontalLayout {
+        padding-left: Theme.spacing-lg;
+        padding-right: Theme.spacing-lg;
+        spacing: Theme.spacing-md;
+        alignment: space-between;
+
+        // Left: Explicit Microphone Toggle (RF09) + Motion Auto-Cut Toggle
+        HorizontalLayout {
+            spacing: Theme.spacing-sm;
+            alignment: start;
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 34px;
+                    min-width: 126px;
+                    border-radius: Theme.radius-md;
+                    background: root.mic-enabled ? Theme.highlight-soft : Theme.rec-soft;
+                    border-width: Theme.border-width;
+                    border-color: root.mic-enabled ? Theme.highlight : Theme.rec;
+
+                    HorizontalLayout {
+                        padding-left: Theme.spacing-md;
+                        padding-right: Theme.spacing-md;
+                        spacing: Theme.spacing-xs;
+                        alignment: center;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 7px;
+                                height: 7px;
+                                border-radius: 3.5px;
+                                background: root.mic-enabled ? Theme.highlight : Theme.rec;
+                            }
+                        }
+
+                        Text {
+                            text: root.mic-enabled ? "Microfone: ON" : "Microfone: MUDO";
+                            color: root.mic-enabled ? Theme.highlight : Theme.rec;
+                            font-size: 11px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    mic-touch := TouchArea {
+                        clicked => {
+                            root.mic-enabled = !root.mic-enabled;
+                            root.toggle-mic(root.mic-enabled);
+                        }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 34px;
+                    min-width: 148px;
+                    border-radius: Theme.radius-md;
+                    background: root.motion-auto-cut ? Theme.standby-soft : Theme.surface-elevated;
+                    border-width: Theme.border-width;
+                    border-color: root.motion-auto-cut ? Theme.standby : Theme.border-strong;
+
+                    Text {
+                        text: root.motion-auto-cut ? "Auto-Corte: ATIVO" : "Auto-Corte: MANUAL";
+                        color: root.motion-auto-cut ? Theme.standby : Theme.ink-muted;
+                        font-size: 11px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    auto-touch := TouchArea {
+                        clicked => {
+                            root.motion-auto-cut = !root.motion-auto-cut;
+                            root.toggle-motion-auto-cut(root.motion-auto-cut);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Center: Primary Record / Stop Action Button
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 38px;
+                min-width: 176px;
+                border-radius: Theme.radius-md;
+                background: root.is-recording ? Theme.rec : (rec-touch.has-hover ? Theme.surface-hover : Theme.surface-elevated);
+                border-width: Theme.border-width;
+                border-color: Theme.rec;
+
+                HorizontalLayout {
+                    padding-left: Theme.spacing-md;
+                    padding-right: Theme.spacing-md;
+                    spacing: Theme.spacing-sm;
+                    alignment: center;
+
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 10px;
+                            height: 10px;
+                            border-radius: root.is-recording ? 2px : 5px;
+                            background: root.is-recording ? Theme.ink : Theme.rec;
+                        }
+                    }
+
+                    Text {
+                        text: root.is-recording ? "Parar Gravação" : "Iniciar Gravação";
+                        color: Theme.ink;
+                        font-size: 12px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+
+                rec-touch := TouchArea {
+                    clicked => { root.toggle-recording(); }
+                }
+            }
+        }
+
+        // Right: Live Motion Intensity Meter
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+            width: 160px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: "Movimento";
+                    color: Theme.ink-subtle;
+                    font-size: 10px;
+                }
+                Text {
+                    text: Math.round(root.motion-level * 100) + "%";
+                    color: root.motion-level >= root.motion-threshold ? Theme.rec : Theme.ink-muted;
+                    font-size: 10px;
+                    font-weight: 600;
+                }
+            }
+
+            Rectangle {
+                height: 6px;
+                border-radius: 3px;
+                background: Theme.code-bg;
+                border-width: Theme.border-width;
+                border-color: Theme.border-subtle;
+                clip: true;
+
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    height: parent.height;
+                    width: parent.width * Math.clamp(root.motion-level, 0.0, 1.0);
+                    background: root.motion-level >= root.motion-threshold ? Theme.rec : Theme.standby;
+                }
+            }
+        }
+    }
+}
+
+export component RecordInspectorContent inherits VerticalLayout {
+    // 0 = 4K@60, 1 = 4K@30, 2 = 1080p@60, 3 = 1080p@30
+    in-out property <int> selected-profile-index: 0;
+    in property <string> sensitivity-label: "8%";
+    in property <string> pre-roll-label: "2.0s";
+    in property <string> post-roll-label: "3.5s";
+
+    callback select-profile(int);
+    callback adjust-sensitivity(int);
+    callback adjust-pre-roll(int);
+    callback adjust-post-roll(int);
+
+    spacing: Theme.spacing-md;
+
+    // Capture Profile Card (up to 4K/60fps)
+    Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.surface-elevated;
+        border-width: Theme.border-width;
+        border-color: Theme.border-subtle;
+
+        VerticalLayout {
+            padding: Theme.spacing-md;
+            spacing: Theme.spacing-sm;
+
+            Text {
+                text: "Perfil de Captura (MP4)";
+                color: Theme.ink;
+                font-size: 12px;
+                font-weight: 600;
+            }
+
+            HorizontalLayout {
+                spacing: Theme.spacing-xs;
+                ProfilePill {
+                    label: "4K · 60fps";
+                    selected: root.selected-profile-index == 0;
+                    clicked => {
+                        root.selected-profile-index = 0;
+                        root.select-profile(0);
+                    }
+                }
+                ProfilePill {
+                    label: "4K · 30fps";
+                    selected: root.selected-profile-index == 1;
+                    clicked => {
+                        root.selected-profile-index = 1;
+                        root.select-profile(1);
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.spacing-xs;
+                ProfilePill {
+                    label: "1080p · 60fps";
+                    selected: root.selected-profile-index == 2;
+                    clicked => {
+                        root.selected-profile-index = 2;
+                        root.select-profile(2);
+                    }
+                }
+                ProfilePill {
+                    label: "1080p · 30fps";
+                    selected: root.selected-profile-index == 3;
+                    clicked => {
+                        root.selected-profile-index = 3;
+                        root.select-profile(3);
+                    }
+                }
+            }
+        }
+    }
+
+    // Motion Engine Card
+    Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.surface-elevated;
+        border-width: Theme.border-width;
+        border-color: Theme.border-subtle;
+
+        VerticalLayout {
+            padding: Theme.spacing-md;
+            spacing: Theme.spacing-sm;
+
+            Text {
+                text: "Motor de Movimento";
+                color: Theme.ink;
+                font-size: 12px;
+                font-weight: 600;
+            }
+
+            StepperRow {
+                label: "Sensibilidade";
+                value-text: root.sensitivity-label;
+                decrement => { root.adjust-sensitivity(-1); }
+                increment => { root.adjust-sensitivity(1); }
+            }
+
+            StepperRow {
+                label: "Pré-Roll";
+                value-text: root.pre-roll-label;
+                decrement => { root.adjust-pre-roll(-1); }
+                increment => { root.adjust-pre-roll(1); }
+            }
+
+            StepperRow {
+                label: "Pós-Roll";
+                value-text: root.post-roll-label;
+                decrement => { root.adjust-post-roll(-1); }
+                increment => { root.adjust-post-roll(1); }
+            }
+        }
+    }
+}

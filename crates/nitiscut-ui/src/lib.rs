@@ -1,9 +1,28 @@
 //! Presentation adapter built on Slint 1.x.
 //!
-//! Strictly decoupled from capture hardware, motion analysis, and FFmpeg processes.
-//! All visual tokens are centralized in `ui/theme.slint`.
+//! Strictly decoupled from capture hardware (`nokhwa`, `cpal`), motion analysis,
+//! and FFmpeg processes. All visual tokens are centralized in `ui/theme.slint`.
 
-use slint::ComponentHandle;
+pub mod editor_vm;
+pub mod export_vm;
+pub mod record_vm;
+pub mod timeline_vm;
+
+use crossbeam_channel::Sender;
+use editor_vm::build_inspector_state;
+use export_vm::{ExportCommand, ExportViewModel};
+use nitiscut_domain::{
+    AspectRatio, CropFrame, MotionState, OverlayContent, OverlayItem, OverlayPosition,
+    PlaybackSpeed, TimecodeMs, VolumeLevel,
+};
+use nitiscut_editor::EditorSession;
+use record_vm::{RecordCommand, RecordViewModel};
+use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+use timeline_vm::{build_timeline_snapshot, TimelineSnapshot};
 
 #[allow(
     unsafe_code,
@@ -15,7 +34,7 @@ mod generated {
     slint::include_modules!();
 }
 
-pub use generated::{MainWindow, Theme};
+pub use generated::{AudioClipItem, MainWindow, OverlayTrackItem, Theme, TimelineClipItem};
 
 /// Errors emitted by the Slint presentation layer.
 #[derive(Debug, thiserror::Error)]
@@ -25,17 +44,629 @@ pub enum UiError {
     Platform(#[from] slint::PlatformError),
 }
 
-/// Instantiates and runs the frameless NitisCut main window.
-pub fn run_app() -> Result<(), UiError> {
-    let window = MainWindow::new()?;
-    let weak = window.as_weak();
+/// Pushes a [`TimelineSnapshot`] into a [`MainWindow`]'s Slint models.
+pub fn apply_timeline_snapshot(window: &MainWindow, snap: &TimelineSnapshot) {
+    let base_items: Vec<TimelineClipItem> = snap
+        .base_clips
+        .iter()
+        .map(|c| TimelineClipItem {
+            index: c.index,
+            label: SharedString::from(c.label.as_str()),
+            duration_label: SharedString::from(c.duration_label.as_str()),
+            speed_label: SharedString::from(c.speed_label.as_str()),
+            muted: c.muted,
+            selected: c.selected,
+            start_fraction: c.start_fraction,
+            width_fraction: c.width_fraction,
+        })
+        .collect();
 
+    let overlay_items: Vec<OverlayTrackItem> = snap
+        .overlay_tracks
+        .iter()
+        .map(|o| OverlayTrackItem {
+            layer_name: SharedString::from(o.layer_name.as_str()),
+            item_label: SharedString::from(o.item_label.as_str()),
+            start_fraction: o.start_fraction,
+            width_fraction: o.width_fraction,
+        })
+        .collect();
+
+    let audio_items: Vec<AudioClipItem> = snap
+        .audio_clips
+        .iter()
+        .map(|a| AudioClipItem {
+            label: SharedString::from(a.label.as_str()),
+            duration_label: SharedString::from(a.duration_label.as_str()),
+            is_voiceover: a.is_voiceover,
+            muted: a.muted,
+            start_fraction: a.start_fraction,
+            width_fraction: a.width_fraction,
+        })
+        .collect();
+
+    window.set_base_clips(ModelRc::new(VecModel::from(base_items)));
+    window.set_overlay_tracks(ModelRc::new(VecModel::from(overlay_items)));
+    window.set_audio_clips(ModelRc::new(VecModel::from(audio_items)));
+    window.set_playhead_fraction(snap.playhead_fraction);
+    window.set_total_duration_label(SharedString::from(snap.total_duration_label.as_str()));
+    window.set_timecode(SharedString::from(snap.playhead_timecode.as_str()));
+}
+
+/// Syncs both the timeline models and the contextual/batch inspector from an [`EditorSession`].
+pub fn sync_editor_ui(window: &MainWindow, session: &EditorSession, export_vm: &ExportViewModel) {
+    let snap = build_timeline_snapshot(session);
+    apply_timeline_snapshot(window, &snap);
+
+    let insp = build_inspector_state(session);
+    window.set_selected_count(insp.selected_count);
+    window.set_clip_speed_label(SharedString::from(insp.speed_label));
+    window.set_clip_zoom_label(SharedString::from(insp.zoom_label));
+    window.set_clip_aspect_vertical(insp.aspect_is_vertical);
+    window.set_clip_muted(insp.clip_muted);
+    window.set_clip_volume_label(SharedString::from(insp.volume_label));
+    window.set_can_undo(insp.can_undo);
+    window.set_can_redo(insp.can_redo);
+    window.set_export_strategy_hint(SharedString::from(
+        export_vm.strategy_hint(session.timeline()),
+    ));
+}
+
+fn sync_record_vm(window: &MainWindow, vm: &RecordViewModel) {
+    let (status_kind, status_label) = vm.status_badge();
+    window.set_is_recording(vm.is_recording);
+    window.set_mic_enabled(vm.mic_enabled);
+    window.set_motion_auto_cut(vm.motion_auto_cut);
+    window.set_motion_threshold(vm.motion_config.sensitivity);
+    window.set_status_kind(status_kind);
+    window.set_status_label(SharedString::from(status_label));
+    window.set_profile_badge(SharedString::from(vm.profile_badge()));
+    window.set_sensitivity_label(SharedString::from(vm.sensitivity_label()));
+    window.set_pre_roll_label(SharedString::from(vm.pre_roll_label()));
+    window.set_post_roll_label(SharedString::from(vm.post_roll_label()));
+}
+
+/// Wires Record mode UI callbacks to a local [`RecordViewModel`] and optional command channel.
+pub fn wire_record_controls(window: &MainWindow, command_tx: Option<Sender<RecordCommand>>) {
+    let vm = Rc::new(RefCell::new(RecordViewModel::default()));
+    sync_record_vm(window, &vm.borrow());
+
+    {
+        let vm = Rc::clone(&vm);
+        let weak = window.as_weak();
+        let tx = command_tx.clone();
+        window.on_toggle_recording(move || {
+            let mut state = vm.borrow_mut();
+            state.is_recording = !state.is_recording;
+            state.motion_state = if state.is_recording {
+                MotionState::Recording
+            } else {
+                MotionState::Standby
+            };
+            if let Some(win) = weak.upgrade() {
+                sync_record_vm(&win, &state);
+            }
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(RecordCommand::ToggleRecording);
+            }
+        });
+    }
+
+    {
+        let vm = Rc::clone(&vm);
+        let tx = command_tx.clone();
+        window.on_toggle_mic(move |enabled| {
+            vm.borrow_mut().mic_enabled = enabled;
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(RecordCommand::SetMicEnabled(enabled));
+            }
+        });
+    }
+
+    {
+        let vm = Rc::clone(&vm);
+        let tx = command_tx.clone();
+        window.on_toggle_motion_auto_cut(move |enabled| {
+            vm.borrow_mut().motion_auto_cut = enabled;
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(RecordCommand::SetMotionAutoCut(enabled));
+            }
+        });
+    }
+
+    {
+        let vm = Rc::clone(&vm);
+        let weak = window.as_weak();
+        let tx = command_tx.clone();
+        window.on_select_profile(move |idx| {
+            let mut state = vm.borrow_mut();
+            state.profile_index = idx;
+            let profile = RecordViewModel::profile_for_index(idx);
+            if let Some(win) = weak.upgrade() {
+                sync_record_vm(&win, &state);
+            }
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(RecordCommand::SelectProfile(profile));
+            }
+        });
+    }
+
+    {
+        let vm = Rc::clone(&vm);
+        let weak = window.as_weak();
+        let tx = command_tx.clone();
+        window.on_adjust_sensitivity(move |delta| {
+            let mut state = vm.borrow_mut();
+            state.step_sensitivity(delta);
+            if let Some(win) = weak.upgrade() {
+                sync_record_vm(&win, &state);
+            }
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(RecordCommand::UpdateMotionConfig(state.motion_config));
+            }
+        });
+    }
+
+    {
+        let vm = Rc::clone(&vm);
+        let weak = window.as_weak();
+        let tx = command_tx.clone();
+        window.on_adjust_pre_roll(move |delta| {
+            let mut state = vm.borrow_mut();
+            state.step_pre_roll(delta);
+            if let Some(win) = weak.upgrade() {
+                sync_record_vm(&win, &state);
+            }
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(RecordCommand::UpdateMotionConfig(state.motion_config));
+            }
+        });
+    }
+
+    {
+        let vm = Rc::clone(&vm);
+        let weak = window.as_weak();
+        let tx = command_tx;
+        window.on_adjust_post_roll(move |delta| {
+            let mut state = vm.borrow_mut();
+            state.step_post_roll(delta);
+            if let Some(win) = weak.upgrade() {
+                sync_record_vm(&win, &state);
+            }
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(RecordCommand::UpdateMotionConfig(state.motion_config));
+            }
+        });
+    }
+}
+
+/// Wires Edit mode (RF01, RF03–RF08, RF10) and Export Modal callbacks onto a shared [`EditorSession`].
+pub fn wire_editor_and_export_controls(
+    window: &MainWindow,
+    session: Rc<RefCell<EditorSession>>,
+    export_tx: Option<Sender<ExportCommand>>,
+) {
+    let export_vm = Rc::new(RefCell::new(ExportViewModel::default()));
+    let countdown_timer = Rc::new(Timer::default());
+    sync_editor_ui(window, &session.borrow(), &export_vm.borrow());
+
+    // Seek playhead
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_seek_fraction(move |frac| {
+            let mut ed = session.borrow_mut();
+            let total = ed.timeline().total_duration_ms();
+            let target_ms = (total as f64 * f64::from(frac.clamp(0.0, 1.0))).round() as u64;
+            ed.seek(TimecodeMs::new(target_ms));
+            if let Some(win) = weak.upgrade() {
+                sync_editor_ui(&win, &ed, &export_vm.borrow());
+            }
+        });
+    }
+
+    // Select clip by index (RF03)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_clip_clicked(move |idx| {
+            let mut ed = session.borrow_mut();
+            if let Some(clip_id) = ed
+                .timeline()
+                .base_track
+                .clips()
+                .get(idx as usize)
+                .map(|c| c.id)
+            {
+                let _ = ed.select_clip(clip_id);
+                if let Some(win) = weak.upgrade() {
+                    sync_editor_ui(&win, &ed, &export_vm.borrow());
+                }
+            }
+        });
+    }
+
+    // Select all clips (Ctrl+A, RF04)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_select_all_clips(move || {
+            let mut ed = session.borrow_mut();
+            ed.select_all_clips();
+            if let Some(win) = weak.upgrade() {
+                sync_editor_ui(&win, &ed, &export_vm.borrow());
+            }
+        });
+    }
+
+    // Split at playhead (RF01, RF05)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_split_clicked(move || {
+            let mut ed = session.borrow_mut();
+            if ed.split_at_playhead().is_ok() {
+                if let Some(win) = weak.upgrade() {
+                    sync_editor_ui(&win, &ed, &export_vm.borrow());
+                }
+            }
+        });
+    }
+
+    // Delete selected clips (RF01, RF03, RF04)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_delete_selected_clips(move || {
+            let mut ed = session.borrow_mut();
+            if ed.delete_selected_clips().is_ok() {
+                if let Some(win) = weak.upgrade() {
+                    sync_editor_ui(&win, &ed, &export_vm.borrow());
+                }
+            }
+        });
+    }
+
+    // Speed (RF03, RF04, RF05)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_set_clip_speed(move |speed_val| {
+            if let Ok(speed) = PlaybackSpeed::new(speed_val) {
+                let mut ed = session.borrow_mut();
+                if ed.set_selected_speed(speed).is_ok() {
+                    if let Some(win) = weak.upgrade() {
+                        sync_editor_ui(&win, &ed, &export_vm.borrow());
+                    }
+                }
+            }
+        });
+    }
+
+    // Aspect ratio 16:9 / 9:16 (RF05)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_set_clip_aspect_vertical(move |vertical| {
+            let mut ed = session.borrow_mut();
+            let current = build_inspector_state(&ed);
+            let aspect = if vertical {
+                AspectRatio::Vertical9x16
+            } else {
+                AspectRatio::Landscape16x9
+            };
+            if let Ok(crop) = CropFrame::new(current.zoom_value, 0.0, 0.0, aspect) {
+                if ed.set_selected_crop(crop).is_ok() {
+                    if let Some(win) = weak.upgrade() {
+                        sync_editor_ui(&win, &ed, &export_vm.borrow());
+                    }
+                }
+            }
+        });
+    }
+
+    // Zoom stepper (RF05)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_adjust_clip_zoom(move |delta| {
+            let mut ed = session.borrow_mut();
+            let current = build_inspector_state(&ed);
+            let next_zoom = (current.zoom_value + (delta as f32) * 0.25).clamp(1.0, 5.0);
+            let aspect = if current.aspect_is_vertical {
+                AspectRatio::Vertical9x16
+            } else {
+                AspectRatio::Landscape16x9
+            };
+            if let Ok(crop) = CropFrame::new(next_zoom, 0.0, 0.0, aspect) {
+                if ed.set_selected_crop(crop).is_ok() {
+                    if let Some(win) = weak.upgrade() {
+                        sync_editor_ui(&win, &ed, &export_vm.borrow());
+                    }
+                }
+            }
+        });
+    }
+
+    // Clip mute toggle (RF03, RF05)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_toggle_clip_muted(move || {
+            let mut ed = session.borrow_mut();
+            let next = !build_inspector_state(&ed).clip_muted;
+            if ed.set_selected_muted(next).is_ok() {
+                if let Some(win) = weak.upgrade() {
+                    sync_editor_ui(&win, &ed, &export_vm.borrow());
+                }
+            }
+        });
+    }
+
+    // Clip volume stepper (RF03, RF05)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_adjust_clip_volume(move |delta| {
+            let mut ed = session.borrow_mut();
+            let current = build_inspector_state(&ed);
+            let next_vol = (current.volume_value + (delta as f32) * 0.1).clamp(0.0, 2.0);
+            if let Ok(vol) = VolumeLevel::new(next_vol) {
+                if ed.set_selected_volume(vol).is_ok() {
+                    if let Some(win) = weak.upgrade() {
+                        sync_editor_ui(&win, &ed, &export_vm.borrow());
+                    }
+                }
+            }
+        });
+    }
+
+    // Add Overlays above base layer (RF06, RF07)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_add_text_overlay(move || {
+            let mut ed = session.borrow_mut();
+            let start = ed.playhead().as_u64();
+            if let Ok(item) = OverlayItem::new(
+                start,
+                3_000,
+                OverlayPosition::centered(),
+                OverlayContent::Text {
+                    text: "Novo Texto".to_owned(),
+                    font_size_px: 48,
+                },
+            ) {
+                let layer_num = ed.overlay_layer_ids().len() + 1;
+                ed.add_overlay_on_new_layer(format!("Texto {layer_num}"), item);
+                if let Some(win) = weak.upgrade() {
+                    sync_editor_ui(&win, &ed, &export_vm.borrow());
+                }
+            }
+        });
+    }
+
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_add_image_overlay(move || {
+            let mut ed = session.borrow_mut();
+            let start = ed.playhead().as_u64();
+            if let Ok(item) = OverlayItem::new(
+                start,
+                3_000,
+                OverlayPosition::centered(),
+                OverlayContent::Image {
+                    source_path: PathBuf::from("overlay.png"),
+                },
+            ) {
+                let layer_num = ed.overlay_layer_ids().len() + 1;
+                ed.add_overlay_on_new_layer(format!("Imagem {layer_num}"), item);
+                if let Some(win) = weak.upgrade() {
+                    sync_editor_ui(&win, &ed, &export_vm.borrow());
+                }
+            }
+        });
+    }
+
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_add_pip_overlay(move || {
+            let mut ed = session.borrow_mut();
+            let start = ed.playhead().as_u64();
+            if let Ok(item) = OverlayItem::new(
+                start,
+                4_000,
+                OverlayPosition::centered(),
+                OverlayContent::PipVideo {
+                    source_path: PathBuf::from("pip_video.mp4"),
+                    in_ms: 0,
+                    out_ms: 4_000,
+                    muted: true,
+                },
+            ) {
+                let layer_num = ed.overlay_layer_ids().len() + 1;
+                ed.add_overlay_on_new_layer(format!("PiP {layer_num}"), item);
+                if let Some(win) = weak.upgrade() {
+                    sync_editor_ui(&win, &ed, &export_vm.borrow());
+                }
+            }
+        });
+    }
+
+    // Undo / Redo
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_undo_clicked(move || {
+            let mut ed = session.borrow_mut();
+            if ed.undo().is_ok() {
+                if let Some(win) = weak.upgrade() {
+                    sync_editor_ui(&win, &ed, &export_vm.borrow());
+                }
+            }
+        });
+    }
+
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_redo_clicked(move || {
+            let mut ed = session.borrow_mut();
+            if ed.redo().is_ok() {
+                if let Some(win) = weak.upgrade() {
+                    sync_editor_ui(&win, &ed, &export_vm.borrow());
+                }
+            }
+        });
+    }
+
+    // Voiceover 3..2..1 countdown & live toggle (RF10, TASK-12)
+    {
+        let session = Rc::clone(&session);
+        let timer = Rc::clone(&countdown_timer);
+        let weak = window.as_weak();
+        let tx = export_tx.clone();
+        window.on_toggle_voiceover(move || {
+            let Some(win) = weak.upgrade() else {
+                return;
+            };
+            let phase = win.get_voiceover_phase();
+            if phase != 0 {
+                timer.stop();
+                win.set_voiceover_phase(0);
+                win.set_status_kind(0);
+                win.set_status_label(SharedString::from("STANDBY"));
+                if let Some(sender) = &tx {
+                    let _ = sender.try_send(ExportCommand::StopVoiceover);
+                }
+                return;
+            }
+
+            // Start 3..2..1 countdown
+            win.set_voiceover_phase(3);
+            let weak_tick = win.as_weak();
+            let timer_inner = Rc::clone(&timer);
+            let session_inner = Rc::clone(&session);
+            let tx_inner = tx.clone();
+
+            timer.start(TimerMode::Repeated, Duration::from_secs(1), move || {
+                let Some(w) = weak_tick.upgrade() else {
+                    timer_inner.stop();
+                    return;
+                };
+                let current = w.get_voiceover_phase();
+                if current > 1 {
+                    w.set_voiceover_phase(current - 1);
+                } else {
+                    timer_inner.stop();
+                    w.set_voiceover_phase(-1);
+                    w.set_status_kind(1);
+                    w.set_status_label(SharedString::from("VOZ REC"));
+                    if let Some(sender) = &tx_inner {
+                        let start_ms = session_inner.borrow().playhead().as_u64();
+                        let _ = sender.try_send(ExportCommand::StartVoiceover { start_ms });
+                    }
+                }
+            });
+        });
+    }
+
+    // Export Modal preset selection & confirm (TASK-12)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_select_export_preset(move |idx| {
+            let mut evm = export_vm.borrow_mut();
+            evm.preset_index = idx;
+            if let Some(win) = weak.upgrade() {
+                win.set_export_strategy_hint(SharedString::from(
+                    evm.strategy_hint(session.borrow().timeline()),
+                ));
+            }
+        });
+    }
+
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        let tx = export_tx;
+        window.on_confirm_export(move || {
+            let evm = export_vm.borrow();
+            let timeline_snapshot = session.borrow().timeline().clone();
+            if let Some(win) = weak.upgrade() {
+                win.set_is_exporting(true);
+                win.set_export_completed(false);
+                win.set_export_progress(0.1);
+            }
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::StartExport {
+                    timeline: timeline_snapshot,
+                    preset: evm.active_preset(),
+                    output_path: evm.output_path.clone(),
+                });
+            }
+        });
+    }
+}
+
+/// Wires basic frameless window chrome controls (minimize, maximize, close).
+pub fn wire_window_controls(window: &MainWindow) {
+    let weak_close = window.as_weak();
     window.on_request_close(move || {
-        if let Some(win) = weak.upgrade() {
+        if let Some(win) = weak_close.upgrade() {
             if let Err(err) = win.hide() {
                 tracing::error!(error = %err, "failed to hide main window on close");
             }
         }
+    });
+
+    let weak_min = window.as_weak();
+    window.on_request_minimize(move || {
+        if let Some(win) = weak_min.upgrade() {
+            win.window().set_minimized(true);
+        }
+    });
+
+    let weak_max = window.as_weak();
+    window.on_request_toggle_maximize(move || {
+        if let Some(win) = weak_max.upgrade() {
+            let next = !win.window().is_maximized();
+            win.window().set_maximized(next);
+        }
+    });
+}
+
+/// Standalone UI runner (used before Composition Root wiring in TASK-13).
+pub fn run_app() -> Result<(), UiError> {
+    let window = MainWindow::new()?;
+    wire_window_controls(&window);
+    wire_record_controls(&window, None);
+
+    let session = Rc::new(RefCell::new(EditorSession::default()));
+    wire_editor_and_export_controls(&window, session, None);
+
+    window.on_mode_changed(|mode| {
+        let mode_name = if mode == 0 { "Gravar" } else { "Editar" };
+        tracing::debug!(mode = mode_name, "switched UI workspace mode");
     });
 
     window.run()?;

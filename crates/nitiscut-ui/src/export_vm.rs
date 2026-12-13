@@ -1,0 +1,75 @@
+//! Export Modal & Voiceover UI ViewModel (TASK-12, RF10).
+
+use nitiscut_domain::{ExportPreset, Timeline};
+use std::path::PathBuf;
+
+/// Commands emitted by the Export Modal and Voiceover controls toward the Composition Root.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ExportCommand {
+    /// Execute MP4 export for the selected preset, timeline snapshot, and output path.
+    StartExport {
+        /// Immutable snapshot of the timeline to render.
+        timeline: Timeline,
+        /// Selected platform preset.
+        preset: ExportPreset,
+        /// Target `.mp4` path.
+        output_path: PathBuf,
+    },
+    /// Start live synchronized voiceover recording after the `3..2..1` countdown (RF10).
+    StartVoiceover {
+        /// Timeline playhead position (ms) where narration starts.
+        start_ms: u64,
+    },
+    /// Stop active voiceover recording and attach resulting clip to `AudioTrack` (RF08, RF10).
+    StopVoiceover,
+}
+
+/// ViewModel managing Export Modal preset selection and strategy hint.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExportViewModel {
+    /// Selected preset index (`0..=5`).
+    pub preset_index: i32,
+    /// Output `.mp4` path.
+    pub output_path: PathBuf,
+}
+
+impl Default for ExportViewModel {
+    fn default() -> Self {
+        Self {
+            preset_index: 0,
+            output_path: PathBuf::from("nitiscut_export.mp4"),
+        }
+    }
+}
+
+impl ExportViewModel {
+    /// Maps a UI preset index to its built-in [`ExportPreset`].
+    #[must_use]
+    pub const fn preset_for_index(index: i32) -> ExportPreset {
+        match index {
+            0 => ExportPreset::youtube_4k_60(),
+            1 => ExportPreset::youtube_4k_30(),
+            2 => ExportPreset::youtube_1080p_60(),
+            3 => ExportPreset::youtube_1080p_30(),
+            4 => ExportPreset::reels_vertical_60(),
+            _ => ExportPreset::reels_vertical_30(),
+        }
+    }
+
+    /// Returns the currently selected [`ExportPreset`].
+    #[must_use]
+    pub const fn active_preset(&self) -> ExportPreset {
+        Self::preset_for_index(self.preset_index)
+    }
+
+    /// Returns a human-readable hint indicating whether `-c copy` or `filter_complex` will run.
+    #[must_use]
+    pub fn strategy_hint(&self, timeline: &Timeline) -> &'static str {
+        let preset = self.active_preset();
+        if timeline.can_export_with_stream_copy(&preset) {
+            "FFmpeg -c copy (Sem re-encode)"
+        } else {
+            "FFmpeg filter_complex (Composição)"
+        }
+    }
+}

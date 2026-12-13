@@ -1,0 +1,183 @@
+// NitisCut Lean CapCut-Style Edit Toolbar (TASK-11, RF01, RF04, RF05, RF06, RF10)
+// License: GPL-3.0-only
+
+import { Theme } from "../theme.slint";
+
+component ToolButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> danger: false;
+    in property <bool> rec-highlight: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 28px;
+    border-radius: Theme.radius-sm;
+    background: !root.enabled ? transparent : (
+        root.rec-highlight ? Theme.rec : (
+            root.active ? Theme.surface-active : (
+                touch.has-hover ? (root.danger ? Theme.rec-soft : Theme.surface-hover) : Theme.surface-elevated
+            )
+        )
+    );
+    border-width: Theme.border-width;
+    border-color: !root.enabled ? Theme.border-subtle : (
+        root.rec-highlight ? Theme.rec : (
+            root.active ? Theme.timeline-focus : (root.danger && touch.has-hover ? Theme.rec : Theme.border-strong)
+        )
+    );
+
+    HorizontalLayout {
+        padding-left: Theme.spacing-sm;
+        padding-right: Theme.spacing-sm;
+
+        Text {
+            text: root.label;
+            color: !root.enabled ? Theme.ink-subtle : (
+                root.rec-highlight ? Theme.ink : (
+                    root.danger && touch.has-hover ? Theme.rec : Theme.ink
+                )
+            );
+            font-size: 11px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component EditToolbar inherits Rectangle {
+    in property <bool> has-selection: false;
+    in property <bool> is-batch: false;
+    in property <bool> can-undo: false;
+    in property <bool> can-redo: false;
+    in property <bool> voiceover-active: false;
+
+    callback split-clicked();
+    callback delete-clicked();
+    callback select-all-clicked();
+    callback add-text-overlay();
+    callback add-image-overlay();
+    callback add-pip-overlay();
+    callback toggle-voiceover();
+    callback undo-clicked();
+    callback redo-clicked();
+
+    height: 40px;
+    background: Theme.surface;
+
+    HorizontalLayout {
+        padding-left: Theme.spacing-md;
+        padding-right: Theme.spacing-md;
+        spacing: Theme.spacing-sm;
+        alignment: space-between;
+
+        // Left: Core magnetic cutting & batch selection (RF01, RF04, RF05)
+        HorizontalLayout {
+            spacing: Theme.spacing-xs;
+            alignment: start;
+
+            VerticalLayout {
+                alignment: center;
+                ToolButton {
+                    label: "Dividir";
+                    clicked => { root.split-clicked(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                ToolButton {
+                    label: "Excluir";
+                    danger: true;
+                    enabled: root.has-selection;
+                    clicked => { root.delete-clicked(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                ToolButton {
+                    label: "Selecionar Todos (Ctrl+A)";
+                    active: root.is-batch;
+                    clicked => { root.select-all-clicked(); }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: Theme.border-width;
+                    height: 18px;
+                    background: Theme.border-subtle;
+                }
+            }
+
+            // Overlay insertion (RF05, RF06, RF07)
+            VerticalLayout {
+                alignment: center;
+                ToolButton {
+                    label: "+ Texto";
+                    clicked => { root.add-text-overlay(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                ToolButton {
+                    label: "+ Imagem";
+                    clicked => { root.add-image-overlay(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                ToolButton {
+                    label: "+ Vídeo PiP";
+                    clicked => { root.add-pip-overlay(); }
+                }
+            }
+        }
+
+        // Right: Synchronized Voiceover (RF10) + Undo/Redo
+        HorizontalLayout {
+            spacing: Theme.spacing-xs;
+            alignment: end;
+
+            VerticalLayout {
+                alignment: center;
+                ToolButton {
+                    label: root.voiceover-active ? "Parar Voz" : "Gravar Voz";
+                    rec-highlight: root.voiceover-active;
+                    clicked => { root.toggle-voiceover(); }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: Theme.border-width;
+                    height: 18px;
+                    background: Theme.border-subtle;
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                ToolButton {
+                    label: "↶";
+                    enabled: root.can-undo;
+                    clicked => { root.undo-clicked(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                ToolButton {
+                    label: "↷";
+                    enabled: root.can-redo;
+                    clicked => { root.redo-clicked(); }
+                }
+            }
+        }
+    }
+}

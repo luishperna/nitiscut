@@ -1,121 +1,287 @@
-// NitisCut Main Window Entrypoint (TASK-01 minimal frameless bootstrap)
+// NitisCut Main Frameless Application Shell (TASK-08 through TASK-12)
 // License: GPL-3.0-only
-//
-// Full shell, 2-mode header, viewport, and collapsible inspector are built in TASK-08.
 
 import { Theme } from "theme.slint";
+import { TitleBar } from "components/titlebar.slint";
+import { Viewport } from "components/viewport.slint";
+import { InspectorShell } from "components/inspector_shell.slint";
+import { RecordControlsBar } from "views/record_view.slint";
+import { EditToolbar } from "components/edit_toolbar.slint";
+import { VoiceoverOverlay } from "components/voiceover_overlay.slint";
+import { ExportModal } from "components/export_modal.slint";
+import {
+    MagneticTimeline,
+    TimelineClipItem,
+    OverlayTrackItem,
+    AudioClipItem,
+} from "components/timeline.slint";
 
-export { Theme }
+export { Theme, TimelineClipItem, OverlayTrackItem, AudioClipItem }
 
 export component MainWindow inherits Window {
     title: "NitisCut";
     no-frame: true;
     background: Theme.canvas;
-    preferred-width: 1280px;
-    preferred-height: 760px;
+    preferred-width: 1360px;
+    preferred-height: 820px;
     min-width: 960px;
     min-height: 600px;
 
+    // Navigation & Shell State (RF02)
+    in-out property <int> active-mode: 0;
+    in-out property <bool> inspector-open: true;
+    in-out property <int> status-kind: 0;
+    in-out property <string> status-label: "STANDBY";
+    in-out property <string> timecode: "00:00:00:00";
+    in-out property <string> profile-badge: "4K · 60fps · 16:9";
+    in-out property <bool> has-frame: false;
+    in-out property <image> preview-frame;
+
+    // Record Mode Properties (TASK-09, RF09)
+    in-out property <bool> is-recording: false;
+    in-out property <bool> mic-enabled: true;
+    in-out property <bool> motion-auto-cut: true;
+    in-out property <float> motion-level: 0.0;
+    in-out property <float> motion-threshold: 0.08;
+    in-out property <int> selected-profile-index: 0;
+    in-out property <string> sensitivity-label: "8%";
+    in-out property <string> pre-roll-label: "2.0s";
+    in-out property <string> post-roll-label: "3.5s";
+
+    // Edit Mode Timeline & Inspector Properties (TASK-10, TASK-11)
+    in property <[TimelineClipItem]> base-clips;
+    in property <[OverlayTrackItem]> overlay-tracks;
+    in property <[AudioClipItem]> audio-clips;
+    in-out property <float> playhead-fraction: 0.0;
+    in-out property <string> total-duration-label: "00:00:00:00";
+    in-out property <int> selected-count: 0;
+    in-out property <string> clip-speed-label: "1.0x";
+    in-out property <string> clip-zoom-label: "1.00x";
+    in-out property <bool> clip-aspect-vertical: false;
+    in-out property <bool> clip-muted: false;
+    in-out property <string> clip-volume-label: "100%";
+    in-out property <bool> can-undo: false;
+    in-out property <bool> can-redo: false;
+
+    // Voiceover (RF10) & Export Modal (TASK-12)
+    in-out property <int> voiceover-phase: 0;
+    in-out property <bool> export-modal-open: false;
+    in-out property <int> export-preset-index: 0;
+    in-out property <string> export-output-path: "nitiscut_export.mp4";
+    in-out property <string> export-strategy-hint: "FFmpeg -c copy (Sem re-encode)";
+    in-out property <bool> is-exporting: false;
+    in-out property <bool> export-completed: false;
+    in-out property <float> export-progress: 0.0;
+
+    // Window & Navigation Callbacks
+    callback mode-changed(int);
+    callback request-export();
+    callback request-minimize();
+    callback request-toggle-maximize();
     callback request-close();
 
-    VerticalLayout {
-        spacing: 0px;
+    // Record Mode Callbacks (TASK-09)
+    callback toggle-recording();
+    callback toggle-mic(bool);
+    callback toggle-motion-auto-cut(bool);
+    callback select-profile(int);
+    callback adjust-sensitivity(int);
+    callback adjust-pre-roll(int);
+    callback adjust-post-roll(int);
 
-        // Minimal frameless top bar placeholder
-        Rectangle {
-            height: Theme.titlebar-height;
-            background: Theme.surface;
+    // Edit Mode Callbacks (TASK-10, TASK-11)
+    callback seek-fraction(float);
+    callback clip-clicked(int);
+    callback split-clicked();
+    callback delete-selected-clips();
+    callback select-all-clips();
+    callback add-text-overlay();
+    callback add-image-overlay();
+    callback add-pip-overlay();
+    callback set-clip-speed(float);
+    callback set-clip-aspect-vertical(bool);
+    callback adjust-clip-zoom(int);
+    callback toggle-clip-muted();
+    callback adjust-clip-volume(int);
+    callback undo-clicked();
+    callback redo-clicked();
+
+    // Voiceover & Export Callbacks (TASK-12)
+    callback toggle-voiceover();
+    callback select-export-preset(int);
+    callback confirm-export();
+
+    // Keyboard shortcut handler (Ctrl+A = Select All in Edit mode, RF04)
+    FocusScope {
+        key-pressed(event) => {
+            if (event.modifiers.control && (event.text == "a" || event.text == "A") && root.active-mode == 1) {
+                root.select-all-clips();
+                return accept;
+            }
+            if (event.modifiers.control && (event.text == "z" || event.text == "Z") && root.active-mode == 1) {
+                root.undo-clicked();
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            spacing: 0px;
+
+            TitleBar {
+                active-mode <=> root.active-mode;
+                inspector-open <=> root.inspector-open;
+                status-kind: root.status-kind;
+                status-label: root.status-label;
+
+                mode-changed(mode) => { root.mode-changed(mode); }
+                request-export => {
+                    root.export-modal-open = true;
+                    root.request-export();
+                }
+                request-minimize => { root.request-minimize(); }
+                request-toggle-maximize => { root.request-toggle-maximize(); }
+                request-close => { root.request-close(); }
+            }
+
+            Rectangle {
+                height: Theme.border-width;
+                background: Theme.border-subtle;
+            }
 
             HorizontalLayout {
-                padding-left: Theme.spacing-lg;
-                padding-right: Theme.spacing-md;
-                alignment: space-between;
+                vertical-stretch: 1;
+                spacing: 0px;
 
-                HorizontalLayout {
-                    spacing: Theme.spacing-sm;
-                    alignment: start;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 0px;
 
-                    Text {
-                        text: "NitisCut";
-                        color: Theme.ink;
-                        font-size: 13px;
-                        font-weight: 600;
-                        vertical-alignment: center;
+                    // Viewport + Voiceover 3..2..1 Overlay
+                    Rectangle {
+                        vertical-stretch: 1;
+                        background: Theme.canvas;
+
+                        Viewport {
+                            width: 100%;
+                            height: 100%;
+                            active-mode: root.active-mode;
+                            timecode: root.timecode;
+                            profile-badge: root.profile-badge;
+                            has-frame: root.has-frame;
+                            preview-frame: root.preview-frame;
+                        }
+
+                        VoiceoverOverlay {
+                            width: 100%;
+                            height: 100%;
+                            voiceover-phase: root.voiceover-phase;
+                            stop-voiceover => { root.toggle-voiceover(); }
+                        }
                     }
 
                     Rectangle {
-                        width: 72px;
-                        height: 22px;
-                        border-radius: Theme.radius-sm;
-                        background: Theme.standby-soft;
-                        border-width: Theme.border-width;
-                        border-color: Theme.standby;
+                        height: Theme.border-width;
+                        background: Theme.border-subtle;
+                    }
 
-                        Text {
-                            text: "STANDBY";
-                            color: Theme.standby;
-                            font-size: 10px;
-                            font-weight: 700;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
+                    if root.active-mode == 0 : RecordControlsBar {
+                        is-recording: root.is-recording;
+                        mic-enabled <=> root.mic-enabled;
+                        motion-auto-cut <=> root.motion-auto-cut;
+                        motion-level: root.motion-level;
+                        motion-threshold: root.motion-threshold;
+
+                        toggle-recording => { root.toggle-recording(); }
+                        toggle-mic(enabled) => { root.toggle-mic(enabled); }
+                        toggle-motion-auto-cut(enabled) => { root.toggle-motion-auto-cut(enabled); }
+                    }
+
+                    if root.active-mode == 1 : VerticalLayout {
+                        spacing: 0px;
+
+                        EditToolbar {
+                            has-selection: root.selected-count > 0;
+                            is-batch: root.selected-count > 1;
+                            can-undo: root.can-undo;
+                            can-redo: root.can-redo;
+                            voiceover-active: root.voiceover-phase != 0;
+
+                            split-clicked => { root.split-clicked(); }
+                            delete-clicked => { root.delete-selected-clips(); }
+                            select-all-clicked => { root.select-all-clips(); }
+                            add-text-overlay => { root.add-text-overlay(); }
+                            add-image-overlay => { root.add-image-overlay(); }
+                            add-pip-overlay => { root.add-pip-overlay(); }
+                            toggle-voiceover => { root.toggle-voiceover(); }
+                            undo-clicked => { root.undo-clicked(); }
+                            redo-clicked => { root.redo-clicked(); }
+                        }
+
+                        Rectangle {
+                            height: Theme.border-width;
+                            background: Theme.border-subtle;
+                        }
+
+                        MagneticTimeline {
+                            base-clips: root.base-clips;
+                            overlay-tracks: root.overlay-tracks;
+                            audio-clips: root.audio-clips;
+                            playhead-fraction <=> root.playhead-fraction;
+                            total-duration-label: root.total-duration-label;
+
+                            seek-fraction(frac) => { root.seek-fraction(frac); }
+                            clip-clicked(idx) => { root.clip-clicked(idx); }
                         }
                     }
                 }
 
-                // Close button
-                close-btn := Rectangle {
-                    width: 28px;
-                    height: 28px;
-                    border-radius: Theme.radius-sm;
-                    background: close-touch.has-hover ? Theme.surface-hover : transparent;
+                InspectorShell {
+                    open: root.inspector-open;
+                    active-mode: root.active-mode;
+                    selected-profile-index <=> root.selected-profile-index;
+                    sensitivity-label: root.sensitivity-label;
+                    pre-roll-label: root.pre-roll-label;
+                    post-roll-label: root.post-roll-label;
 
-                    Text {
-                        text: "×";
-                        color: Theme.ink-muted;
-                        font-size: 16px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
+                    selected-count: root.selected-count;
+                    clip-speed-label: root.clip-speed-label;
+                    clip-zoom-label: root.clip-zoom-label;
+                    clip-aspect-vertical: root.clip-aspect-vertical;
+                    clip-muted: root.clip-muted;
+                    clip-volume-label: root.clip-volume-label;
 
-                    close-touch := TouchArea {
-                        clicked => {
-                            root.request-close();
-                        }
-                    }
+                    close-requested => { root.inspector-open = false; }
+                    select-profile(idx) => { root.select-profile(idx); }
+                    adjust-sensitivity(d) => { root.adjust-sensitivity(d); }
+                    adjust-pre-roll(d) => { root.adjust-pre-roll(d); }
+                    adjust-post-roll(d) => { root.adjust-post-roll(d); }
+
+                    set-clip-speed(s) => { root.set-clip-speed(s); }
+                    set-clip-aspect-vertical(v) => { root.set-clip-aspect-vertical(v); }
+                    adjust-clip-zoom(d) => { root.adjust-clip-zoom(d); }
+                    toggle-clip-muted => { root.toggle-clip-muted(); }
+                    adjust-clip-volume(d) => { root.adjust-clip-volume(d); }
+                    delete-selected-clips => { root.delete-selected-clips(); }
                 }
             }
         }
 
-        // 1px structural divider
-        Rectangle {
-            height: Theme.border-width;
-            background: Theme.border-subtle;
-        }
+        // Export Modal Overlay (TASK-12)
+        ExportModal {
+            width: 100%;
+            height: 100%;
+            open: root.export-modal-open;
+            selected-preset-index <=> root.export-preset-index;
+            output-path: root.export-output-path;
+            strategy-hint: root.export-strategy-hint;
+            is-exporting: root.is-exporting;
+            export-completed: root.export-completed;
+            export-progress: root.export-progress;
 
-        // Deep canvas viewport placeholder
-        Rectangle {
-            vertical-stretch: 1;
-            background: Theme.canvas;
-
-            VerticalLayout {
-                alignment: center;
-                spacing: Theme.spacing-sm;
-
-                Text {
-                    text: "NitisCut Workspace Initialized";
-                    color: Theme.ink;
-                    font-size: 18px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                }
-
-                Text {
-                    text: "00:00:00:00";
-                    color: Theme.ink-subtle;
-                    font-size: 12px;
-                    horizontal-alignment: center;
-                }
-            }
+            close-requested => { root.export-modal-open = false; }
+            select-preset(idx) => { root.select-export-preset(idx); }
+            start-export => { root.confirm-export(); }
         }
     }
 }

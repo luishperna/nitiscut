@@ -1,0 +1,318 @@
+// NitisCut Contextual & Batch Clip Inspector (TASK-11, RF03, RF04, RF05)
+// License: GPL-3.0-only
+
+import { Theme } from "../theme.slint";
+
+component SpeedChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    callback clicked();
+
+    height: 24px;
+    horizontal-stretch: 1;
+    border-radius: Theme.radius-sm;
+    background: root.selected ? Theme.surface-active : (touch.has-hover ? Theme.surface-hover : Theme.code-bg);
+    border-width: Theme.border-width;
+    border-color: root.selected ? Theme.timeline-focus : Theme.border-subtle;
+
+    Text {
+        text: root.label;
+        color: root.selected ? Theme.ink : Theme.ink-muted;
+        font-size: 10px;
+        font-weight: root.selected ? 700 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ClipInspectorContent inherits VerticalLayout {
+    in property <int> selected-count: 0;
+    in property <string> speed-label: "1.0x";
+    in property <string> zoom-label: "1.00x";
+    in property <bool> aspect-is-vertical: false;
+    in property <bool> clip-muted: false;
+    in property <string> volume-label: "100%";
+
+    callback set-speed(float);
+    callback set-aspect-vertical(bool);
+    callback adjust-zoom(int);
+    callback toggle-clip-muted();
+    callback adjust-volume(int);
+    callback delete-selected();
+
+    spacing: Theme.spacing-md;
+
+    // Selection Context Banner (RF03 / RF04)
+    Rectangle {
+        height: 32px;
+        border-radius: Theme.radius-sm;
+        background: root.selected-count > 1 ? Theme.accent-soft : Theme.surface-elevated;
+        border-width: Theme.border-width;
+        border-color: root.selected-count > 0 ? Theme.timeline-focus : Theme.border-subtle;
+
+        Text {
+            text: root.selected-count == 0 ? "Nenhum clipe selecionado" : (
+                root.selected-count == 1 ? "Editando 1 clipe selecionado" : "Edição em Lote (" + root.selected-count + " clipes)"
+            );
+            color: root.selected-count > 0 ? Theme.ink : Theme.ink-muted;
+            font-size: 11px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    if root.selected-count == 0 : Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.surface-elevated;
+        border-width: Theme.border-width;
+        border-color: Theme.border-subtle;
+
+        VerticalLayout {
+            padding: Theme.spacing-md;
+            spacing: Theme.spacing-xs;
+
+            Text {
+                text: "Selecione um clipe na timeline";
+                color: Theme.ink;
+                font-size: 12px;
+                font-weight: 600;
+            }
+            Text {
+                text: "Clique em um bloco de vídeo para editar Velocidade, Zoom/Enquadramento, Volume ou use Ctrl+A (Selecionar Todos) para edição em lote.";
+                color: Theme.ink-muted;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    if root.selected-count > 0 : VerticalLayout {
+        spacing: Theme.spacing-md;
+
+        // Speed Card (0.5x – 4.0x, RF05)
+        Rectangle {
+            border-radius: Theme.radius-md;
+            background: Theme.surface-elevated;
+            border-width: Theme.border-width;
+            border-color: Theme.border-subtle;
+
+            VerticalLayout {
+                padding: Theme.spacing-md;
+                spacing: Theme.spacing-sm;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "Velocidade";
+                        color: Theme.ink;
+                        font-size: 12px;
+                        font-weight: 600;
+                    }
+                    Text {
+                        text: root.speed-label;
+                        color: Theme.timeline-focus;
+                        font-size: 11px;
+                        font-weight: 700;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 4px;
+                    SpeedChip { label: "0.5x"; selected: root.speed-label == "0.5x"; clicked => { root.set-speed(0.5); } }
+                    SpeedChip { label: "1.0x"; selected: root.speed-label == "1.0x"; clicked => { root.set-speed(1.0); } }
+                    SpeedChip { label: "1.5x"; selected: root.speed-label == "1.5x"; clicked => { root.set-speed(1.5); } }
+                    SpeedChip { label: "2.0x"; selected: root.speed-label == "2.0x"; clicked => { root.set-speed(2.0); } }
+                    SpeedChip { label: "4.0x"; selected: root.speed-label == "4.0x"; clicked => { root.set-speed(4.0); } }
+                }
+            }
+        }
+
+        // Zoom & Framing Card (16:9 / 9:16, RF05)
+        Rectangle {
+            border-radius: Theme.radius-md;
+            background: Theme.surface-elevated;
+            border-width: Theme.border-width;
+            border-color: Theme.border-subtle;
+
+            VerticalLayout {
+                padding: Theme.spacing-md;
+                spacing: Theme.spacing-sm;
+
+                Text {
+                    text: "Zoom & Enquadramento";
+                    color: Theme.ink;
+                    font-size: 12px;
+                    font-weight: 600;
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.spacing-xs;
+                    SpeedChip {
+                        label: "16:9 YouTube";
+                        selected: !root.aspect-is-vertical;
+                        clicked => { root.set-aspect-vertical(false); }
+                    }
+                    SpeedChip {
+                        label: "9:16 Reels";
+                        selected: root.aspect-is-vertical;
+                        clicked => { root.set-aspect-vertical(true); }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "Zoom";
+                        color: Theme.ink-muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.spacing-xs;
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: z-dec.has-hover ? Theme.surface-hover : Theme.surface-active;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-strong;
+                            Text { text: "-"; color: Theme.ink; horizontal-alignment: center; vertical-alignment: center; }
+                            z-dec := TouchArea { clicked => { root.adjust-zoom(-1); } }
+                        }
+                        Rectangle {
+                            min-width: 56px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.code-bg;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-subtle;
+                            Text { text: root.zoom-label; color: Theme.ink; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: z-inc.has-hover ? Theme.surface-hover : Theme.surface-active;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-strong;
+                            Text { text: "+"; color: Theme.ink; horizontal-alignment: center; vertical-alignment: center; }
+                            z-inc := TouchArea { clicked => { root.adjust-zoom(1); } }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Clip Audio Card (Mute / Volume, RF03, RF05)
+        Rectangle {
+            border-radius: Theme.radius-md;
+            background: Theme.surface-elevated;
+            border-width: Theme.border-width;
+            border-color: Theme.border-subtle;
+
+            VerticalLayout {
+                padding: Theme.spacing-md;
+                spacing: Theme.spacing-sm;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "Áudio do Vídeo";
+                        color: Theme.ink;
+                        font-size: 12px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        height: 24px;
+                        min-width: 72px;
+                        border-radius: Theme.radius-sm;
+                        background: root.clip-muted ? Theme.rec-soft : Theme.surface-active;
+                        border-width: Theme.border-width;
+                        border-color: root.clip-muted ? Theme.rec : Theme.border-strong;
+
+                        Text {
+                            text: root.clip-muted ? "MUTADO" : "Ativo";
+                            color: root.clip-muted ? Theme.rec : Theme.ink;
+                            font-size: 10px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        TouchArea { clicked => { root.toggle-clip-muted(); } }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "Volume";
+                        color: Theme.ink-muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.spacing-xs;
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: v-dec.has-hover ? Theme.surface-hover : Theme.surface-active;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-strong;
+                            Text { text: "-"; color: Theme.ink; horizontal-alignment: center; vertical-alignment: center; }
+                            v-dec := TouchArea { clicked => { root.adjust-volume(-1); } }
+                        }
+                        Rectangle {
+                            min-width: 56px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.code-bg;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-subtle;
+                            Text { text: root.volume-label; color: Theme.ink; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: v-inc.has-hover ? Theme.surface-hover : Theme.surface-active;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-strong;
+                            Text { text: "+"; color: Theme.ink; horizontal-alignment: center; vertical-alignment: center; }
+                            v-inc := TouchArea { clicked => { root.adjust-volume(1); } }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Delete Selected Action (RF01, RF03, RF04)
+        Rectangle {
+            height: 32px;
+            border-radius: Theme.radius-md;
+            background: del-touch.has-hover ? Theme.rec : Theme.rec-soft;
+            border-width: Theme.border-width;
+            border-color: Theme.rec;
+
+            Text {
+                text: root.selected-count > 1 ? "Excluir " + root.selected-count + " Clipes (Auto-Ripple)" : "Excluir Clipe (Auto-Ripple)";
+                color: del-touch.has-hover ? Theme.ink : Theme.rec;
+                font-size: 11px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            del-touch := TouchArea {
+                clicked => { root.delete-selected(); }
+            }
+        }
+    }
+}

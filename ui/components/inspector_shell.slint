@@ -1,0 +1,127 @@
+// NitisCut Collapsible Right Inspector Panel (RF02, RF03, RF04, TASK-08, TASK-09, TASK-11)
+// License: GPL-3.0-only
+
+import { Theme } from "../theme.slint";
+import { RecordInspectorContent } from "../views/record_view.slint";
+import { ClipInspectorContent } from "clip_inspector.slint";
+
+export component InspectorShell inherits Rectangle {
+    in property <bool> open: true;
+    in property <int> active-mode: 0;
+
+    // Record mode bindings (TASK-09)
+    in-out property <int> selected-profile-index: 0;
+    in property <string> sensitivity-label: "8%";
+    in property <string> pre-roll-label: "2.0s";
+    in property <string> post-roll-label: "3.5s";
+
+    // Edit mode contextual/batch inspector bindings (TASK-11)
+    in property <int> selected-count: 0;
+    in property <string> clip-speed-label: "1.0x";
+    in property <string> clip-zoom-label: "1.00x";
+    in property <bool> clip-aspect-vertical: false;
+    in property <bool> clip-muted: false;
+    in property <string> clip-volume-label: "100%";
+
+    callback close-requested();
+    callback select-profile(int);
+    callback adjust-sensitivity(int);
+    callback adjust-pre-roll(int);
+    callback adjust-post-roll(int);
+
+    callback set-clip-speed(float);
+    callback set-clip-aspect-vertical(bool);
+    callback adjust-clip-zoom(int);
+    callback toggle-clip-muted();
+    callback adjust-clip-volume(int);
+    callback delete-selected-clips();
+
+    width: root.open ? 300px : 0px;
+    visible: root.open;
+    background: Theme.surface;
+    clip: true;
+
+    HorizontalLayout {
+        spacing: 0px;
+
+        // 1px left structural border
+        Rectangle {
+            width: Theme.border-width;
+            background: Theme.border-subtle;
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            padding: Theme.spacing-md;
+            spacing: Theme.spacing-md;
+
+            // Header
+            HorizontalLayout {
+                alignment: space-between;
+                height: 24px;
+
+                Text {
+                    text: root.active-mode == 0 ? "Configurações de Gravação" : "Inspetor Contextual";
+                    color: Theme.ink;
+                    font-size: 13px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+
+                Rectangle {
+                    width: 22px;
+                    height: 22px;
+                    border-radius: Theme.radius-sm;
+                    background: close-area.has-hover ? Theme.surface-hover : transparent;
+
+                    Text {
+                        text: "×";
+                        color: Theme.ink-muted;
+                        font-size: 14px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    close-area := TouchArea {
+                        clicked => { root.close-requested(); }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: Theme.border-width;
+                background: Theme.border-subtle;
+            }
+
+            if root.active-mode == 0 : RecordInspectorContent {
+                selected-profile-index <=> root.selected-profile-index;
+                sensitivity-label: root.sensitivity-label;
+                pre-roll-label: root.pre-roll-label;
+                post-roll-label: root.post-roll-label;
+
+                select-profile(idx) => { root.select-profile(idx); }
+                adjust-sensitivity(d) => { root.adjust-sensitivity(d); }
+                adjust-pre-roll(d) => { root.adjust-pre-roll(d); }
+                adjust-post-roll(d) => { root.adjust-post-roll(d); }
+            }
+
+            if root.active-mode == 1 : ClipInspectorContent {
+                selected-count: root.selected-count;
+                speed-label: root.clip-speed-label;
+                zoom-label: root.clip-zoom-label;
+                aspect-is-vertical: root.clip-aspect-vertical;
+                clip-muted: root.clip-muted;
+                volume-label: root.clip-volume-label;
+
+                set-speed(s) => { root.set-clip-speed(s); }
+                set-aspect-vertical(v) => { root.set-clip-aspect-vertical(v); }
+                adjust-zoom(d) => { root.adjust-clip-zoom(d); }
+                toggle-clip-muted => { root.toggle-clip-muted(); }
+                adjust-volume(d) => { root.adjust-clip-volume(d); }
+                delete-selected => { root.delete-selected-clips(); }
+            }
+
+            Rectangle { vertical-stretch: 1; }
+        }
+    }
+}
