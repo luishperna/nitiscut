@@ -63,12 +63,11 @@ impl VideoSource for NokhwaVideoSource {
         let mut profiles: Vec<CaptureProfile> = formats
             .into_iter()
             .filter_map(|fmt| {
-                CaptureProfile::new(
-                    fmt.resolution().width_x,
-                    fmt.resolution().height_y,
-                    fmt.frame_rate(),
-                )
-                .ok()
+                let res = fmt.resolution();
+                if res.height_y < 360 || fmt.frame_rate() < 15 {
+                    return None;
+                }
+                CaptureProfile::new(res.width_x, res.height_y, fmt.frame_rate()).ok()
             })
             .collect();
 
@@ -110,6 +109,48 @@ impl VideoSource for NokhwaVideoSource {
                     }
                 };
 
+                // Negotiate the EXACT hardware format matching (width, height, fps) from the
+                // camera's own advertised formats. Prioritize MJPEG over uncompressed NV12/YUYV
+                // because USB webcams require MJPEG to deliver full 30fps at 4K/2K and 60fps at 1080p
+                // (uncompressed NV12/YUYV often throttles down to 1-5fps over USB bandwidth).
+                if let Ok(compat) = camera.compatible_camera_formats() {
+                    let format_rank = |ff: FrameFormat| -> u8 {
+                        match ff {
+                            FrameFormat::MJPEG => 3,
+                            FrameFormat::YUYV => 2,
+                            FrameFormat::NV12 => 1,
+                            _ => 0,
+                        }
+                    };
+                    let best_exact = compat
+                        .into_iter()
+                        .filter(|fmt| {
+                            fmt.resolution().width_x == profile.width()
+                                && fmt.resolution().height_y == profile.height()
+                                && fmt.frame_rate() == profile.fps()
+                        })
+                        .max_by_key(|fmt| format_rank(fmt.format()));
+
+                    if let Some(exact_fmt) = best_exact {
+                        let current = camera.camera_format();
+                        let needs_switch = current.resolution() != exact_fmt.resolution()
+                            || current.frame_rate() != exact_fmt.frame_rate()
+                            || current.format() != exact_fmt.format();
+                        if needs_switch {
+                            let exact_req = RequestedFormat::new::<RgbFormat>(
+                                RequestedFormatType::Exact(exact_fmt),
+                            );
+                            if let Err(err) = camera.set_camera_requset(exact_req) {
+                                tracing::warn!(
+                                    error = %err,
+                                    ?exact_fmt,
+                                    "failed applying exact camera format; using negotiated fallback"
+                                );
+                            }
+                        }
+                    }
+                }
+
                 if let Err(err) = camera.open_stream() {
                     let _ = ready_tx.send(Err(DomainError::PortFailure(format!(
                         "failed to open camera stream: {err}"
@@ -121,10 +162,15 @@ impl VideoSource for NokhwaVideoSource {
                 let _ = ready_tx.send(Ok(()));
 
                 let started_at = Instant::now();
+                let actual = camera.camera_format();
                 tracing::info!(
-                    width = profile.width(),
-                    height = profile.height(),
-                    fps = profile.fps(),
+                    requested_width = profile.width(),
+                    requested_height = profile.height(),
+                    requested_fps = profile.fps(),
+                    actual_width = actual.resolution().width_x,
+                    actual_height = actual.resolution().height_y,
+                    actual_fps = actual.frame_rate(),
+                    actual_format = ?actual.format(),
                     "camera capture thread started"
                 );
 
