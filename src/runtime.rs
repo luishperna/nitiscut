@@ -53,6 +53,8 @@ pub enum BackendUiEvent {
         output_path: PathBuf,
         duration_ms: u64,
     },
+    /// Informational or warning status message displayed in the Record controls bar.
+    RecordingNotice { message: String, is_ok: bool },
     /// User imported an external `.mp4` inside Edit mode.
     VideoImported {
         output_path: PathBuf,
@@ -215,17 +217,28 @@ impl AppRuntime {
     }
 }
 
-/// Returns the default base directory where NitisCut stores folder-based projects.
+/// Returns the standardized base directory where NitisCut stores all folder-based projects.
+///
+/// Every project lives strictly in its own subfolder:
+/// `<root>/<project>/{takes,voiceovers,exports}/`.
 fn default_projects_root() -> PathBuf {
     if let Ok(profile) = std::env::var("USERPROFILE") {
-        return PathBuf::from(profile)
-            .join("Documents")
-            .join("NitisCut Projects");
+        return PathBuf::from(profile).join("Videos").join("NitisCut");
     }
     if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home).join("NitisCut Projects");
+        return PathBuf::from(home).join("Videos").join("NitisCut");
     }
-    PathBuf::from("NitisCut Projects")
+    PathBuf::from("NitisCutProjects")
+}
+
+fn open_folder_in_file_manager(dir: &Path) {
+    let _ = std::fs::create_dir_all(dir);
+    #[cfg(target_os = "windows")]
+    let _ = Command::new("explorer").arg(dir).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = Command::new("open").arg(dir).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = Command::new("xdg-open").arg(dir).spawn();
 }
 
 fn ensure_project_dirs(project: &ProjectWorkspace) -> std::io::Result<()> {
@@ -634,18 +647,22 @@ fn run_capture_orchestrator(
     let mut motion_auto_cut = true;
     let mut take_started_at: Option<Instant> = None;
     let mut last_frame_dims: Option<(u32, u32)> = None;
+    // Buffers frames received during PostRoll so we ONLY write them if motion resumes;
+    // if PostRoll expires into Standby (or user stops), we drop them cleanly so no static tail is saved!
+    const MAX_POST_ROLL_FRAMES: usize = 300;
+    let mut post_roll_buffer: Vec<nitiscut_domain::VideoFrame> = Vec::new();
 
-    let allocate_take_path = |proj: &Option<ProjectWorkspace>, idx: &mut usize| -> PathBuf {
-        let path = match proj {
-            Some(ws) => {
-                let _ = ensure_project_dirs(ws);
-                ws.take_path(*idx)
+    let allocate_take_path =
+        |proj: &Option<ProjectWorkspace>, idx: &mut usize| -> Option<PathBuf> {
+            let ws = proj.as_ref()?;
+            let _ = ensure_project_dirs(ws);
+            while ws.take_path(*idx).exists() {
+                *idx += 1;
             }
-            None => PathBuf::from(format!("nitiscut_take_{:03}.mp4", *idx)),
+            let path = ws.take_path(*idx);
+            *idx += 1;
+            Some(path)
         };
-        *idx += 1;
-        path
-    };
 
     while !stop.load(Ordering::Relaxed) {
         select! {
@@ -665,6 +682,7 @@ fn run_capture_orchestrator(
                             // Stop any active recording cleanly before turning hardware OFF
                             if recording_armed {
                                 recording_armed = false;
+                                post_roll_buffer.clear();
                                 finalize_take_into_project(&mut recorder, &mut take_started_at, &ui_tx);
                             }
                             camera_active = false;
@@ -688,24 +706,46 @@ fn run_capture_orchestrator(
                     }
                     RecordCommand::ToggleRecording => {
                         if recording_armed {
-                            // User explicitly stopped the recording session — stay in Record mode!
+                            // User explicitly stopped the recording session — drop static post-roll tail & stay in Record mode!
                             recording_armed = false;
-                            finalize_take_into_project(&mut recorder, &mut take_started_at, &ui_tx);
+                            post_roll_buffer.clear();
+                            if recorder.is_recording() {
+                                finalize_take_into_project(&mut recorder, &mut take_started_at, &ui_tx);
+                            } else {
+                                let _ = ui_tx.try_send(BackendUiEvent::RecordingNotice {
+                                    message: "Nenhum movimento detectado (nada salvo)".to_owned(),
+                                    is_ok: false,
+                                });
+                            }
                             tracing::info!("recording session stopped by user; staying in Record mode");
                         } else {
+                            let Some(ws) = active_project.as_ref() else {
+                                let _ = ui_tx.try_send(BackendUiEvent::RecordingNotice {
+                                    message: "Abra ou crie um projeto antes de gravar".to_owned(),
+                                    is_ok: false,
+                                });
+                                continue;
+                            };
+                            let _ = ensure_project_dirs(ws);
                             recording_armed = true;
+                            post_roll_buffer.clear();
                             detector.reset();
                             if !motion_auto_cut {
                                 // Manual continuous mode: start take immediately
                                 let rec_profile = last_frame_dims
                                     .and_then(|(w, h)| CaptureProfile::new(w, h, active_profile.fps()).ok())
                                     .unwrap_or(active_profile);
-                                let path = allocate_take_path(&active_project, &mut next_take_index);
-                                if let Err(err) = recorder.start_recording(&path, rec_profile, audio_source.is_enabled()) {
-                                    tracing::error!(error = %err, "failed starting manual recording take");
-                                    recording_armed = false;
-                                } else {
-                                    take_started_at = Some(Instant::now());
+                                if let Some(path) = allocate_take_path(&active_project, &mut next_take_index) {
+                                    if let Err(err) = recorder.start_recording(&path, rec_profile, audio_source.is_enabled()) {
+                                        tracing::error!(error = %err, "failed starting manual recording take");
+                                        recording_armed = false;
+                                        let _ = ui_tx.try_send(BackendUiEvent::RecordingNotice {
+                                            message: format!("Erro ao gravar: {err}"),
+                                            is_ok: false,
+                                        });
+                                    } else {
+                                        take_started_at = Some(Instant::now());
+                                    }
                                 }
                             } else {
                                 tracing::info!("motion auto-cut armed: waiting for motion to record takes");
@@ -743,24 +783,40 @@ fn run_capture_orchestrator(
                         if recording_armed && motion_auto_cut {
                             // Transition Standby -> Recording: open a new take in project/takes/ & flush pre-roll
                             if outcome.should_flush_pre_roll && !recorder.is_recording() {
+                                post_roll_buffer.clear();
                                 let rec_profile = last_frame_dims
                                     .and_then(|(w, h)| CaptureProfile::new(w, h, active_profile.fps()).ok())
                                     .unwrap_or(active_profile);
-                                let path = allocate_take_path(&active_project, &mut next_take_index);
-                                if let Err(err) = recorder.start_recording(&path, rec_profile, audio_source.is_enabled()) {
-                                    tracing::error!(error = %err, "failed starting motion-triggered take");
-                                } else {
-                                    take_started_at = Some(Instant::now());
-                                    for pre_frame in detector.drain_pre_roll() {
-                                        let _ = recorder.push_video_frame(&pre_frame);
+                                if let Some(path) = allocate_take_path(&active_project, &mut next_take_index) {
+                                    if let Err(err) = recorder.start_recording(&path, rec_profile, audio_source.is_enabled()) {
+                                        tracing::error!(error = %err, "failed starting motion-triggered take");
+                                        let _ = ui_tx.try_send(BackendUiEvent::RecordingNotice {
+                                            message: format!("Erro ao gravar: {err}"),
+                                            is_ok: false,
+                                        });
+                                    } else {
+                                        take_started_at = Some(Instant::now());
+                                        for pre_frame in detector.drain_pre_roll() {
+                                            let _ = recorder.push_video_frame(&pre_frame);
+                                        }
                                     }
                                 }
                             }
-                            // Transition PostRoll/Recording -> Standby: finalize current take and stay armed for next motion!
+                            // Transition PostRoll -> Recording: motion resumed within grace window, flush buffered bridge frames
+                            if prev_state == MotionState::PostRoll
+                                && outcome.state == MotionState::Recording
+                                && recorder.is_recording()
+                            {
+                                for buffered in post_roll_buffer.drain(..) {
+                                    let _ = recorder.push_video_frame(&buffered);
+                                }
+                            }
+                            // Transition PostRoll/Recording -> Standby: discard static PostRoll tail and finalize clean cut!
                             if prev_state != MotionState::Standby
                                 && outcome.state == MotionState::Standby
                                 && recorder.is_recording()
                             {
+                                post_roll_buffer.clear();
                                 finalize_take_into_project(&mut recorder, &mut take_started_at, &ui_tx);
                             }
                         }
@@ -780,7 +836,7 @@ fn run_capture_orchestrator(
                                         match state {
                                             MotionState::Standby => (0, "AGUARDANDO"),
                                             MotionState::Recording => (1, "REC"),
-                                            MotionState::PostRoll => (1, "POST-ROLL"),
+                                            MotionState::PostRoll => (0, "CORTANDO..."),
                                         }
                                     };
                                     win.set_status_kind(kind);
@@ -797,10 +853,27 @@ fn run_capture_orchestrator(
                         continue;
                     }
                     last_frame_dims = Some((frame.width, frame.height));
-                    let should_write = recording_armed
-                        && (!motion_auto_cut || detector.state() != MotionState::Standby);
-                    if should_write && recorder.is_recording() {
-                        let _ = recorder.push_video_frame(&frame);
+                    if recording_armed && recorder.is_recording() {
+                        if !motion_auto_cut {
+                            let _ = recorder.push_video_frame(&frame);
+                        } else {
+                            match detector.state() {
+                                MotionState::Recording => {
+                                    if !post_roll_buffer.is_empty() {
+                                        for buffered in post_roll_buffer.drain(..) {
+                                            let _ = recorder.push_video_frame(&buffered);
+                                        }
+                                    }
+                                    let _ = recorder.push_video_frame(&frame);
+                                }
+                                MotionState::PostRoll => {
+                                    if post_roll_buffer.len() < MAX_POST_ROLL_FRAMES {
+                                        post_roll_buffer.push(frame);
+                                    }
+                                }
+                                MotionState::Standby => {}
+                            }
+                        }
                     }
                 }
             }
@@ -893,9 +966,10 @@ fn run_project_export_and_voiceover_worker(
                     });
                 }
             }
-            Ok(ExportCommand::OpenProject { index, target_mode }) => {
+            Ok(ExportCommand::OpenProject { index }) => {
                 if let Some(summary) = cached_projects.get(index) {
                     let ws = ProjectWorkspace::from_existing_dir(summary.root_dir.clone());
+                    let target_mode = if summary.take_count > 0 { 2 } else { 1 };
                     active_project = Some(ws.clone());
                     load_project_and_notify(ws, target_mode, &rec_tx, &ui_tx);
                 }
@@ -906,8 +980,20 @@ fn run_project_export_and_voiceover_worker(
                     .pick_folder()
                 {
                     let ws = ProjectWorkspace::from_existing_dir(folder);
+                    let target_mode = if list_project_takes(&ws).is_empty() {
+                        1
+                    } else {
+                        2
+                    };
                     active_project = Some(ws.clone());
-                    load_project_and_notify(ws, 2, &rec_tx, &ui_tx);
+                    load_project_and_notify(ws, target_mode, &rec_tx, &ui_tx);
+                }
+            }
+            Ok(ExportCommand::OpenActiveProjectInExplorer) => {
+                if let Some(ws) = &active_project {
+                    open_folder_in_file_manager(&ws.takes_dir());
+                } else {
+                    open_folder_in_file_manager(&projects_root);
                 }
             }
             Ok(ExportCommand::TogglePlayback { timeline, start_ms }) => {
@@ -930,17 +1016,16 @@ fn run_project_export_and_voiceover_worker(
             }
             Ok(ExportCommand::StartVoiceover { start_ms }) => {
                 active_vo_start_ms = start_ms;
-                let vo_path = match &active_project {
-                    Some(ws) => {
-                        let _ = ensure_project_dirs(ws);
-                        let p = ws.voiceover_path(next_vo_index);
-                        next_vo_index += 1;
-                        p
-                    }
-                    None => {
-                        PathBuf::from(format!("nitiscut_voiceover_{}.wav", unix_timestamp_secs()))
-                    }
+                let Some(ws) = &active_project else {
+                    tracing::warn!("cannot start voiceover without an active project");
+                    continue;
                 };
+                let _ = ensure_project_dirs(ws);
+                while ws.voiceover_path(next_vo_index).exists() {
+                    next_vo_index += 1;
+                }
+                let vo_path = ws.voiceover_path(next_vo_index);
+                next_vo_index += 1;
                 if let Err(err) = voiceover.start(&vo_path) {
                     tracing::error!(error = %err, "failed to start live voiceover (RF10)");
                 }
@@ -1038,12 +1123,25 @@ pub fn drain_backend_events(
                 output_path,
                 duration_ms,
             } => {
+                let file_name = output_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "take.mp4".to_owned());
+                window.set_last_saved_label(SharedString::from(format!(
+                    "✓ Salvo: takes/{file_name}"
+                )));
+                window.set_last_saved_is_ok(true);
+
                 // Append recorded take to project timeline WITHOUT forcing mode switch!
                 if let Ok(clip) = VideoClip::new(output_path, 0, duration_ms) {
                     let mut ed = session.borrow_mut();
                     ed.append_video_clip(clip);
                     sync_editor_ui(window, &ed, &export_vm);
                 }
+            }
+            BackendUiEvent::RecordingNotice { message, is_ok } => {
+                window.set_last_saved_label(SharedString::from(message));
+                window.set_last_saved_is_ok(is_ok);
             }
             BackendUiEvent::VideoImported {
                 output_path,
@@ -1071,6 +1169,11 @@ pub fn drain_backend_events(
                 sync_editor_ui(window, &ed, &export_vm);
 
                 window.set_active_project_name(SharedString::from(project.name.as_str()));
+                window.set_active_project_dir(SharedString::from(
+                    project.takes_dir().to_string_lossy().as_ref(),
+                ));
+                window.set_last_saved_label(SharedString::new());
+                window.set_last_saved_is_ok(false);
                 window.set_export_output_path(SharedString::from(
                     project.default_export_path().to_string_lossy().as_ref(),
                 ));
@@ -1090,11 +1193,24 @@ pub fn drain_backend_events(
                 let cards: Vec<ProjectCardItem> = projects
                     .iter()
                     .enumerate()
-                    .map(|(i, p)| ProjectCardItem {
-                        index: i as i32,
-                        name: SharedString::from(p.name.as_str()),
-                        path_label: SharedString::from(p.root_dir.to_string_lossy().as_ref()),
-                        takes_label: SharedString::from(format!("{} cortes (.mp4)", p.take_count)),
+                    .map(|(i, p)| {
+                        let takes_label = match p.take_count {
+                            0 => "Novo".to_owned(),
+                            1 => "1 corte".to_owned(),
+                            n => format!("{n} cortes"),
+                        };
+                        let folder_name = p
+                            .root_dir
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| p.root_dir.to_string_lossy().into_owned());
+                        ProjectCardItem {
+                            index: i as i32,
+                            name: SharedString::from(p.name.as_str()),
+                            path_label: SharedString::from(folder_name),
+                            takes_label: SharedString::from(takes_label),
+                            has_takes: p.take_count > 0,
+                        }
                     })
                     .collect();
                 window.set_projects(ModelRc::new(VecModel::from(cards)));
