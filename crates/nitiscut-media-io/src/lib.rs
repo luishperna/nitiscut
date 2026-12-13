@@ -1,8 +1,15 @@
 //! Media I/O bounded context: FFmpeg HW recording, export planner, and live voiceover (RF10).
 
 pub mod exporter;
+pub mod recorder;
+pub mod voiceover;
 
 pub use exporter::{build_export_plan, ExportPlan, ExportStrategy, FfmpegExporter};
+pub use recorder::{
+    build_recorder_args, detect_hardware_encoder, select_best_encoder, FfmpegRecorder,
+    HardwareEncoder,
+};
+pub use voiceover::{write_wav_pcm16, CpalVoiceoverRecorder};
 
 /// Errors emitted by media recording, export, or voiceover adapters.
 #[derive(Debug, thiserror::Error)]
