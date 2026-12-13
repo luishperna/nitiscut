@@ -1,0 +1,15 @@
+[package]
+name = "nitiscut-editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Application use cases for NitisCut magnetic timeline, layers, batch edits, and undo/redo."
+
+[lints]
+workspace = true
+
+[dependencies]
+nitiscut-domain.workspace = true
+thiserror.workspace = true

@@ -1,0 +1,19 @@
+# Rust build artifacts
+/target
+**/*.rs.bk
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Local media / test recordings
+*.mp4
+*.mkv
+*.mov
+*.wav
+*.aac
+
+# Local environment overrides
+.env

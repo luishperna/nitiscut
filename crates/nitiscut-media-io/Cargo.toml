@@ -1,0 +1,15 @@
+[package]
+name = "nitiscut-media-io"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "FFmpeg hardware recording, hybrid export (-c copy / filter_complex), and live voiceover I/O."
+
+[lints]
+workspace = true
+
+[dependencies]
+nitiscut-domain.workspace = true
+thiserror.workspace = true

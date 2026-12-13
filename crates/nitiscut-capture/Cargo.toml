@@ -1,0 +1,15 @@
+[package]
+name = "nitiscut-capture"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Camera (up to 4K/60fps) and microphone capture adapter with bounded fan-out for NitisCut."
+
+[lints]
+workspace = true
+
+[dependencies]
+nitiscut-domain.workspace = true
+thiserror.workspace = true
