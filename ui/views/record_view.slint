@@ -367,7 +367,7 @@ export component RecordControlsBar inherits Rectangle {
 export component RecordInspectorContent inherits VerticalLayout {
     in property <[CameraProfileItem]> camera-profiles;
     in-out property <int> selected-profile-index: 0;
-    in property <string> sensitivity-label: "1%";
+    in property <string> sensitivity-label: "2%";
     in property <string> pre-roll-label: "0.5s";
     in property <string> post-roll-label: "1.5s";
 
@@ -482,7 +482,7 @@ export component RecordInspectorContent inherits VerticalLayout {
             }
 
             StepperRow {
-                label: "Sensibilidade";
+                label: "Cortar abaixo de";
                 value-text: root.sensitivity-label;
                 decrement => { root.adjust-sensitivity(-1); }
                 increment => { root.adjust-sensitivity(1); }

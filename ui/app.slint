@@ -52,14 +52,14 @@ export component MainWindow inherits Window {
     in-out property <bool> mic-enabled: true;
     in-out property <bool> motion-auto-cut: true;
     in-out property <float> motion-level: 0.0;
-    in-out property <float> motion-threshold: 0.01;
+    in-out property <float> motion-threshold: 0.02;
     in-out property <int> recorded-takes-count: 0;
     in-out property <string> active-project-dir: "";
     in-out property <string> last-saved-label: "";
     in-out property <bool> last-saved-is-ok: false;
     in property <[CameraProfileItem]> camera-profiles;
     in-out property <int> selected-profile-index: 0;
-    in-out property <string> sensitivity-label: "1%";
+    in-out property <string> sensitivity-label: "2%";
     in-out property <string> pre-roll-label: "0.5s";
     in-out property <string> post-roll-label: "1.5s";
 

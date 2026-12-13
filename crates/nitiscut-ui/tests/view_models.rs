@@ -25,7 +25,7 @@ fn record_view_model_formats_profiles_and_semantic_badges() {
     assert_eq!(vm.status_badge(), (1, "REC"));
 
     vm.step_sensitivity(1);
-    assert_eq!(vm.sensitivity_label(), "2%");
+    assert_eq!(vm.sensitivity_label(), "3%");
     vm.step_pre_roll(1);
     assert_eq!(vm.pre_roll_label(), "1.0s");
     vm.step_post_roll(-1);
