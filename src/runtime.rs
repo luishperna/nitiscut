@@ -17,8 +17,8 @@ use nitiscut_editor::EditorSession;
 use nitiscut_media_io::{CpalVoiceoverRecorder, FfmpegExporter, FfmpegRecorder};
 use nitiscut_motion::MotionDetector;
 use nitiscut_ui::export_vm::{ExportCommand, ExportViewModel};
-use nitiscut_ui::record_vm::RecordCommand;
-use nitiscut_ui::{sync_editor_ui, MainWindow, ProjectCardItem};
+use nitiscut_ui::record_vm::{RecordCommand, RecordViewModel};
+use nitiscut_ui::{sync_editor_ui, CameraProfileItem, MainWindow, ProjectCardItem};
 use slint::{Image, ModelRc, Rgb8Pixel, SharedPixelBuffer, SharedString, VecModel, Weak};
 use std::cell::RefCell;
 use std::io::Read;
@@ -28,7 +28,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 const EDITOR_PREVIEW_W: u32 = 960;
 const EDITOR_PREVIEW_H: u32 = 540;
@@ -70,6 +70,11 @@ pub enum BackendUiEvent {
     ProjectsRefreshed {
         root_dir: PathBuf,
         projects: Vec<ProjectSummary>,
+    },
+    /// Hardware camera profiles discovered directly from the connected camera.
+    CameraProfilesDiscovered {
+        profiles: Vec<CaptureProfile>,
+        selected_index: usize,
     },
     /// A finished voiceover `.wav` is ready to attach to the dedicated audio track (RF08, RF10).
     VoiceoverFinalized {
@@ -272,21 +277,29 @@ fn scan_saved_projects(root_dir: &Path) -> Vec<ProjectSummary> {
         return Vec::new();
     };
 
-    let mut projects = Vec::new();
+    let mut projects_with_time: Vec<(std::time::SystemTime, ProjectSummary)> = Vec::new();
     for entry in entries.filter_map(Result::ok) {
         let path = entry.path();
         if path.is_dir() {
+            let modified = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
             let ws = ProjectWorkspace::from_existing_dir(path);
             let take_count = list_project_takes(&ws).len();
-            projects.push(ProjectSummary {
-                name: ws.name,
-                root_dir: ws.root_dir,
-                take_count,
-            });
+            projects_with_time.push((
+                modified,
+                ProjectSummary {
+                    name: ws.name,
+                    root_dir: ws.root_dir,
+                    take_count,
+                },
+            ));
         }
     }
-    projects.sort_by_key(|a| a.name.to_lowercase());
-    projects
+    // Most recently modified projects first for quick resume
+    projects_with_time.sort_by_key(|a| std::cmp::Reverse(a.0));
+    projects_with_time.into_iter().map(|(_, p)| p).collect()
 }
 
 fn build_preview_pixel_buffer(
@@ -317,28 +330,53 @@ fn build_preview_pixel_buffer(
     let mut buf = SharedPixelBuffer::<Rgb8Pixel>::new(dst_w as u32, dst_h as u32);
     let dst_bytes = buf.make_mut_bytes();
 
+    // 2x2 area-averaged box filter per destination pixel: eliminates nearest-neighbor
+    // aliasing when downscaling 4K (3840x2160) to preview resolution while staying fast.
     for y in 0..dst_h {
-        let sy = (y * src_h) / dst_h;
-        let src_row = sy * src_w * 3;
+        let sy0 = (y * src_h) / dst_h;
+        let sy1 = (((y + 1) * src_h) / dst_h)
+            .saturating_sub(1)
+            .clamp(sy0, src_h - 1);
+        let row0 = sy0 * src_w * 3;
+        let row1 = sy1 * src_w * 3;
         let dst_row = y * dst_w * 3;
+
         for x in 0..dst_w {
-            let sx = (x * src_w) / dst_w;
-            let si = src_row + sx * 3;
+            let sx0 = (x * src_w) / dst_w;
+            let sx1 = (((x + 1) * src_w) / dst_w)
+                .saturating_sub(1)
+                .clamp(sx0, src_w - 1);
+            let i00 = row0 + sx0 * 3;
+            let i10 = row0 + sx1 * 3;
+            let i01 = row1 + sx0 * 3;
+            let i11 = row1 + sx1 * 3;
             let di = dst_row + x * 3;
-            dst_bytes[di] = data[si];
-            dst_bytes[di + 1] = data[si + 1];
-            dst_bytes[di + 2] = data[si + 2];
+
+            dst_bytes[di] = ((u16::from(data[i00])
+                + u16::from(data[i10])
+                + u16::from(data[i01])
+                + u16::from(data[i11]))
+                >> 2) as u8;
+            dst_bytes[di + 1] = ((u16::from(data[i00 + 1])
+                + u16::from(data[i10 + 1])
+                + u16::from(data[i01 + 1])
+                + u16::from(data[i11 + 1]))
+                >> 2) as u8;
+            dst_bytes[di + 2] = ((u16::from(data[i00 + 2])
+                + u16::from(data[i10 + 2])
+                + u16::from(data[i01 + 2])
+                + u16::from(data[i11 + 2]))
+                >> 2) as u8;
         }
     }
 
     Some(buf)
 }
 
-fn unix_timestamp_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+fn default_project_name() -> String {
+    chrono::Local::now()
+        .format("Projeto %d-%m-%Y %Hh%M")
+        .to_string()
 }
 
 fn probe_video_duration_ms(path: &Path) -> Option<u64> {
@@ -376,11 +414,16 @@ fn extract_video_preview_frame_at(
         "scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black"
     );
     let out = Command::new("ffmpeg")
-        .args(["-v", "error", "-ss", &seek_secs, "-i"])
+        .args(["-v", "error", "-noaccurate_seek", "-ss", &seek_secs, "-i"])
         .arg(path)
         .args([
+            "-an",
+            "-sn",
+            "-dn",
             "-frames:v",
             "1",
+            "-sws_flags",
+            "fast_bilinear",
             "-vf",
             &vf,
             "-f",
@@ -446,11 +489,16 @@ fn run_editor_player(
     let ui_in_flight = Arc::new(AtomicBool::new(false));
 
     while !stop.load(Ordering::Relaxed) {
-        let cmd = match rx.recv_timeout(Duration::from_millis(80)) {
+        let mut cmd = match rx.recv_timeout(Duration::from_millis(80)) {
             Ok(c) => c,
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
             Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
         };
+
+        // Coalesce rapid scrub seeks: drain queued stale seeks and only decode the latest position
+        while let Ok(newer) = rx.try_recv() {
+            cmd = newer;
+        }
 
         match cmd {
             PlayerCmd::Seek {
@@ -629,6 +677,7 @@ fn run_capture_orchestrator(
 ) {
     let mut video_source = NokhwaVideoSource::new(0, fanout);
     let (mut audio_source, audio_rx) = CpalAudioSource::new(true);
+    let mut discovered_profiles: Vec<CaptureProfile> = Vec::new();
     let mut active_profile = CaptureProfile::fhd_1080p_30();
     let mut camera_active = false;
 
@@ -671,6 +720,31 @@ fn run_capture_orchestrator(
                 match cmd {
                     RecordCommand::SetCameraActive(enable) => {
                         if enable && !camera_active {
+                            // Discover real hardware resolutions & FPS on first camera activation
+                            if discovered_profiles.is_empty() {
+                                match video_source.list_profiles() {
+                                    Ok(profiles) if !profiles.is_empty() => {
+                                        // Pick highest resolution profile with >= 30fps (e.g. 4K@30fps)
+                                        let selected_idx = profiles
+                                            .iter()
+                                            .position(|p| p.fps() >= 30)
+                                            .unwrap_or(0);
+                                        active_profile = profiles[selected_idx];
+                                        discovered_profiles = profiles.clone();
+                                        let _ = ui_tx.try_send(
+                                            BackendUiEvent::CameraProfilesDiscovered {
+                                                profiles,
+                                                selected_index: selected_idx,
+                                            },
+                                        );
+                                    }
+                                    Ok(_) => {}
+                                    Err(err) => {
+                                        tracing::warn!(error = %err, "could not query camera profiles");
+                                    }
+                                }
+                            }
+
                             camera_active = true;
                             if let Err(err) = video_source.start(active_profile) {
                                 tracing::warn!(error = %err, "could not start camera on Record mode entry");
@@ -760,11 +834,40 @@ fn run_capture_orchestrator(
                     }
                     RecordCommand::SelectProfile(profile) => {
                         active_profile = profile;
+                        let (label, detail) = RecordViewModel::format_profile_item(profile);
+                        let badge = format!("{label} ({detail})");
+                        let weak_ui = weak.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(win) = weak_ui.upgrade() {
+                                win.set_profile_badge(SharedString::from(badge));
+                            }
+                        });
                         if camera_active {
                             let _ = video_source.stop();
                             last_frame_dims = None;
                             if let Err(err) = video_source.start(profile) {
                                 tracing::warn!(error = %err, ?profile, "could not switch camera profile");
+                            }
+                        }
+                    }
+                    RecordCommand::SelectProfileIndex(idx) => {
+                        if let Some(&profile) = discovered_profiles.get(idx) {
+                            active_profile = profile;
+                            let (label, detail) = RecordViewModel::format_profile_item(profile);
+                            let badge = format!("{label} ({detail})");
+                            let weak_ui = weak.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(win) = weak_ui.upgrade() {
+                                    win.set_selected_profile_index(idx as i32);
+                                    win.set_profile_badge(SharedString::from(badge));
+                                }
+                            });
+                            if camera_active {
+                                let _ = video_source.stop();
+                                last_frame_dims = None;
+                                if let Err(err) = video_source.start(profile) {
+                                    tracing::warn!(error = %err, ?profile, "could not switch camera profile");
+                                }
                             }
                         }
                     }
@@ -952,7 +1055,7 @@ fn run_project_export_and_voiceover_worker(
             }
             Ok(ExportCommand::CreateProject { name }) => {
                 let effective_name = if name.trim().is_empty() {
-                    format!("Projeto {}", unix_timestamp_secs() % 10_000)
+                    default_project_name()
                 } else {
                     name
                 };
@@ -1169,6 +1272,7 @@ pub fn drain_backend_events(
                 sync_editor_ui(window, &ed, &export_vm);
 
                 window.set_active_project_name(SharedString::from(project.name.as_str()));
+                window.set_new_project_name(SharedString::new());
                 window.set_active_project_dir(SharedString::from(
                     project.takes_dir().to_string_lossy().as_ref(),
                 ));
@@ -1190,6 +1294,9 @@ pub fn drain_backend_events(
                 window.set_projects_root_label(SharedString::from(
                     root_dir.to_string_lossy().as_ref(),
                 ));
+                if window.get_new_project_name().trim().is_empty() {
+                    window.set_new_project_name(SharedString::from(default_project_name()));
+                }
                 let cards: Vec<ProjectCardItem> = projects
                     .iter()
                     .enumerate()
@@ -1214,6 +1321,29 @@ pub fn drain_backend_events(
                     })
                     .collect();
                 window.set_projects(ModelRc::new(VecModel::from(cards)));
+            }
+            BackendUiEvent::CameraProfilesDiscovered {
+                profiles,
+                selected_index,
+            } => {
+                let items: Vec<CameraProfileItem> = profiles
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &p)| {
+                        let (label, detail) = RecordViewModel::format_profile_item(p);
+                        CameraProfileItem {
+                            index: i as i32,
+                            label: SharedString::from(label),
+                            detail: SharedString::from(detail),
+                        }
+                    })
+                    .collect();
+                window.set_camera_profiles(ModelRc::new(VecModel::from(items)));
+                window.set_selected_profile_index(selected_index as i32);
+                if let Some(&sel) = profiles.get(selected_index) {
+                    let (label, detail) = RecordViewModel::format_profile_item(sel);
+                    window.set_profile_badge(SharedString::from(format!("{label} ({detail})")));
+                }
             }
             BackendUiEvent::VoiceoverFinalized {
                 output_path,

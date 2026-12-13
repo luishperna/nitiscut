@@ -41,6 +41,7 @@ nitiscut-ui = { path = "crates/nitiscut-ui" }
 
 # Shared external dependencies
 anyhow = "1.0"
+chrono = "0.4"
 cpal = "0.15"
 crossbeam-channel = "0.5"
 image = { version = "0.25", default-features = false }
@@ -68,6 +69,7 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+chrono.workspace = true
 crossbeam-channel.workspace = true
 nitiscut-capture.workspace = true
 nitiscut-domain.workspace = true
