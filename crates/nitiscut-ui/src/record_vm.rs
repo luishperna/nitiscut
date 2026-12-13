@@ -87,9 +87,9 @@ impl RecordViewModel {
         }
     }
 
-    /// Adjusts motion sensitivity in `2%` increments clamped to `2%..=50%`.
+    /// Adjusts motion sensitivity in `1%` increments clamped to `1%..=50%`.
     pub fn step_sensitivity(&mut self, delta: i32) {
-        let next = (self.motion_config.sensitivity + (delta as f32) * 0.02).clamp(0.02, 0.50);
+        let next = (self.motion_config.sensitivity + (delta as f32) * 0.01).clamp(0.01, 0.50);
         self.motion_config.sensitivity = (next * 100.0).round() / 100.0;
     }
 
