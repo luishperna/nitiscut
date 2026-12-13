@@ -59,19 +59,39 @@ pub fn select_best_encoder(encoders_stdout: &str) -> HardwareEncoder {
     }
 }
 
-/// Queries the local `ffmpeg` binary to detect the best available H.264 hardware encoder.
+/// Probes the local `ffmpeg` binary with a tiny 256x256 encode to detect the best
+/// actually working H.264 hardware encoder on this machine's GPU.
 #[must_use]
 pub fn detect_hardware_encoder(ffmpeg_binary: &Path) -> HardwareEncoder {
-    match Command::new(ffmpeg_binary)
-        .args(["-hide_banner", "-encoders"])
-        .output()
-    {
-        Ok(out) if out.status.success() => {
-            let text = String::from_utf8_lossy(&out.stdout);
-            select_best_encoder(&text)
+    for candidate in [
+        HardwareEncoder::Nvenc,
+        HardwareEncoder::QuickSync,
+        HardwareEncoder::Amf,
+    ] {
+        let ok = Command::new(ffmpeg_binary)
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=256x256:d=0.05",
+                "-c:v",
+                candidate.ffmpeg_name(),
+                "-f",
+                "null",
+                "-",
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+
+        if ok {
+            return candidate;
         }
-        _ => HardwareEncoder::SoftwareX264,
     }
+    HardwareEncoder::SoftwareX264
 }
 
 /// Pure builder generating FFmpeg CLI arguments for live rawvideo-to-MP4 recording.
@@ -113,6 +133,7 @@ struct ActiveRecording {
     output_path: PathBuf,
     child: Child,
     stdin: Option<ChildStdin>,
+    frames_written: u64,
 }
 
 /// FFmpeg-backed implementation of [`MediaRecorder`] writing standard `.mp4` files directly.
@@ -204,6 +225,7 @@ impl MediaRecorder for FfmpegRecorder {
             output_path: output_path.to_path_buf(),
             child,
             stdin,
+            frames_written: 0,
         });
 
         Ok(())
@@ -223,7 +245,9 @@ impl MediaRecorder for FfmpegRecorder {
 
         stdin.write_all(frame.data.as_ref()).map_err(|err| {
             DomainError::PortFailure(format!("failed writing frame to ffmpeg: {err}"))
-        })
+        })?;
+        active.frames_written += 1;
+        Ok(())
     }
 
     fn push_audio_chunk(&mut self, _chunk: &AudioChunk) -> Result<(), DomainError> {
@@ -249,12 +273,24 @@ impl MediaRecorder for FfmpegRecorder {
             .map_err(|err| DomainError::PortFailure(format!("failed waiting for ffmpeg: {err}")))?;
 
         if !status.success() {
+            let _ = std::fs::remove_file(&active.output_path);
             return Err(DomainError::PortFailure(format!(
                 "ffmpeg recorder exited with status {status}"
             )));
         }
 
-        tracing::info!(output = %active.output_path.display(), "finalized mp4 recording");
+        if active.frames_written == 0 {
+            let _ = std::fs::remove_file(&active.output_path);
+            return Err(DomainError::PortFailure(
+                "no video frames were written (waiting for motion in standby)".to_owned(),
+            ));
+        }
+
+        tracing::info!(
+            frames = active.frames_written,
+            output = %active.output_path.display(),
+            "finalized mp4 recording"
+        );
         Ok(active.output_path)
     }
 }
