@@ -1,0 +1,117 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use nitiscut_domain::{
+    AspectRatio, AudioClip, CropFrame, ExportPreset, OverlayContent, OverlayItem, OverlayPosition,
+    PlaybackSpeed, Timeline, VideoClip,
+};
+use nitiscut_media_io::{build_export_plan, ExportStrategy};
+use std::path::{Path, PathBuf};
+
+fn clip(path: &str, in_ms: u64, out_ms: u64) -> VideoClip {
+    VideoClip::new(PathBuf::from(path), in_ms, out_ms).unwrap()
+}
+
+#[test]
+fn selects_stream_copy_fast_path_for_pure_16x9_cuts() {
+    let mut timeline = Timeline::new();
+    timeline
+        .base_track
+        .append_clip(clip("take1.mp4", 1_000, 5_000));
+    timeline.base_track.append_clip(clip("take2.mp4", 0, 3_000));
+
+    let plan = build_export_plan(
+        &timeline,
+        &ExportPreset::youtube_4k_60(),
+        Path::new("out.mp4"),
+    )
+    .unwrap();
+
+    assert_eq!(plan.strategy, ExportStrategy::StreamCopy);
+    assert!(plan.args.contains(&"copy".to_owned()));
+    assert!(plan.args.contains(&"concat".to_owned()));
+    let manifest = plan
+        .concat_manifest
+        .expect("concat manifest for multi-clip");
+    assert!(manifest.contains("file 'take1.mp4'"));
+    assert!(manifest.contains("inpoint 1.000"));
+    assert!(manifest.contains("file 'take2.mp4'"));
+}
+
+#[test]
+fn builds_filter_complex_with_bottom_to_top_overlays_speed_9x16_crop_and_voiceover() {
+    let mut timeline = Timeline::new();
+    let id = timeline
+        .base_track
+        .append_clip(clip("paint.mp4", 0, 10_000));
+    {
+        let c = timeline.base_track.clip_mut(id).unwrap();
+        c.speed = PlaybackSpeed::new(4.0).unwrap();
+        c.crop = CropFrame::new(1.5, 0.0, 0.0, AspectRatio::Vertical9x16).unwrap();
+    }
+
+    // Layer 0 (lower overlay): image
+    let ov_img = OverlayItem::new(
+        500,
+        2_000,
+        OverlayPosition::centered(),
+        OverlayContent::Image {
+            source_path: PathBuf::from("watermark.png"),
+        },
+    )
+    .unwrap();
+    timeline.add_overlay_on_new_layer("Watermark", ov_img);
+
+    // Layer 1 (top overlay): text — must render AFTER watermark (RF07)
+    let ov_txt = OverlayItem::new(
+        1_000,
+        1_500,
+        OverlayPosition::centered(),
+        OverlayContent::Text {
+            text: "Drybrush Highlight".to_owned(),
+            font_size_px: 54,
+        },
+    )
+    .unwrap();
+    timeline.add_overlay_on_new_layer("Title", ov_txt);
+
+    // Dedicated bottom audio track: voiceover (RF08, RF10)
+    let vo = AudioClip::new(PathBuf::from("voice.wav"), 250, 2_000, true).unwrap();
+    timeline.audio_track.add_clip(vo);
+
+    let plan = build_export_plan(
+        &timeline,
+        &ExportPreset::reels_vertical_60(),
+        Path::new("reel.mp4"),
+    )
+    .unwrap();
+
+    assert_eq!(plan.strategy, ExportStrategy::FilterComplex);
+    let fc_idx = plan
+        .args
+        .iter()
+        .position(|a| a == "-filter_complex")
+        .expect("filter_complex flag");
+    let fc = &plan.args[fc_idx + 1];
+
+    // Speed 4.0x chains two atempo=2.000 filters
+    assert!(fc.contains("atempo=2.000,atempo=2.000"));
+    // Vertical 9:16 1080x1920 crop at 60fps
+    assert!(fc.contains("crop=1080:1920"));
+    assert!(fc.contains("fps=60"));
+    // Strict bottom-to-top overlay ordering: image overlay -> v_ov0, then drawtext -> v_ov1
+    let img_pos = fc
+        .find("[v_base][ov_src0]overlay=")
+        .expect("image overlay on base");
+    let txt_pos = fc
+        .find("[v_ov0]drawtext=text='Drybrush Highlight'")
+        .expect("text on top of image");
+    assert!(
+        img_pos < txt_pos,
+        "upper layer must apply after lower layer (RF07)"
+    );
+    // Dedicated audio track mixed with adelay + amix
+    assert!(fc.contains("adelay=250|250"));
+    assert!(fc.contains("amix=inputs=2"));
+    assert!(plan.args.contains(&"[v_ov1]".to_owned()));
+    assert!(plan.args.contains(&"[a_mix]".to_owned()));
+}
