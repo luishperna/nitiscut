@@ -106,16 +106,12 @@ impl FrameAnalyzer for MotionDetector {
         self.prev_luma = Some(current_luma);
         self.last_score = score;
 
-        let trigger_active = score >= self.config.sensitivity;
-        // Hysteresis: while already recording, keep recording on subtle brush/hand movement
-        // and only cut when the scene becomes genuinely still.
-        let keep_alive_threshold = (self.config.sensitivity * 0.4).max(0.002);
-        let sustain_active = score >= keep_alive_threshold;
+        let motion_active = score >= self.config.sensitivity;
         let mut should_flush_pre_roll = false;
 
         match self.state {
             MotionState::Standby => {
-                if trigger_active {
+                if motion_active {
                     self.state = MotionState::Recording;
                     self.last_motion_ms = Some(now_ms);
                     should_flush_pre_roll = true;
@@ -127,7 +123,7 @@ impl FrameAnalyzer for MotionDetector {
                 }
             }
             MotionState::Recording => {
-                if sustain_active {
+                if motion_active {
                     self.last_motion_ms = Some(now_ms);
                 } else if self.config.post_roll_ms == 0 {
                     self.state = MotionState::Standby;
@@ -138,7 +134,7 @@ impl FrameAnalyzer for MotionDetector {
                 }
             }
             MotionState::PostRoll => {
-                if sustain_active {
+                if motion_active {
                     self.state = MotionState::Recording;
                     self.last_motion_ms = Some(now_ms);
                     tracing::debug!(score, now_ms, "motion resumed during PostRoll -> Recording");

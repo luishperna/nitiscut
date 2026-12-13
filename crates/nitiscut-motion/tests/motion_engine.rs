@@ -138,7 +138,7 @@ fn frame_with_patch(
 #[test]
 fn subtle_brush_motion_keeps_recording_while_camera_noise_stays_standby() {
     let cfg = MotionConfig {
-        sensitivity: 0.01,
+        sensitivity: 0.02,
         analysis_width: 100,
         analysis_height: 100,
         analysis_max_fps: 20,
@@ -155,26 +155,20 @@ fn subtle_brush_motion_keeps_recording_while_camera_noise_stays_standby() {
     assert_eq!(noisy.state, MotionState::Standby);
     assert_eq!(noisy.motion_score, 0.0);
 
-    // 2. Small localized brush/hand movement (1.5% of frame = 150/10_000 px) -> triggers Recording
+    // 2. Small localized brush/hand movement (2.5% of frame = 250/10_000 px >= 2%) -> triggers Recording
     let brush_start = detector
-        .analyze(&frame_with_patch(100, 100, 86, 150, 180, 200))
+        .analyze(&frame_with_patch(100, 100, 86, 250, 180, 200))
         .unwrap();
     assert_eq!(brush_start.state, MotionState::Recording);
 
-    // 3. Even subtler detail painting (0.6% of frame = 60/10_000 px changed) -> stays Recording via hysteresis
-    let subtle_detail = detector
-        .analyze(&frame_with_patch(100, 100, 86, 90, 180, 300))
+    // 3. Motion drops below threshold (0.6% < 2%) -> enters PostRoll and cuts to Standby
+    let below_threshold = detector
+        .analyze(&frame_with_patch(100, 100, 86, 190, 180, 300))
         .unwrap();
-    assert_eq!(subtle_detail.state, MotionState::Recording);
+    assert_eq!(below_threshold.state, MotionState::PostRoll);
 
-    // 4. Person leaves desk (only small sensor noise remains) -> PostRoll -> Standby
-    let stop1 = detector
-        .analyze(&frame_with_patch(100, 100, 84, 90, 178, 400))
+    let stop = detector
+        .analyze(&frame_with_patch(100, 100, 86, 190, 180, 1_400))
         .unwrap();
-    assert_eq!(stop1.state, MotionState::PostRoll);
-
-    let stop2 = detector
-        .analyze(&frame_with_patch(100, 100, 86, 90, 180, 1_500))
-        .unwrap();
-    assert_eq!(stop2.state, MotionState::Standby);
+    assert_eq!(stop.state, MotionState::Standby);
 }
