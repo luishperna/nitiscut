@@ -1,26 +1,28 @@
-//! Composition Root Runtime Orchestrator (TASK-13).
+//! Composition Root Runtime Orchestrator (TASK-13, TASK-17).
 //!
 //! Wires `nitiscut-capture`, `nitiscut-motion`, `nitiscut-media-io`, `nitiscut-editor`,
-//! and `nitiscut-ui` together using dedicated real-time threads and bounded channels
-//! without blocking the Slint UI event loop.
+//! and `nitiscut-ui` together with:
+//! - On-demand camera & microphone lifecycle (hardware ON strictly in Record mode).
+//! - Continuous multi-take motion recording inside folder-based projects (`takes/take_NNN.mp4`).
+//! - Real-time FFmpeg editor playback & frame scrubbing.
 
 use crossbeam_channel::{bounded, select, Receiver, Sender};
 use nitiscut_capture::{CpalAudioSource, FrameFanOut, NokhwaVideoSource};
 use nitiscut_domain::{
     AudioClip, AudioSource, CaptureProfile, FrameAnalyzer, MediaExporter, MediaRecorder,
-    MotionConfig, MotionState, PixelFormat, TimecodeMs, Timeline, VideoClip, VideoSource,
-    VoiceoverRecorder,
+    MotionConfig, MotionState, PixelFormat, ProjectSummary, ProjectWorkspace, TimecodeMs, Timeline,
+    VideoClip, VideoSource, VoiceoverRecorder,
 };
 use nitiscut_editor::EditorSession;
 use nitiscut_media_io::{CpalVoiceoverRecorder, FfmpegExporter, FfmpegRecorder};
 use nitiscut_motion::MotionDetector;
 use nitiscut_ui::export_vm::{ExportCommand, ExportViewModel};
 use nitiscut_ui::record_vm::RecordCommand;
-use nitiscut_ui::{sync_editor_ui, MainWindow};
-use slint::{Image, Rgb8Pixel, SharedPixelBuffer, SharedString, Weak};
+use nitiscut_ui::{sync_editor_ui, MainWindow, ProjectCardItem};
+use slint::{Image, ModelRc, Rgb8Pixel, SharedPixelBuffer, SharedString, VecModel, Weak};
 use std::cell::RefCell;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -46,10 +48,26 @@ enum PlayerCmd {
 /// Events posted from background media workers back to the UI thread.
 #[derive(Debug)]
 pub enum BackendUiEvent {
-    /// A finished `.mp4` recording is ready to load into Edit mode.
-    RecordingFinalized {
+    /// A finished take `.mp4` was saved in the project folder; append to timeline WITHOUT leaving Record mode.
+    TakeRecorded {
         output_path: PathBuf,
         duration_ms: u64,
+    },
+    /// User imported an external `.mp4` inside Edit mode.
+    VideoImported {
+        output_path: PathBuf,
+        duration_ms: u64,
+    },
+    /// A folder-based project was created or opened; load all its takes and switch to `target_mode`.
+    ProjectLoaded {
+        project: ProjectWorkspace,
+        takes: Vec<(PathBuf, u64)>,
+        target_mode: i32,
+    },
+    /// Updated list of saved projects for the Projects Hub screen.
+    ProjectsRefreshed {
+        root_dir: PathBuf,
+        projects: Vec<ProjectSummary>,
     },
     /// A finished voiceover `.wav` is ready to attach to the dedicated audio track (RF08, RF10).
     VoiceoverFinalized {
@@ -66,7 +84,7 @@ pub struct AppRuntime {
 }
 
 impl AppRuntime {
-    /// Starts all background media threads and returns command channels for the UI.
+    /// Starts all background media threads (with camera OFF initially) and returns command channels.
     pub fn start(
         window_weak: Weak<MainWindow>,
         backend_event_tx: Sender<BackendUiEvent>,
@@ -88,10 +106,8 @@ impl AppRuntime {
                 .name("nitiscut-preview-pump".to_owned())
                 .spawn(move || {
                     while !stop.load(Ordering::Relaxed) {
-                        match preview_rx.recv_timeout(std::time::Duration::from_millis(50)) {
+                        match preview_rx.recv_timeout(Duration::from_millis(50)) {
                             Ok(frame) if frame.format == PixelFormat::Rgb24 => {
-                                // Never flood Slint's event loop if the UI is still rendering
-                                // the previous frame.
                                 if preview_in_flight.swap(true, Ordering::AcqRel) {
                                     continue;
                                 }
@@ -124,7 +140,7 @@ impl AppRuntime {
             workers.push(handle);
         }
 
-        // 2. Capture + Parallel Motion Detection + Hardware MP4 Recorder Thread
+        // 2. On-Demand Capture + Parallel Motion Detection + Continuous Multi-Take Recorder Thread
         {
             let weak = window_weak.clone();
             let stop = Arc::clone(&shutdown);
@@ -163,24 +179,29 @@ impl AppRuntime {
             workers.push(handle);
         }
 
-        // 4. Export (FFmpeg) & Synchronized Voiceover (RF10) Worker Thread
+        // 4. Projects Manager, Export (FFmpeg) & Synchronized Voiceover (RF10) Worker Thread
         {
             let weak = window_weak;
             let stop = Arc::clone(&shutdown);
+            let rec_tx = record_cmd_tx.clone();
             let handle = thread::Builder::new()
                 .name("nitiscut-export-worker".to_owned())
                 .spawn(move || {
-                    run_export_and_voiceover_worker(
+                    run_project_export_and_voiceover_worker(
                         weak,
                         stop,
                         export_cmd_rx,
                         backend_event_tx,
+                        rec_tx,
                         player_tx,
                         editor_playing,
                     );
                 })?;
             workers.push(handle);
         }
+
+        // Trigger initial scan of saved projects for the Projects Hub landing screen
+        let _ = export_cmd_tx.try_send(ExportCommand::RefreshProjects);
 
         Ok((Self { shutdown, workers }, record_cmd_tx, export_cmd_tx))
     }
@@ -192,6 +213,67 @@ impl AppRuntime {
             let _ = handle.join();
         }
     }
+}
+
+/// Returns the default base directory where NitisCut stores folder-based projects.
+fn default_projects_root() -> PathBuf {
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        return PathBuf::from(profile)
+            .join("Documents")
+            .join("NitisCut Projects");
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home).join("NitisCut Projects");
+    }
+    PathBuf::from("NitisCut Projects")
+}
+
+fn ensure_project_dirs(project: &ProjectWorkspace) -> std::io::Result<()> {
+    std::fs::create_dir_all(project.takes_dir())?;
+    std::fs::create_dir_all(project.voiceovers_dir())?;
+    std::fs::create_dir_all(project.exports_dir())?;
+    Ok(())
+}
+
+fn list_project_takes(project: &ProjectWorkspace) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(project.takes_dir()) else {
+        return Vec::new();
+    };
+    let mut takes: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"))
+        })
+        .collect();
+    takes.sort();
+    takes
+}
+
+fn scan_saved_projects(root_dir: &Path) -> Vec<ProjectSummary> {
+    let _ = std::fs::create_dir_all(root_dir);
+    let Ok(entries) = std::fs::read_dir(root_dir) else {
+        return Vec::new();
+    };
+
+    let mut projects = Vec::new();
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        if path.is_dir() {
+            let ws = ProjectWorkspace::from_existing_dir(path);
+            let take_count = list_project_takes(&ws).len();
+            projects.push(ProjectSummary {
+                name: ws.name,
+                root_dir: ws.root_dir,
+                take_count,
+            });
+        }
+    }
+    projects.sort_by_key(|a| a.name.to_lowercase());
+    projects
 }
 
 fn build_preview_pixel_buffer(
@@ -215,8 +297,6 @@ fn build_preview_pixel_buffer(
         ));
     }
 
-    // Preserve aspect ratio within (max_w, max_h) using fast nearest-neighbor subsampling
-    // on the background preview thread so the UI thread does zero heavy pixel copies.
     let scale = (f64::from(max_w) / src_w as f64).min(f64::from(max_h) / src_h as f64);
     let dst_w = ((src_w as f64 * scale).round() as usize).max(1);
     let dst_h = ((src_h as f64 * scale).round() as usize).max(1);
@@ -248,9 +328,8 @@ fn unix_timestamp_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// Queries media duration in milliseconds using `ffprobe` when available on `PATH`.
-fn probe_video_duration_ms(path: &std::path::Path) -> Option<u64> {
-    let out = std::process::Command::new("ffprobe")
+fn probe_video_duration_ms(path: &Path) -> Option<u64> {
+    let out = Command::new("ffprobe")
         .args([
             "-v",
             "error",
@@ -273,9 +352,8 @@ fn probe_video_duration_ms(path: &std::path::Path) -> Option<u64> {
     Some((secs * 1000.0).round() as u64)
 }
 
-/// Extracts a single RGB24 preview frame from a video file at `position_ms` using `ffmpeg`.
 fn extract_video_preview_frame_at(
-    path: &std::path::Path,
+    path: &Path,
     position_ms: u64,
     w: u32,
     h: u32,
@@ -318,16 +396,6 @@ fn extract_video_preview_frame_at(
     ))
 }
 
-fn extract_video_preview_frame(
-    path: &std::path::Path,
-    w: u32,
-    h: u32,
-) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
-    extract_video_preview_frame_at(path, 0, w, h)
-}
-
-/// Resolves which magnetic base-track clip covers `timeline_ms`, returning
-/// `(clip_index, source_path, source_seek_ms, speed, clip_end_timeline_ms)`.
 fn resolve_clip_at(
     timeline: &Timeline,
     timeline_ms: u64,
@@ -508,6 +576,35 @@ fn run_editor_player(
     }
 }
 
+fn finalize_take_into_project(
+    recorder: &mut FfmpegRecorder,
+    take_started_at: &mut Option<Instant>,
+    ui_tx: &Sender<BackendUiEvent>,
+) {
+    if !recorder.is_recording() {
+        return;
+    }
+    match recorder.finish() {
+        Ok(path) => {
+            let dur = probe_video_duration_ms(&path)
+                .or_else(|| {
+                    take_started_at
+                        .take()
+                        .map(|t| (t.elapsed().as_millis() as u64).max(500))
+                })
+                .unwrap_or(1_000);
+            let _ = ui_tx.try_send(BackendUiEvent::TakeRecorded {
+                output_path: path,
+                duration_ms: dur,
+            });
+        }
+        Err(err) => {
+            tracing::debug!(error = %err, "take finalized with no frames");
+            *take_started_at = None;
+        }
+    }
+}
+
 fn run_capture_orchestrator(
     weak: Weak<MainWindow>,
     stop: Arc<AtomicBool>,
@@ -520,14 +617,10 @@ fn run_capture_orchestrator(
     let mut video_source = NokhwaVideoSource::new(0, fanout);
     let (mut audio_source, audio_rx) = CpalAudioSource::new(true);
     let mut active_profile = CaptureProfile::fhd_1080p_30();
+    let mut camera_active = false;
 
-    // Try starting camera gracefully; if none attached, keep app fully usable for editing.
-    if let Err(err) = video_source.start(active_profile) {
-        tracing::warn!(error = %err, "no live camera started at boot; Edit mode remains available");
-    }
-    if let Err(err) = audio_source.start() {
-        tracing::warn!(error = %err, "no default microphone started at boot");
-    }
+    let mut active_project: Option<ProjectWorkspace> = None;
+    let mut next_take_index: usize = 1;
 
     let mut detector = match MotionDetector::new(MotionConfig::default()) {
         Ok(d) => d,
@@ -539,54 +632,83 @@ fn run_capture_orchestrator(
     let mut recorder = FfmpegRecorder::default();
     let mut recording_armed = false;
     let mut motion_auto_cut = true;
-    let mut session_started_at: Option<Instant> = None;
+    let mut take_started_at: Option<Instant> = None;
+    let mut last_frame_dims: Option<(u32, u32)> = None;
+
+    let allocate_take_path = |proj: &Option<ProjectWorkspace>, idx: &mut usize| -> PathBuf {
+        let path = match proj {
+            Some(ws) => {
+                let _ = ensure_project_dirs(ws);
+                ws.take_path(*idx)
+            }
+            None => PathBuf::from(format!("nitiscut_take_{:03}.mp4", *idx)),
+        };
+        *idx += 1;
+        path
+    };
 
     while !stop.load(Ordering::Relaxed) {
         select! {
             recv(cmd_rx) -> msg => {
                 let Ok(cmd) = msg else { break };
                 match cmd {
+                    RecordCommand::SetCameraActive(enable) => {
+                        if enable && !camera_active {
+                            camera_active = true;
+                            if let Err(err) = video_source.start(active_profile) {
+                                tracing::warn!(error = %err, "could not start camera on Record mode entry");
+                            }
+                            if let Err(err) = audio_source.start() {
+                                tracing::warn!(error = %err, "could not start microphone on Record mode entry");
+                            }
+                        } else if !enable && camera_active {
+                            // Stop any active recording cleanly before turning hardware OFF
+                            if recording_armed {
+                                recording_armed = false;
+                                finalize_take_into_project(&mut recorder, &mut take_started_at, &ui_tx);
+                            }
+                            camera_active = false;
+                            let _ = video_source.stop();
+                            let _ = audio_source.stop();
+                            last_frame_dims = None;
+                            let weak_ui = weak.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(win) = weak_ui.upgrade() {
+                                    win.set_has_camera_frame(false);
+                                    win.set_is_recording(false);
+                                    win.set_motion_level(0.0);
+                                }
+                            });
+                            tracing::info!("camera & microphone powered OFF to save memory");
+                        }
+                    }
+                    RecordCommand::SetActiveProject(ws) => {
+                        next_take_index = list_project_takes(&ws).len() + 1;
+                        active_project = Some(ws);
+                    }
                     RecordCommand::ToggleRecording => {
                         if recording_armed {
+                            // User explicitly stopped the recording session — stay in Record mode!
                             recording_armed = false;
-                            if recorder.is_recording() {
-                                match recorder.finish() {
-                                    Ok(path) => {
-                                        let dur = probe_video_duration_ms(&path)
-                                            .or_else(|| {
-                                                session_started_at
-                                                    .take()
-                                                    .map(|t| (t.elapsed().as_millis() as u64).max(1_000))
-                                            })
-                                            .unwrap_or(1_000);
-                                        if let Some(buf) = extract_video_preview_frame(&path, 960, 540)
-                                        {
-                                            let weak_ui = weak.clone();
-                                            let _ = slint::invoke_from_event_loop(move || {
-                                                if let Some(win) = weak_ui.upgrade() {
-                                                    win.set_editor_frame(Image::from_rgb8(buf));
-                                                    win.set_has_editor_frame(true);
-                                                }
-                                            });
-                                        }
-                                        let _ = ui_tx.try_send(BackendUiEvent::RecordingFinalized {
-                                            output_path: path,
-                                            duration_ms: dur,
-                                        });
-                                    }
-                                    Err(err) => {
-                                        tracing::error!(error = %err, "failed finalizing mp4");
-                                    }
-                                }
-                            }
+                            finalize_take_into_project(&mut recorder, &mut take_started_at, &ui_tx);
+                            tracing::info!("recording session stopped by user; staying in Record mode");
                         } else {
-                            let path = PathBuf::from(format!("nitiscut_rec_{}.mp4", unix_timestamp_secs()));
-                            if let Err(err) = recorder.start_recording(&path, active_profile, audio_source.is_enabled()) {
-                                tracing::error!(error = %err, "failed starting ffmpeg recorder");
+                            recording_armed = true;
+                            detector.reset();
+                            if !motion_auto_cut {
+                                // Manual continuous mode: start take immediately
+                                let rec_profile = last_frame_dims
+                                    .and_then(|(w, h)| CaptureProfile::new(w, h, active_profile.fps()).ok())
+                                    .unwrap_or(active_profile);
+                                let path = allocate_take_path(&active_project, &mut next_take_index);
+                                if let Err(err) = recorder.start_recording(&path, rec_profile, audio_source.is_enabled()) {
+                                    tracing::error!(error = %err, "failed starting manual recording take");
+                                    recording_armed = false;
+                                } else {
+                                    take_started_at = Some(Instant::now());
+                                }
                             } else {
-                                recording_armed = true;
-                                session_started_at = Some(Instant::now());
-                                detector.reset();
+                                tracing::info!("motion auto-cut armed: waiting for motion to record takes");
                             }
                         }
                     }
@@ -598,9 +720,12 @@ fn run_capture_orchestrator(
                     }
                     RecordCommand::SelectProfile(profile) => {
                         active_profile = profile;
-                        let _ = video_source.stop();
-                        if let Err(err) = video_source.start(profile) {
-                            tracing::warn!(error = %err, ?profile, "could not switch camera profile");
+                        if camera_active {
+                            let _ = video_source.stop();
+                            last_frame_dims = None;
+                            if let Err(err) = video_source.start(profile) {
+                                tracing::warn!(error = %err, ?profile, "could not switch camera profile");
+                            }
                         }
                     }
                     RecordCommand::UpdateMotionConfig(cfg) => {
@@ -610,24 +735,53 @@ fn run_capture_orchestrator(
             }
             recv(motion_rx) -> msg => {
                 if let Ok(frame) = msg {
+                    if !camera_active {
+                        continue;
+                    }
+                    let prev_state = detector.state();
                     if let Ok(outcome) = detector.analyze(&frame) {
-                        if recording_armed && motion_auto_cut && outcome.should_flush_pre_roll {
-                            for pre_frame in detector.drain_pre_roll() {
-                                let _ = recorder.push_video_frame(&pre_frame);
+                        if recording_armed && motion_auto_cut {
+                            // Transition Standby -> Recording: open a new take in project/takes/ & flush pre-roll
+                            if outcome.should_flush_pre_roll && !recorder.is_recording() {
+                                let rec_profile = last_frame_dims
+                                    .and_then(|(w, h)| CaptureProfile::new(w, h, active_profile.fps()).ok())
+                                    .unwrap_or(active_profile);
+                                let path = allocate_take_path(&active_project, &mut next_take_index);
+                                if let Err(err) = recorder.start_recording(&path, rec_profile, audio_source.is_enabled()) {
+                                    tracing::error!(error = %err, "failed starting motion-triggered take");
+                                } else {
+                                    take_started_at = Some(Instant::now());
+                                    for pre_frame in detector.drain_pre_roll() {
+                                        let _ = recorder.push_video_frame(&pre_frame);
+                                    }
+                                }
+                            }
+                            // Transition PostRoll/Recording -> Standby: finalize current take and stay armed for next motion!
+                            if prev_state != MotionState::Standby
+                                && outcome.state == MotionState::Standby
+                                && recorder.is_recording()
+                            {
+                                finalize_take_into_project(&mut recorder, &mut take_started_at, &ui_tx);
                             }
                         }
+
                         let weak_ui = weak.clone();
                         let score = outcome.motion_score;
                         let state = outcome.state;
                         let armed = recording_armed;
+                        let auto = motion_auto_cut;
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(win) = weak_ui.upgrade() {
                                 win.set_motion_level(score);
                                 if armed {
-                                    let (kind, label) = match state {
-                                        MotionState::Standby => (0, "STANDBY"),
-                                        MotionState::Recording => (1, "REC"),
-                                        MotionState::PostRoll => (1, "POST-ROLL"),
+                                    let (kind, label) = if !auto {
+                                        (1, "REC")
+                                    } else {
+                                        match state {
+                                            MotionState::Standby => (0, "AGUARDANDO"),
+                                            MotionState::Recording => (1, "REC"),
+                                            MotionState::PostRoll => (1, "POST-ROLL"),
+                                        }
                                     };
                                     win.set_status_kind(kind);
                                     win.set_status_label(SharedString::from(label));
@@ -639,6 +793,10 @@ fn run_capture_orchestrator(
             }
             recv(recorder_rx) -> msg => {
                 if let Ok(frame) = msg {
+                    if !camera_active {
+                        continue;
+                    }
+                    last_frame_dims = Some((frame.width, frame.height));
                     let should_write = recording_armed
                         && (!motion_auto_cut || detector.state() != MotionState::Standby);
                     if should_write && recorder.is_recording() {
@@ -653,28 +811,105 @@ fn run_capture_orchestrator(
                     }
                 }
             }
-            default(std::time::Duration::from_millis(50)) => {}
+            default(Duration::from_millis(50)) => {}
         }
     }
 
+    if recorder.is_recording() {
+        let _ = recorder.finish();
+    }
     let _ = video_source.stop();
     let _ = audio_source.stop();
 }
 
-fn run_export_and_voiceover_worker(
+fn load_project_and_notify(
+    project: ProjectWorkspace,
+    target_mode: i32,
+    rec_tx: &Sender<RecordCommand>,
+    ui_tx: &Sender<BackendUiEvent>,
+) {
+    if let Err(err) = ensure_project_dirs(&project) {
+        tracing::error!(error = %err, "failed creating project folders");
+        return;
+    }
+
+    let takes: Vec<(PathBuf, u64)> = list_project_takes(&project)
+        .into_iter()
+        .map(|p| {
+            let dur = probe_video_duration_ms(&p).unwrap_or(5_000);
+            (p, dur)
+        })
+        .collect();
+
+    let _ = rec_tx.try_send(RecordCommand::SetActiveProject(project.clone()));
+    let _ = rec_tx.try_send(RecordCommand::SetCameraActive(target_mode == 1));
+    let _ = ui_tx.try_send(BackendUiEvent::ProjectLoaded {
+        project,
+        takes,
+        target_mode,
+    });
+}
+
+fn run_project_export_and_voiceover_worker(
     weak: Weak<MainWindow>,
     stop: Arc<AtomicBool>,
     cmd_rx: Receiver<ExportCommand>,
     ui_tx: Sender<BackendUiEvent>,
+    rec_tx: Sender<RecordCommand>,
     player_tx: Sender<PlayerCmd>,
     editor_playing: Arc<AtomicBool>,
 ) {
+    let projects_root = default_projects_root();
+    let mut cached_projects: Vec<ProjectSummary> = Vec::new();
+    let mut active_project: Option<ProjectWorkspace> = None;
+    let mut next_vo_index: usize = 1;
+
     let exporter = FfmpegExporter::default();
     let mut voiceover = CpalVoiceoverRecorder::new();
     let mut active_vo_start_ms: u64 = 0;
 
     while !stop.load(Ordering::Relaxed) {
-        match cmd_rx.recv_timeout(std::time::Duration::from_millis(100)) {
+        match cmd_rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(ExportCommand::RefreshProjects) => {
+                cached_projects = scan_saved_projects(&projects_root);
+                let _ = ui_tx.try_send(BackendUiEvent::ProjectsRefreshed {
+                    root_dir: projects_root.clone(),
+                    projects: cached_projects.clone(),
+                });
+            }
+            Ok(ExportCommand::CreateProject { name }) => {
+                let effective_name = if name.trim().is_empty() {
+                    format!("Projeto {}", unix_timestamp_secs() % 10_000)
+                } else {
+                    name
+                };
+                if let Ok(ws) = ProjectWorkspace::from_name(&projects_root, &effective_name) {
+                    active_project = Some(ws.clone());
+                    load_project_and_notify(ws, 1, &rec_tx, &ui_tx);
+                    cached_projects = scan_saved_projects(&projects_root);
+                    let _ = ui_tx.try_send(BackendUiEvent::ProjectsRefreshed {
+                        root_dir: projects_root.clone(),
+                        projects: cached_projects.clone(),
+                    });
+                }
+            }
+            Ok(ExportCommand::OpenProject { index, target_mode }) => {
+                if let Some(summary) = cached_projects.get(index) {
+                    let ws = ProjectWorkspace::from_existing_dir(summary.root_dir.clone());
+                    active_project = Some(ws.clone());
+                    load_project_and_notify(ws, target_mode, &rec_tx, &ui_tx);
+                }
+            }
+            Ok(ExportCommand::OpenProjectFolder) => {
+                if let Some(folder) = rfd::FileDialog::new()
+                    .set_title("Abrir Pasta de Projeto NitisCut")
+                    .pick_folder()
+                {
+                    let ws = ProjectWorkspace::from_existing_dir(folder);
+                    active_project = Some(ws.clone());
+                    load_project_and_notify(ws, 2, &rec_tx, &ui_tx);
+                }
+            }
             Ok(ExportCommand::TogglePlayback { timeline, start_ms }) => {
                 if editor_playing.load(Ordering::Acquire) {
                     editor_playing.store(false, Ordering::Release);
@@ -695,8 +930,17 @@ fn run_export_and_voiceover_worker(
             }
             Ok(ExportCommand::StartVoiceover { start_ms }) => {
                 active_vo_start_ms = start_ms;
-                let vo_path =
-                    PathBuf::from(format!("nitiscut_voiceover_{}.wav", unix_timestamp_secs()));
+                let vo_path = match &active_project {
+                    Some(ws) => {
+                        let _ = ensure_project_dirs(ws);
+                        let p = ws.voiceover_path(next_vo_index);
+                        next_vo_index += 1;
+                        p
+                    }
+                    None => {
+                        PathBuf::from(format!("nitiscut_voiceover_{}.wav", unix_timestamp_secs()))
+                    }
+                };
                 if let Err(err) = voiceover.start(&vo_path) {
                     tracing::error!(error = %err, "failed to start live voiceover (RF10)");
                 }
@@ -724,7 +968,9 @@ fn run_export_and_voiceover_worker(
                     .pick_file()
                 {
                     let duration_ms = probe_video_duration_ms(&path).unwrap_or(10_000);
-                    if let Some(buf) = extract_video_preview_frame(&path, 960, 540) {
+                    if let Some(buf) =
+                        extract_video_preview_frame_at(&path, 0, EDITOR_PREVIEW_W, EDITOR_PREVIEW_H)
+                    {
                         let weak_ui = weak.clone();
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(win) = weak_ui.upgrade() {
@@ -733,7 +979,7 @@ fn run_export_and_voiceover_worker(
                             }
                         });
                     }
-                    let _ = ui_tx.try_send(BackendUiEvent::RecordingFinalized {
+                    let _ = ui_tx.try_send(BackendUiEvent::VideoImported {
                         output_path: path,
                         duration_ms,
                     });
@@ -744,7 +990,14 @@ fn run_export_and_voiceover_worker(
                 preset,
                 output_path,
             }) => {
-                let result = exporter.export(&timeline, &preset, &output_path);
+                let final_output = match &active_project {
+                    Some(ws) => {
+                        let _ = ensure_project_dirs(ws);
+                        ws.default_export_path()
+                    }
+                    None => output_path,
+                };
+                let result = exporter.export(&timeline, &preset, &final_output);
                 let weak_ui = weak.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(win) = weak_ui.upgrade() {
@@ -771,16 +1024,28 @@ fn run_export_and_voiceover_worker(
     }
 }
 
-/// Polls completed backend media events on the UI thread and updates [`EditorSession`].
+/// Polls completed backend events on the UI thread and updates [`EditorSession`] & UI models.
 pub fn drain_backend_events(
     window: &MainWindow,
     session: &Rc<RefCell<EditorSession>>,
     rx: &Receiver<BackendUiEvent>,
+    export_tx: &Sender<ExportCommand>,
 ) {
     let export_vm = ExportViewModel::default();
     while let Ok(ev) = rx.try_recv() {
         match ev {
-            BackendUiEvent::RecordingFinalized {
+            BackendUiEvent::TakeRecorded {
+                output_path,
+                duration_ms,
+            } => {
+                // Append recorded take to project timeline WITHOUT forcing mode switch!
+                if let Ok(clip) = VideoClip::new(output_path, 0, duration_ms) {
+                    let mut ed = session.borrow_mut();
+                    ed.append_video_clip(clip);
+                    sync_editor_ui(window, &ed, &export_vm);
+                }
+            }
+            BackendUiEvent::VideoImported {
                 output_path,
                 duration_ms,
             } => {
@@ -788,8 +1053,51 @@ pub fn drain_backend_events(
                     let mut ed = session.borrow_mut();
                     ed.append_video_clip(clip);
                     sync_editor_ui(window, &ed, &export_vm);
-                    window.set_active_mode(1); // Switch smoothly to Edit mode
                 }
+            }
+            BackendUiEvent::ProjectLoaded {
+                project,
+                takes,
+                target_mode,
+            } => {
+                let mut new_timeline = Timeline::new();
+                for (path, dur) in takes {
+                    if let Ok(clip) = VideoClip::new(path, 0, dur) {
+                        new_timeline.base_track.append_clip(clip);
+                    }
+                }
+                let mut ed = session.borrow_mut();
+                *ed = EditorSession::new(new_timeline);
+                sync_editor_ui(window, &ed, &export_vm);
+
+                window.set_active_project_name(SharedString::from(project.name.as_str()));
+                window.set_export_output_path(SharedString::from(
+                    project.default_export_path().to_string_lossy().as_ref(),
+                ));
+                window.set_active_mode(target_mode);
+
+                if target_mode == 2 && !ed.timeline().base_track.is_empty() {
+                    let _ = export_tx.try_send(ExportCommand::SeekPreview {
+                        timeline: ed.timeline().clone(),
+                        position_ms: 0,
+                    });
+                }
+            }
+            BackendUiEvent::ProjectsRefreshed { root_dir, projects } => {
+                window.set_projects_root_label(SharedString::from(
+                    root_dir.to_string_lossy().as_ref(),
+                ));
+                let cards: Vec<ProjectCardItem> = projects
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| ProjectCardItem {
+                        index: i as i32,
+                        name: SharedString::from(p.name.as_str()),
+                        path_label: SharedString::from(p.root_dir.to_string_lossy().as_ref()),
+                        takes_label: SharedString::from(format!("{} cortes (.mp4)", p.take_count)),
+                    })
+                    .collect();
+                window.set_projects(ModelRc::new(VecModel::from(cards)));
             }
             BackendUiEvent::VoiceoverFinalized {
                 output_path,
