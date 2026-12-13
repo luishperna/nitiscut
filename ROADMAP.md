@@ -203,6 +203,25 @@ Wave 8 (Qualidade MVP)  : TASK-14 (Testes de Integração, CI/Qualidade & README
 
 ---
 
+## EPIC 8 — Gestão de Projetos por Pasta, Câmera Sob Demanda & Gravação Multi-Take
+
+### `TASK-15`: `ProjectWorkspace` no Domínio (`nitiscut-domain`) — Zero Formato Proprietário
+- **Objetivo:** Modelar o conceito de Projeto baseado em pasta padrão (`<root>/<projeto>/takes/`, `voiceovers/`, `exports/`) em `nitiscut-domain`, com enumeração determinística de `takes/*.mp4` e geração sequencial de nomes (`take_001.mp4`, `take_002.mp4`, ...).
+- **Crates afetadas:** `crates/nitiscut-domain`.
+- **Critérios de Aceite:** Testes unitários validam sanitização de nomes, caminhos de subpastas e ordenação de takes.
+
+### `TASK-16`: Tela Inicial `[ Projetos ]` & Navegação `[ Projetos ] | [ Gravar ] | [ Editar ]`
+- **Objetivo:** Criar a tela inicial de projetos (`ui/views/projects_view.slint`) permitindo criar novo projeto ou continuar projetos salvos (mostrando contagem de takes `.mp4`), e atualizar a `TitleBar` com indicador do projeto ativo.
+- **Crates afetadas:** `ui/views/projects_view.slint`, `ui/components/titlebar.slint`, `ui/app.slint`, `crates/nitiscut-ui`.
+- **Critérios de Aceite:** App inicia na tela `[ Projetos ]` (câmera desligada); 100% dos tokens vindos de `ui/theme.slint`.
+
+### `TASK-17`: Câmera Sob Demanda (Modo Gravar Only) & Gravação Contínua Multi-Take
+- **Objetivo:** Ligar câmera/microfone apenas quando `active-mode == Gravar` e desligar imediatamente ao sair para `[ Editar ]` ou `[ Projetos ]`; manter gravação armada gerando múltiplos `take_NNN.mp4` dentro da pasta `takes/` do projeto sem redirecionar automaticamente para `[ Editar ]` (transição apenas por ação explícita do usuário).
+- **Crates afetadas:** `src/runtime.rs`, `src/main.rs`, `crates/nitiscut-ui`.
+- **Critérios de Aceite:** Câmera desliga ao sair de `[ Gravar ]`; múltiplos takes ficam salvos na pasta do projeto e carregam automaticamente na timeline ao abrir o projeto ou ir para `[ Editar ]`.
+
+---
+
 ## Matriz de Rastreabilidade (`RF01` – `RF10`)
 
 | Requisito | Descrição Resumida | Tasks Responsáveis |
