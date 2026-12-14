@@ -1306,7 +1306,11 @@ fn run_project_export_and_voiceover_worker(
                                 {
                                     active_project = Some(target.clone());
                                 }
-                                cached_projects = scan_saved_projects(&projects_root);
+                                if let Some(entry) = cached_projects.get_mut(index) {
+                                    entry.summary.name = target.name;
+                                    entry.summary.root_dir = target.root_dir;
+                                    entry.updated_label = "agora mesmo".to_owned();
+                                }
                                 emit_filtered(
                                     &cached_projects,
                                     &active_search_query,
@@ -1329,7 +1333,7 @@ fn run_project_export_and_voiceover_worker(
                         {
                             active_project = None;
                         }
-                        cached_projects = scan_saved_projects(&projects_root);
+                        cached_projects.remove(index);
                         emit_filtered(
                             &cached_projects,
                             &active_search_query,
