@@ -131,26 +131,14 @@ export component TitleBar inherits Rectangle {
 
                     HorizontalLayout {
                         padding-left: 8px;
-                        padding-right: 10px;
-                        spacing: 6px;
+                        padding-right: 8px;
                         alignment: center;
 
-                        VerticalLayout {
-                            alignment: center;
-                            Image {
-                                width: 14px;
-                                height: 14px;
-                                source: @image-url("../icons/home.svg");
-                                image-fit: contain;
-                                colorize: back-touch.has-hover ? Theme.ink : Theme.ink-muted;
-                            }
-                        }
-
                         Text {
-                            text: "Projetos";
-                            color: back-touch.has-hover ? Theme.ink : Theme.ink-muted;
-                            font-size: 12px;
-                            font-weight: 600;
+                            text: "NitisCut";
+                            color: back-touch.has-hover ? Theme.accent-hover : Theme.ink;
+                            font-size: 13px;
+                            font-weight: 700;
                             vertical-alignment: center;
                         }
                     }
@@ -160,12 +148,12 @@ export component TitleBar inherits Rectangle {
 
                         changed has-hover => {
                             if (self.has-hover) {
-                                TooltipState.text = "Voltar para Projetos";
+                                TooltipState.text = "Voltar para a tela inicial";
                                 TooltipState.anchor-x = back-btn.absolute-position.x + back-btn.width / 2;
-                                TooltipState.anchor-y = back-btn.absolute-position.y + back-btn.height + 6px;
+                                TooltipState.anchor-y = back-btn.absolute-position.y + back-btn.height + 8px;
                                 TooltipState.below = true;
                                 TooltipState.visible = true;
-                            } else if (TooltipState.text == "Voltar para Projetos") {
+                            } else if (TooltipState.text == "Voltar para a tela inicial") {
                                 TooltipState.visible = false;
                             }
                         }
@@ -269,44 +257,6 @@ export component TitleBar inherits Rectangle {
                     }
                 }
             }
-
-            if root.active-mode != 0 : VerticalLayout {
-                alignment: center;
-
-                Rectangle {
-                    height: 20px;
-                    min-width: 72px;
-                    border-radius: Theme.radius-sm;
-                    background: root.status-kind == 1 ? Theme.rec-soft : (root.status-kind == 2 ? Theme.highlight-soft : Theme.standby-soft);
-                    border-width: Theme.border-width;
-                    border-color: root.status-kind == 1 ? Theme.rec : (root.status-kind == 2 ? Theme.highlight : Theme.standby);
-
-                    HorizontalLayout {
-                        padding-left: Theme.spacing-sm;
-                        padding-right: Theme.spacing-sm;
-                        spacing: 5px;
-                        alignment: center;
-
-                        VerticalLayout {
-                            alignment: center;
-                            Rectangle {
-                                width: 6px;
-                                height: 6px;
-                                border-radius: 3px;
-                                background: root.status-kind == 1 ? Theme.rec : (root.status-kind == 2 ? Theme.highlight : Theme.standby);
-                            }
-                        }
-
-                        Text {
-                            text: root.status-label;
-                            color: root.status-kind == 1 ? Theme.rec : (root.status-kind == 2 ? Theme.highlight : Theme.standby);
-                            font-size: 10px;
-                            font-weight: 700;
-                            vertical-alignment: center;
-                        }
-                    }
-                }
-            }
         }
 
         // Center: Mode Switcher [ Gravar ] | [ Editar ] — shown ONLY inside an open project
@@ -347,91 +297,10 @@ export component TitleBar inherits Rectangle {
             }
         }
 
-        // Right: 1-Click Collapsible Inspector Toggle (RF02), Primary Export CTA, Window Controls
+        // Right: Window Controls
         HorizontalLayout {
             spacing: Theme.spacing-xs;
             alignment: end;
-
-            if root.active-mode != 0 : VerticalLayout {
-                alignment: center;
-                IconButton {
-                    icon: root.inspector-open ? @image-url("../icons/panel-right-close.svg") : @image-url("../icons/panel-right.svg");
-                    icon-size: 15px;
-                    active: root.inspector-open;
-                    tooltip: root.inspector-open ? "Recolher Inspetor" : "Abrir Inspetor";
-                    tooltip-below: true;
-                    clicked => {
-                        root.inspector-open = !root.inspector-open;
-                        root.toggle-inspector();
-                    }
-                }
-            }
-
-            if root.active-mode != 0 : VerticalLayout {
-                alignment: center;
-                exp-btn := Rectangle {
-                    height: 26px;
-                    border-radius: Theme.radius-sm;
-                    background: exp-touch.has-hover ? Theme.accent-hover : Theme.accent;
-
-                    HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 12px;
-                        spacing: 6px;
-                        alignment: center;
-
-                        VerticalLayout {
-                            alignment: center;
-                            Image {
-                                width: 13px;
-                                height: 13px;
-                                source: @image-url("../icons/upload.svg");
-                                image-fit: contain;
-                                colorize: Theme.accent-ink;
-                            }
-                        }
-
-                        Text {
-                            text: "Exportar";
-                            color: Theme.accent-ink;
-                            font-size: 11px;
-                            font-weight: 700;
-                            vertical-alignment: center;
-                        }
-                    }
-
-                    exp-touch := TouchArea {
-                        mouse-cursor: pointer;
-
-                        changed has-hover => {
-                            if (self.has-hover) {
-                                TooltipState.text = "Exportar Vídeo (.mp4)";
-                                TooltipState.anchor-x = exp-btn.absolute-position.x + exp-btn.width / 2;
-                                TooltipState.anchor-y = exp-btn.absolute-position.y + exp-btn.height + 6px;
-                                TooltipState.below = true;
-                                TooltipState.visible = true;
-                            } else if (TooltipState.text == "Exportar Vídeo (.mp4)") {
-                                TooltipState.visible = false;
-                            }
-                        }
-
-                        clicked => {
-                            TooltipState.visible = false;
-                            root.request-export();
-                        }
-                    }
-                }
-            }
-
-            // Divider before window buttons (only when project actions are visible)
-            if root.active-mode != 0 : VerticalLayout {
-                alignment: center;
-                Rectangle {
-                    width: Theme.border-width;
-                    height: 16px;
-                    background: Theme.border-subtle;
-                }
-            }
 
             VerticalLayout {
                 alignment: center;

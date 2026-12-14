@@ -31,8 +31,8 @@ export component Viewport inherits Rectangle {
         padding: Theme.spacing-md;
         spacing: Theme.spacing-sm;
 
-        // Top technical telemetry bar
-        HorizontalLayout {
+        // Top technical telemetry bar (Record mode only; Edit mode already shows timecode below)
+        if root.active-mode == 1 : HorizontalLayout {
             alignment: space-between;
             height: 24px;
 
@@ -47,9 +47,7 @@ export component Viewport inherits Rectangle {
                     padding-left: Theme.spacing-sm;
                     padding-right: Theme.spacing-sm;
                     Text {
-                        text: root.active-mode == 1 ? root.profile-badge : (
-                            root.editor-clip-label != "" ? root.editor-clip-label : "Editor · Nenhum vídeo carregado"
-                        );
+                        text: root.profile-badge;
                         color: Theme.ink-muted;
                         font-size: 11px;
                         vertical-alignment: center;
