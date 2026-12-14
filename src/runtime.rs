@@ -33,6 +33,16 @@ use std::time::{Duration, Instant};
 const EDITOR_PREVIEW_W: u32 = 960;
 const EDITOR_PREVIEW_H: u32 = 540;
 const EDITOR_PLAYBACK_FPS: u64 = 24;
+const PROJECT_THUMB_W: u32 = 480;
+const PROJECT_THUMB_H: u32 = 270;
+
+#[derive(Debug, Clone)]
+pub(crate) struct ScannedProject {
+    summary: ProjectSummary,
+    updated_label: String,
+    resolution_label: String,
+    thumbnail: Option<SharedPixelBuffer<Rgb8Pixel>>,
+}
 
 enum PlayerCmd {
     Play {
@@ -66,10 +76,10 @@ pub enum BackendUiEvent {
         takes: Vec<(PathBuf, u64)>,
         target_mode: i32,
     },
-    /// Updated list of saved projects for the Projects Hub screen.
+    /// Updated list of saved projects (paired with their original index in cache) for the Projects Hub.
     ProjectsRefreshed {
         root_dir: PathBuf,
-        projects: Vec<ProjectSummary>,
+        projects: Vec<(usize, ScannedProject)>,
     },
     /// Hardware camera profiles discovered directly from the connected camera.
     CameraProfilesDiscovered {
@@ -236,6 +246,18 @@ fn default_projects_root() -> PathBuf {
     PathBuf::from("NitisCutProjects")
 }
 
+fn open_url_in_browser(url: &str) {
+    if !url.starts_with("https://") {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = Command::new("open").arg(url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = Command::new("xdg-open").arg(url).spawn();
+}
+
 fn open_folder_in_file_manager(dir: &Path) {
     let _ = std::fs::create_dir_all(dir);
     #[cfg(target_os = "windows")]
@@ -271,13 +293,110 @@ fn list_project_takes(project: &ProjectWorkspace) -> Vec<PathBuf> {
     takes
 }
 
-fn scan_saved_projects(root_dir: &Path) -> Vec<ProjectSummary> {
+fn format_relative_time(modified: std::time::SystemTime) -> String {
+    let Ok(elapsed) = std::time::SystemTime::now().duration_since(modified) else {
+        return "agora mesmo".to_owned();
+    };
+    let secs = elapsed.as_secs();
+    if secs < 60 {
+        "agora mesmo".to_owned()
+    } else if secs < 3_600 {
+        let mins = secs / 60;
+        format!("há {mins} min")
+    } else if secs < 86_400 {
+        let hours = secs / 3_600;
+        if hours == 1 {
+            "há 1 hora".to_owned()
+        } else {
+            format!("há {hours} horas")
+        }
+    } else if secs < 2_592_000 {
+        let days = secs / 86_400;
+        if days == 1 {
+            "há 1 dia".to_owned()
+        } else {
+            format!("há {days} dias")
+        }
+    } else {
+        let months = secs / 2_592_000;
+        if months == 1 {
+            "há 1 mês".to_owned()
+        } else {
+            format!("há {months} meses")
+        }
+    }
+}
+
+fn probe_video_resolution(path: &Path) -> Option<(u32, u32)> {
+    let out = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-of",
+            "csv=s=x:p=0",
+        ])
+        .arg(path)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().next()?.trim();
+    let (w_str, h_str) = line.split_once('x')?;
+    let w: u32 = w_str.trim().parse().ok()?;
+    let h: u32 = h_str.trim().parse().ok()?;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    Some((w, h))
+}
+
+fn extract_project_thumbnail(path: &Path, w: u32, h: u32) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
+    let vf = format!("scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}");
+    let out = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args([
+            "-an",
+            "-sn",
+            "-dn",
+            "-frames:v",
+            "1",
+            "-sws_flags",
+            "fast_bilinear",
+            "-vf",
+            &vf,
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "pipe:1",
+        ])
+        .output()
+        .ok()?;
+    let expected = (w as usize) * (h as usize) * 3;
+    if !out.status.success() || out.stdout.len() < expected {
+        return None;
+    }
+    Some(SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
+        &out.stdout[..expected],
+        w,
+        h,
+    ))
+}
+
+fn scan_saved_projects(root_dir: &Path) -> Vec<ScannedProject> {
     let _ = std::fs::create_dir_all(root_dir);
     let Ok(entries) = std::fs::read_dir(root_dir) else {
         return Vec::new();
     };
 
-    let mut projects_with_time: Vec<(std::time::SystemTime, ProjectSummary)> = Vec::new();
+    let mut projects_with_time: Vec<(std::time::SystemTime, ScannedProject)> = Vec::new();
     for entry in entries.filter_map(Result::ok) {
         let path = entry.path();
         if path.is_dir() {
@@ -286,13 +405,25 @@ fn scan_saved_projects(root_dir: &Path) -> Vec<ProjectSummary> {
                 .and_then(|m| m.modified())
                 .unwrap_or(std::time::UNIX_EPOCH);
             let ws = ProjectWorkspace::from_existing_dir(path);
-            let take_count = list_project_takes(&ws).len();
+            let takes = list_project_takes(&ws);
+            let first_take = takes.first();
+            let thumbnail = first_take
+                .and_then(|p| extract_project_thumbnail(p, PROJECT_THUMB_W, PROJECT_THUMB_H));
+            let resolution_label = first_take
+                .and_then(|p| probe_video_resolution(p))
+                .map(|(w, h)| format!("{w} × {h}"))
+                .unwrap_or_default();
             projects_with_time.push((
                 modified,
-                ProjectSummary {
-                    name: ws.name,
-                    root_dir: ws.root_dir,
-                    take_count,
+                ScannedProject {
+                    summary: ProjectSummary {
+                        name: ws.name,
+                        root_dir: ws.root_dir,
+                        take_count: takes.len(),
+                    },
+                    updated_label: format_relative_time(modified),
+                    resolution_label,
+                    thumbnail,
                 },
             ));
         }
@@ -1036,9 +1167,25 @@ fn run_project_export_and_voiceover_worker(
     editor_playing: Arc<AtomicBool>,
 ) {
     let projects_root = default_projects_root();
-    let mut cached_projects: Vec<ProjectSummary> = Vec::new();
+    let mut cached_projects: Vec<ScannedProject> = Vec::new();
+    let mut active_search_query = String::new();
     let mut active_project: Option<ProjectWorkspace> = None;
     let mut next_vo_index: usize = 1;
+
+    let emit_filtered =
+        |projects: &[ScannedProject], query: &str, root: &Path, tx: &Sender<BackendUiEvent>| {
+            let q = query.trim().to_lowercase();
+            let filtered: Vec<(usize, ScannedProject)> = projects
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| q.is_empty() || p.summary.name.to_lowercase().contains(&q))
+                .map(|(idx, p)| (idx, p.clone()))
+                .collect();
+            let _ = tx.try_send(BackendUiEvent::ProjectsRefreshed {
+                root_dir: root.to_path_buf(),
+                projects: filtered,
+            });
+        };
 
     let exporter = FfmpegExporter::default();
     let mut voiceover = CpalVoiceoverRecorder::new();
@@ -1048,10 +1195,62 @@ fn run_project_export_and_voiceover_worker(
         match cmd_rx.recv_timeout(Duration::from_millis(100)) {
             Ok(ExportCommand::RefreshProjects) => {
                 cached_projects = scan_saved_projects(&projects_root);
-                let _ = ui_tx.try_send(BackendUiEvent::ProjectsRefreshed {
-                    root_dir: projects_root.clone(),
-                    projects: cached_projects.clone(),
-                });
+                emit_filtered(
+                    &cached_projects,
+                    &active_search_query,
+                    &projects_root,
+                    &ui_tx,
+                );
+            }
+            Ok(ExportCommand::FilterProjects { query }) => {
+                active_search_query = query;
+                emit_filtered(
+                    &cached_projects,
+                    &active_search_query,
+                    &projects_root,
+                    &ui_tx,
+                );
+            }
+            Ok(ExportCommand::RenameActiveProject { new_name }) => {
+                if let Some(current) = active_project.clone() {
+                    let parent = current
+                        .root_dir
+                        .parent()
+                        .unwrap_or(&projects_root)
+                        .to_path_buf();
+                    if let Ok(target) = ProjectWorkspace::from_name(&parent, &new_name) {
+                        if target.root_dir != current.root_dir && !target.root_dir.exists() {
+                            if let Err(err) = std::fs::rename(&current.root_dir, &target.root_dir) {
+                                tracing::warn!(error = %err, "failed to rename project folder");
+                            } else {
+                                active_project = Some(target.clone());
+                                let _ = rec_tx
+                                    .try_send(RecordCommand::SetActiveProject(target.clone()));
+                                let weak_ren = weak.clone();
+                                let display_name = target.name.clone();
+                                let dir_str = target.root_dir.to_string_lossy().into_owned();
+                                let exp_str =
+                                    target.default_export_path().to_string_lossy().into_owned();
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(win) = weak_ren.upgrade() {
+                                        win.set_active_project_name(SharedString::from(
+                                            display_name,
+                                        ));
+                                        win.set_active_project_dir(SharedString::from(dir_str));
+                                        win.set_export_output_path(SharedString::from(exp_str));
+                                    }
+                                });
+                                cached_projects = scan_saved_projects(&projects_root);
+                                emit_filtered(
+                                    &cached_projects,
+                                    &active_search_query,
+                                    &projects_root,
+                                    &ui_tx,
+                                );
+                            }
+                        }
+                    }
+                }
             }
             Ok(ExportCommand::CreateProject { name }) => {
                 let effective_name = if name.trim().is_empty() {
@@ -1063,18 +1262,81 @@ fn run_project_export_and_voiceover_worker(
                     active_project = Some(ws.clone());
                     load_project_and_notify(ws, 1, &rec_tx, &ui_tx);
                     cached_projects = scan_saved_projects(&projects_root);
-                    let _ = ui_tx.try_send(BackendUiEvent::ProjectsRefreshed {
-                        root_dir: projects_root.clone(),
-                        projects: cached_projects.clone(),
-                    });
+                    emit_filtered(
+                        &cached_projects,
+                        &active_search_query,
+                        &projects_root,
+                        &ui_tx,
+                    );
                 }
             }
             Ok(ExportCommand::OpenProject { index }) => {
-                if let Some(summary) = cached_projects.get(index) {
+                if let Some(scanned) = cached_projects.get(index) {
+                    let summary = &scanned.summary;
                     let ws = ProjectWorkspace::from_existing_dir(summary.root_dir.clone());
                     let target_mode = if summary.take_count > 0 { 2 } else { 1 };
                     active_project = Some(ws.clone());
                     load_project_and_notify(ws, target_mode, &rec_tx, &ui_tx);
+                }
+            }
+            Ok(ExportCommand::ShowProjectInFolder { index }) => {
+                if let Some(scanned) = cached_projects.get(index) {
+                    open_folder_in_file_manager(&scanned.summary.root_dir);
+                }
+            }
+            Ok(ExportCommand::RenameProjectByIndex { index, new_name }) => {
+                if let Some(scanned) = cached_projects.get(index).cloned() {
+                    let parent = scanned
+                        .summary
+                        .root_dir
+                        .parent()
+                        .unwrap_or(&projects_root)
+                        .to_path_buf();
+                    if let Ok(target) = ProjectWorkspace::from_name(&parent, &new_name) {
+                        if target.root_dir != scanned.summary.root_dir && !target.root_dir.exists()
+                        {
+                            if let Err(err) =
+                                std::fs::rename(&scanned.summary.root_dir, &target.root_dir)
+                            {
+                                tracing::warn!(error = %err, "failed to rename project folder");
+                            } else {
+                                if active_project
+                                    .as_ref()
+                                    .is_some_and(|a| a.root_dir == scanned.summary.root_dir)
+                                {
+                                    active_project = Some(target.clone());
+                                }
+                                cached_projects = scan_saved_projects(&projects_root);
+                                emit_filtered(
+                                    &cached_projects,
+                                    &active_search_query,
+                                    &projects_root,
+                                    &ui_tx,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(ExportCommand::DeleteProject { index }) => {
+                if let Some(scanned) = cached_projects.get(index).cloned() {
+                    if let Err(err) = std::fs::remove_dir_all(&scanned.summary.root_dir) {
+                        tracing::warn!(error = %err, "failed to delete project folder");
+                    } else {
+                        if active_project
+                            .as_ref()
+                            .is_some_and(|a| a.root_dir == scanned.summary.root_dir)
+                        {
+                            active_project = None;
+                        }
+                        cached_projects = scan_saved_projects(&projects_root);
+                        emit_filtered(
+                            &cached_projects,
+                            &active_search_query,
+                            &projects_root,
+                            &ui_tx,
+                        );
+                    }
                 }
             }
             Ok(ExportCommand::OpenProjectFolder) => {
@@ -1091,6 +1353,9 @@ fn run_project_export_and_voiceover_worker(
                     active_project = Some(ws.clone());
                     load_project_and_notify(ws, target_mode, &rec_tx, &ui_tx);
                 }
+            }
+            Ok(ExportCommand::OpenUrl { url }) => {
+                open_url_in_browser(&url);
             }
             Ok(ExportCommand::OpenActiveProjectInExplorer) => {
                 if let Some(ws) = &active_project {
@@ -1298,25 +1563,27 @@ pub fn drain_backend_events(
                     window.set_new_project_name(SharedString::from(default_project_name()));
                 }
                 let cards: Vec<ProjectCardItem> = projects
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| {
-                        let takes_label = match p.take_count {
-                            0 => "Novo".to_owned(),
-                            1 => "1 corte".to_owned(),
-                            n => format!("{n} cortes"),
-                        };
+                    .into_iter()
+                    .map(|(orig_idx, scanned)| {
+                        let p = scanned.summary;
                         let folder_name = p
                             .root_dir
                             .file_name()
                             .map(|n| n.to_string_lossy().into_owned())
                             .unwrap_or_else(|| p.root_dir.to_string_lossy().into_owned());
+                        let (has_thumbnail, thumbnail) = match scanned.thumbnail {
+                            Some(buf) => (true, Image::from_rgb8(buf)),
+                            None => (false, Image::default()),
+                        };
                         ProjectCardItem {
-                            index: i as i32,
+                            index: orig_idx as i32,
                             name: SharedString::from(p.name.as_str()),
                             path_label: SharedString::from(folder_name),
-                            takes_label: SharedString::from(takes_label),
+                            resolution_label: SharedString::from(scanned.resolution_label.as_str()),
+                            updated_label: SharedString::from(scanned.updated_label.as_str()),
                             has_takes: p.take_count > 0,
+                            has_thumbnail,
+                            thumbnail,
                         }
                     })
                     .collect();

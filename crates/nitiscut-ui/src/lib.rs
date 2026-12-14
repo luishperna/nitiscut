@@ -17,8 +17,9 @@ use nitiscut_domain::{
 };
 use nitiscut_editor::EditorSession;
 use record_vm::{RecordCommand, RecordViewModel};
+use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -696,6 +697,44 @@ pub fn wire_editor_and_export_controls(
 
     {
         let tx = export_tx.clone();
+        window.on_show_project_in_folder(move |idx| {
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::ShowProjectInFolder {
+                    index: idx.max(0) as usize,
+                });
+            }
+        });
+    }
+
+    {
+        let tx = export_tx.clone();
+        window.on_rename_project_by_index(move |idx, new_name| {
+            let trimmed = new_name.trim().to_owned();
+            if trimmed.is_empty() {
+                return;
+            }
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::RenameProjectByIndex {
+                    index: idx.max(0) as usize,
+                    new_name: trimmed,
+                });
+            }
+        });
+    }
+
+    {
+        let tx = export_tx.clone();
+        window.on_delete_project(move |idx| {
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::DeleteProject {
+                    index: idx.max(0) as usize,
+                });
+            }
+        });
+    }
+
+    {
+        let tx = export_tx.clone();
         window.on_open_project_folder(move || {
             if let Some(sender) = &tx {
                 let _ = sender.try_send(ExportCommand::OpenProjectFolder);
@@ -704,31 +743,144 @@ pub fn wire_editor_and_export_controls(
     }
 
     {
-        let tx = export_tx;
+        let tx = export_tx.clone();
         window.on_open_active_project_folder(move || {
             if let Some(sender) = &tx {
                 let _ = sender.try_send(ExportCommand::OpenActiveProjectInExplorer);
             }
         });
     }
-}
 
-/// Wires basic frameless window chrome controls (drag, minimize, maximize, close).
-pub fn wire_window_controls(window: &MainWindow) {
-    let weak_drag = window.as_weak();
-    window.on_drag_window(move |dx, dy| {
-        if let Some(win) = weak_drag.upgrade() {
-            if win.window().is_maximized() {
+    {
+        let tx = export_tx.clone();
+        window.on_project_search_changed(move |query| {
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::FilterProjects {
+                    query: query.to_string(),
+                });
+            }
+        });
+    }
+
+    {
+        let tx = export_tx.clone();
+        window.on_rename_project(move |new_name| {
+            let trimmed = new_name.trim().to_owned();
+            if trimmed.is_empty() {
                 return;
             }
-            let pos = win.window().position();
-            let scale = win.window().scale_factor();
-            let new_x = pos.x + (dx * scale).round() as i32;
-            let new_y = pos.y + (dy * scale).round() as i32;
-            win.window().set_position(slint::WindowPosition::Physical(
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::RenameActiveProject { new_name: trimmed });
+            }
+        });
+    }
+
+    {
+        let tx = export_tx;
+        window.on_open_external_url(move |url| {
+            let trimmed = url.trim().to_owned();
+            if trimmed.starts_with("https://") {
+                if let Some(sender) = &tx {
+                    let _ = sender.try_send(ExportCommand::OpenUrl { url: trimmed });
+                }
+            }
+        });
+    }
+}
+
+/// Wires frameless window chrome controls (native OS drag, restore-on-drag from maximized,
+/// minimize, maximize, close) and keeps `is-maximized` in sync with OS window events.
+pub fn wire_window_controls(window: &MainWindow) {
+    let initial_size = window.window().size();
+    let restored_size = Rc::new(Cell::new(
+        if initial_size.width > 0 && initial_size.height > 0 {
+            initial_size
+        } else {
+            slint::PhysicalSize::new(1360, 820)
+        },
+    ));
+
+    // Keep Slint `is-maximized` (and resize-border-width) in sync with OS Snap / shortcuts
+    {
+        let weak_event = window.as_weak();
+        let restored_for_event = Rc::clone(&restored_size);
+        window
+            .window()
+            .on_winit_window_event(move |slint_win, event| {
+                if matches!(
+                    event,
+                    winit::event::WindowEvent::Resized(_) | winit::event::WindowEvent::Moved(_)
+                ) {
+                    let is_max = slint_win.is_maximized();
+                    if !is_max {
+                        let size = slint_win.size();
+                        if size.width > 0 && size.height > 0 {
+                            restored_for_event.set(size);
+                        }
+                    }
+                    if let Some(win) = weak_event.upgrade() {
+                        if win.get_is_maximized() != is_max {
+                            win.set_is_maximized(is_max);
+                        }
+                    }
+                }
+                EventResult::Propagate
+            });
+    }
+
+    let weak_drag = window.as_weak();
+    let restored_for_drag = Rc::clone(&restored_size);
+    window.on_start_window_drag(move |mouse_x, mouse_y, titlebar_width| {
+        let Some(win) = weak_drag.upgrade() else {
+            return;
+        };
+        let slint_win = win.window();
+
+        if slint_win.is_maximized() {
+            let scale = slint_win.scale_factor().max(1.0);
+            let max_pos = slint_win.position();
+            let max_size = slint_win.size();
+            let cursor_phys_x = max_pos.x + (mouse_x * scale).round() as i32;
+            let cursor_phys_y = max_pos.y + (mouse_y * scale).round() as i32;
+            let ratio_x = if titlebar_width > 1.0 {
+                (mouse_x / titlebar_width).clamp(0.08, 0.92)
+            } else {
+                0.5
+            };
+
+            slint_win.set_maximized(false);
+            win.set_is_maximized(false);
+
+            let mut target_size = slint_win.size();
+            if target_size.width >= max_size.width.saturating_sub(24) {
+                let saved = restored_for_drag.get();
+                if saved.width > 0 && saved.width < max_size.width.saturating_sub(24) {
+                    target_size = saved;
+                } else {
+                    let w = ((max_size.width as f32) * 0.85).round() as u32;
+                    let h = ((max_size.height as f32) * 0.85).round() as u32;
+                    target_size = slint::PhysicalSize::new(w.max(800), h.max(540));
+                    slint_win.set_size(slint::WindowSize::Physical(target_size));
+                }
+            }
+
+            let new_x = cursor_phys_x - (target_size.width as f32 * ratio_x).round() as i32;
+            let new_y = cursor_phys_y - (mouse_y * scale).round() as i32;
+            slint_win.set_position(slint::WindowPosition::Physical(
                 slint::PhysicalPosition::new(new_x, new_y),
             ));
+        } else {
+            let size = slint_win.size();
+            if size.width > 0 && size.height > 0 {
+                restored_for_drag.set(size);
+            }
         }
+
+        let _ = slint_win.with_winit_window(|winit_win| {
+            if let Err(err) = winit_win.drag_window() {
+                tracing::debug!(error = %err, "native OS window drag failed");
+            }
+        });
     });
 
     let weak_close = window.as_weak();
@@ -748,10 +900,19 @@ pub fn wire_window_controls(window: &MainWindow) {
     });
 
     let weak_max = window.as_weak();
+    let restored_for_max = Rc::clone(&restored_size);
     window.on_request_toggle_maximize(move || {
         if let Some(win) = weak_max.upgrade() {
-            let next = !win.window().is_maximized();
-            win.window().set_maximized(next);
+            let slint_win = win.window();
+            let next = !slint_win.is_maximized();
+            if next {
+                let size = slint_win.size();
+                if size.width > 0 && size.height > 0 {
+                    restored_for_max.set(size);
+                }
+            }
+            slint_win.set_maximized(next);
+            win.set_is_maximized(next);
         }
     });
 }

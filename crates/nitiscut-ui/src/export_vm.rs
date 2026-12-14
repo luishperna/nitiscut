@@ -48,12 +48,44 @@ pub enum ExportCommand {
         /// Zero-based index in the scanned projects list.
         index: usize,
     },
+    /// Open a specific saved project's folder in the OS file manager by list index.
+    ShowProjectInFolder {
+        /// Zero-based index in the scanned projects list.
+        index: usize,
+    },
+    /// Rename a specific saved project folder on disk from the Projects Hub menu.
+    RenameProjectByIndex {
+        /// Zero-based index in the scanned projects list.
+        index: usize,
+        /// New display name entered by the user.
+        new_name: String,
+    },
+    /// Permanently delete a saved project folder from disk after user confirmation.
+    DeleteProject {
+        /// Zero-based index in the scanned projects list.
+        index: usize,
+    },
     /// Open a native folder picker to load an existing project folder.
     OpenProjectFolder,
     /// Open the active project's folder in the OS file manager (Explorer / Finder / xdg-open).
     OpenActiveProjectInExplorer,
     /// Refresh the list of saved projects from disk.
     RefreshProjects,
+    /// Filter cached projects in real time without re-scanning disk.
+    FilterProjects {
+        /// Case-insensitive substring query.
+        query: String,
+    },
+    /// Rename the currently open project folder on disk.
+    RenameActiveProject {
+        /// New display name entered inline in the TitleBar.
+        new_name: String,
+    },
+    /// Open an external documentation or repository URL in the default browser.
+    OpenUrl {
+        /// HTTPS URL to open.
+        url: String,
+    },
 }
 
 /// ViewModel managing Export Modal preset selection and strategy hint.
