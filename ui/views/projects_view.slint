@@ -1,138 +1,345 @@
-// NitisCut Projects Hub Landing Screen (TASK-16)
+// NitisCut Minimalist Projects Hub (Sidebar + Instant 1-Click Create + Search)
 // License: GPL-3.0-only
-//
-// Folder-based projects (zero proprietary containers) displayed as a modern
-// responsive square-card grid. Record & Edit controls appear only after opening a project.
 
 import { Theme } from "../theme.slint";
+import { TooltipState } from "../components/icon_button.slint";
 
 export struct ProjectCardItem {
     index: int,
     name: string,
     path-label: string,
-    takes-label: string,
+    resolution-label: string,
+    updated-label: string,
     has-takes: bool,
+    has-thumbnail: bool,
+    thumbnail: image,
+}
+
+component SidebarLink inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> external: false;
+    callback clicked();
+
+    height: 32px;
+    border-radius: Theme.radius-sm;
+    background: link-touch.has-hover ? Theme.surface-hover : transparent;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        alignment: space-between;
+
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: start;
+
+            VerticalLayout {
+                alignment: center;
+                Image {
+                    width: 15px;
+                    height: 15px;
+                    source: root.icon;
+                    image-fit: contain;
+                    colorize: link-touch.has-hover ? Theme.ink : Theme.ink-muted;
+                }
+            }
+
+            Text {
+                text: root.label;
+                color: link-touch.has-hover ? Theme.ink : Theme.ink-muted;
+                font-size: 12px;
+                font-weight: 500;
+                vertical-alignment: center;
+            }
+        }
+
+        if root.external : VerticalLayout {
+            alignment: center;
+            Image {
+                width: 12px;
+                height: 12px;
+                source: @image-url("../icons/arrow-up-right.svg");
+                image-fit: contain;
+                colorize: link-touch.has-hover ? Theme.ink-muted : Theme.ink-subtle;
+            }
+        }
+    }
+
+    link-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component MenuOptionRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> danger: false;
+    callback clicked();
+
+    height: 34px;
+    border-radius: Theme.radius-sm;
+    background: opt-touch.has-hover ? (root.danger ? Theme.rec-soft : Theme.surface-hover) : transparent;
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+
+        Text {
+            text: root.label;
+            color: root.danger ? Theme.rec : Theme.ink;
+            font-size: 12px;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+    }
+
+    opt-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
 }
 
 export component ProjectsView inherits Rectangle {
     in property <[ProjectCardItem]> projects;
-    in property <string> projects-root-label: "NitisCut Projects";
-    in-out property <string> new-project-name: "";
+    in-out property <string> search-query: "";
+
+    property <bool> menu-open: false;
+    property <int> menu-project-index: -1;
+    property <string> menu-project-name: "";
+    property <length> menu-x: 0px;
+    property <length> menu-y: 0px;
+
+    property <bool> rename-dialog-open: false;
+    property <string> rename-draft: "";
+    property <bool> delete-dialog-open: false;
 
     callback create-project(string);
     callback open-project(int);
+    callback show-project-in-folder(int);
+    callback rename-project-by-index(int, string);
+    callback delete-project(int);
     callback open-folder-clicked();
+    callback search-changed(string);
+    callback open-external-url(string);
+    callback open-settings();
 
     background: Theme.canvas;
     horizontal-stretch: 1;
     vertical-stretch: 1;
 
-    VerticalLayout {
-        padding: 32px;
-        spacing: 20px;
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 12px;
 
-        // Header
-        HorizontalLayout {
-            alignment: space-between;
-
-            VerticalLayout {
-                spacing: 4px;
-                Text {
-                    text: "Projetos";
-                    color: Theme.ink;
-                    font-size: 22px;
-                    font-weight: 700;
-                }
-                Text {
-                    text: "Selecione um projeto para gravar ou editar · " + root.projects-root-label;
-                    color: Theme.ink-muted;
-                    font-size: 12px;
-                }
-            }
+        // Left Minimalist Sidebar (1-Click Primary Actions + Footer Links)
+        Rectangle {
+            width: 212px;
+            vertical-stretch: 1;
+            border-radius: Theme.radius-lg;
+            background: Theme.surface;
+            border-width: Theme.border-width;
+            border-color: Theme.border-subtle;
 
             VerticalLayout {
-                alignment: center;
+                padding: 12px;
+                spacing: 8px;
+
+                // Primary 1-Click CTA: Creates & opens a new project immediately
                 Rectangle {
-                    height: 32px;
-                    min-width: 152px;
-                    border-radius: Theme.radius-sm;
+                    height: 38px;
+                    border-radius: Theme.radius-md;
+                    background: new-touch.has-hover ? Theme.accent-hover : Theme.accent;
+
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        spacing: 8px;
+                        alignment: center;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                width: 15px;
+                                height: 15px;
+                                source: @image-url("../icons/plus.svg");
+                                image-fit: contain;
+                                colorize: Theme.accent-ink;
+                            }
+                        }
+
+                        Text {
+                            text: "Novo projeto";
+                            color: Theme.accent-ink;
+                            font-size: 13px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    new-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.create-project(""); }
+                    }
+                }
+
+                // Secondary Action: Open an existing folder
+                Rectangle {
+                    height: 36px;
+                    border-radius: Theme.radius-md;
                     background: folder-touch.has-hover ? Theme.surface-hover : Theme.surface-elevated;
                     border-width: Theme.border-width;
-                    border-color: Theme.border-strong;
+                    border-color: folder-touch.has-hover ? Theme.border-strong : Theme.border-subtle;
 
-                    Text {
-                        text: "Abrir Pasta...";
-                        color: Theme.ink;
-                        font-size: 11px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        spacing: 8px;
+                        alignment: center;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                width: 14px;
+                                height: 14px;
+                                source: @image-url("../icons/folder-open.svg");
+                                image-fit: contain;
+                                colorize: folder-touch.has-hover ? Theme.ink : Theme.ink-muted;
+                            }
+                        }
+
+                        Text {
+                            text: "Abrir pasta";
+                            color: folder-touch.has-hover ? Theme.ink : Theme.ink-muted;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
                     }
 
                     folder-touch := TouchArea {
+                        mouse-cursor: pointer;
                         clicked => { root.open-folder-clicked(); }
+                    }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                // Sidebar Footer: Documentação, GitHub, Configurações
+                VerticalLayout {
+                    spacing: 2px;
+
+                    SidebarLink {
+                        icon: @image-url("../icons/book-open.svg");
+                        label: "Documentação";
+                        external: true;
+                        clicked => { root.open-external-url("https://github.com/luishperna/nitis-cut#readme"); }
+                    }
+
+                    SidebarLink {
+                        icon: @image-url("../icons/github.svg");
+                        label: "GitHub";
+                        external: true;
+                        clicked => { root.open-external-url("https://github.com/luishperna/nitis-cut"); }
+                    }
+
+                    SidebarLink {
+                        icon: @image-url("../icons/settings.svg");
+                        label: "Configurações";
+                        external: false;
+                        clicked => { root.open-settings(); }
                     }
                 }
             }
         }
 
-        // Quick Create New Project Bar
+        // Main Clean Rounded Canvas (Title + Search + 16:9 Cards)
         Rectangle {
-            height: 64px;
-            border-radius: Theme.radius-md;
+            horizontal-stretch: 1;
+            vertical-stretch: 1;
+            border-radius: Theme.radius-lg;
             background: Theme.surface;
             border-width: Theme.border-width;
-            border-color: Theme.border-strong;
+            border-color: Theme.border-subtle;
+            clip: true;
 
-            HorizontalLayout {
-                padding-left: Theme.spacing-md;
-                padding-right: Theme.spacing-md;
-                padding-top: 13px;
-                padding-bottom: 13px;
-                spacing: Theme.spacing-md;
+            VerticalLayout {
+                padding: 28px;
+                spacing: 18px;
 
-                Rectangle {
-                    horizontal-stretch: 1;
-                    min-width: 260px;
-                    height: 38px;
-                    border-radius: Theme.radius-sm;
-                    background: Theme.code-bg;
-                    border-width: input.has-focus ? 2px : Theme.border-width;
-                    border-color: input.has-focus ? Theme.timeline-focus : Theme.border-strong;
+                // Clean Header (Title + Subtle Count)
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
 
-                    TouchArea {
-                        clicked => { input.focus(); }
+                    Text {
+                        text: "Projetos";
+                        color: Theme.ink;
+                        font-size: 20px;
+                        font-weight: 700;
+                        vertical-alignment: center;
                     }
 
-                    if root.new-project-name == "" : Text {
+                    if root.projects.length > 0 : Text {
+                        text: root.projects.length == 1 ? "1 projeto" : root.projects.length + " projetos";
+                        color: Theme.ink-subtle;
+                        font-size: 12px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // Minimalist Search Bar (like reference Image 2)
+                Rectangle {
+                    height: 38px;
+                    border-radius: Theme.radius-md;
+                    background: Theme.code-bg;
+                    border-width: Theme.border-width;
+                    border-color: search-input.has-focus ? Theme.border-strong : Theme.border-subtle;
+
+                    TouchArea {
+                        clicked => { search-input.focus(); }
+                    }
+
+                    Image {
                         x: 12px;
+                        y: (parent.height - self.height) / 2;
+                        width: 15px;
+                        height: 15px;
+                        source: @image-url("../icons/search.svg");
+                        image-fit: contain;
+                        colorize: search-input.has-focus ? Theme.ink-muted : Theme.ink-subtle;
+                    }
+
+                    if root.search-query == "" : Text {
+                        x: 36px;
                         y: 0px;
-                        width: parent.width - 42px;
+                        width: parent.width - 70px;
                         height: parent.height;
-                        text: "Digite o nome do projeto...";
+                        text: "Pesquisar projetos...";
                         color: Theme.ink-subtle;
                         font-size: 13px;
                         vertical-alignment: center;
                     }
 
-                    input := TextInput {
-                        x: 12px;
+                    search-input := TextInput {
+                        x: 36px;
                         y: 0px;
-                        width: parent.width - 42px;
+                        width: parent.width - 70px;
                         height: parent.height;
-                        text <=> root.new-project-name;
+                        text <=> root.search-query;
                         color: Theme.ink;
                         selection-background-color: Theme.timeline-focus;
                         selection-foreground-color: Theme.accent-ink;
                         font-size: 13px;
                         vertical-alignment: center;
                         single-line: true;
-                        accepted => {
-                            root.create-project(root.new-project-name);
+                        edited => {
+                            root.search-changed(root.search-query);
                         }
                     }
 
-                    if root.new-project-name != "" : Rectangle {
+                    if root.search-query != "" : Rectangle {
                         x: parent.width - 32px;
                         y: 6px;
                         width: 26px;
@@ -140,189 +347,498 @@ export component ProjectsView inherits Rectangle {
                         border-radius: Theme.radius-sm;
                         background: clear-touch.has-hover ? Theme.surface-hover : transparent;
 
-                        Text {
-                            text: "×";
-                            color: clear-touch.has-hover ? Theme.ink : Theme.ink-muted;
-                            font-size: 14px;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
+                        Image {
+                            width: 14px;
+                            height: 14px;
+                            source: @image-url("../icons/x.svg");
+                            image-fit: contain;
+                            colorize: clear-touch.has-hover ? Theme.ink : Theme.ink-muted;
                         }
 
                         clear-touch := TouchArea {
+                            mouse-cursor: pointer;
                             clicked => {
-                                root.new-project-name = "";
-                                input.focus();
+                                root.search-query = "";
+                                root.search-changed("");
+                                search-input.focus();
                             }
                         }
                     }
                 }
 
-                Rectangle {
-                    width: 152px;
-                    height: 38px;
-                    border-radius: Theme.radius-sm;
-                    background: create-touch.has-hover ? Theme.accent-hover : Theme.accent;
+                // Minimalist Empty State
+                if root.projects.length == 0 : Rectangle {
+                    vertical-stretch: 1;
+                    background: transparent;
 
-                    Text {
-                        text: "+ Novo Projeto";
-                        color: Theme.accent-ink;
-                        font-size: 12px;
-                        font-weight: 700;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 6px;
 
-                    create-touch := TouchArea {
-                        clicked => {
-                            root.create-project(root.new-project-name);
+                        Text {
+                            text: root.search-query != "" ? "Nenhum projeto encontrado" : "Nenhum projeto ainda";
+                            color: Theme.ink-muted;
+                            font-size: 14px;
+                            font-weight: 500;
+                            horizontal-alignment: center;
                         }
                     }
                 }
-            }
-        }
 
-        // Empty State
-        if root.projects.length == 0 : Rectangle {
-            vertical-stretch: 1;
-            border-radius: Theme.radius-md;
-            background: Theme.surface;
-            border-width: Theme.border-width;
-            border-color: Theme.border-subtle;
+                // Responsive 16:9 Minimalist Project Card Grid
+                if root.projects.length > 0 : grid-flick := Flickable {
+                    vertical-stretch: 1;
+                    horizontal-stretch: 1;
+                    min-height: 220px;
 
-            VerticalLayout {
-                alignment: center;
-                spacing: 6px;
-                Text {
-                    text: "Nenhum projeto salvo ainda";
-                    color: Theme.ink;
-                    font-size: 14px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                }
-                Text {
-                    text: "Digite um nome acima e clique em '+ Novo Projeto' para começar.";
-                    color: Theme.ink-subtle;
-                    font-size: 12px;
-                    horizontal-alignment: center;
-                }
-            }
-        }
+                    property <length> card-width: 268px;
+                    property <length> thumb-height: 152px;
+                    property <length> card-height: 206px;
+                    property <length> gap-x: 20px;
+                    property <length> gap-y: 24px;
+                    property <int> cols: Math.max(1, Math.floor((self.width + self.gap-x) / (self.card-width + self.gap-x)));
+                    property <int> rows: Math.ceil(root.projects.length / self.cols);
 
-        // Section label for saved projects
-        if root.projects.length > 0 : HorizontalLayout {
-            alignment: space-between;
-            height: 20px;
-            Text {
-                text: "Projetos Salvos (" + root.projects.length + ")";
-                color: Theme.ink;
-                font-size: 13px;
-                font-weight: 600;
-                vertical-alignment: center;
-            }
-            Text {
-                text: "Clique em um projeto para abrir";
-                color: Theme.ink-subtle;
-                font-size: 11px;
-                vertical-alignment: center;
-            }
-        }
+                    content-width: self.width;
+                    content-height: self.rows * (self.card-height + self.gap-y);
 
-        // Responsive Square-Card Grid
-        if root.projects.length > 0 : grid-flick := Flickable {
-            vertical-stretch: 1;
-            horizontal-stretch: 1;
-            min-height: 220px;
+                    for proj[idx] in root.projects : Rectangle {
+                        x: Math.mod(idx, grid-flick.cols) * (grid-flick.card-width + grid-flick.gap-x);
+                        y: Math.floor(idx / grid-flick.cols) * (grid-flick.card-height + grid-flick.gap-y);
+                        width: grid-flick.card-width;
+                        height: grid-flick.card-height;
+                        background: transparent;
 
-            property <length> card-size: 204px;
-            property <length> gap: 16px;
-            property <int> cols: Math.max(1, Math.floor((self.width + self.gap) / (self.card-size + self.gap)));
-            property <int> rows: Math.ceil(root.projects.length / self.cols);
+                        card-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-project(proj.index); }
+                        }
 
-            content-width: self.width;
-            content-height: self.rows * (self.card-size + self.gap);
-
-            for proj[idx] in root.projects : Rectangle {
-                x: Math.mod(idx, grid-flick.cols) * (grid-flick.card-size + grid-flick.gap);
-                y: Math.floor(idx / grid-flick.cols) * (grid-flick.card-size + grid-flick.gap);
-                width: grid-flick.card-size;
-                height: grid-flick.card-size;
-                border-radius: Theme.radius-md;
-                background: card-touch.has-hover ? Theme.surface-elevated : Theme.surface;
-                border-width: Theme.border-width;
-                border-color: card-touch.has-hover ? Theme.timeline-focus : Theme.border-subtle;
-                clip: true;
-
-                card-touch := TouchArea {
-                    clicked => { root.open-project(proj.index); }
-                }
-
-                VerticalLayout {
-                    spacing: 0px;
-
-                    // Square Card Top Visual Area (Poster / Preview Header)
-                    Rectangle {
-                        vertical-stretch: 1;
-                        background: Theme.code-bg;
-
-                        // Subtle center media badge
                         VerticalLayout {
-                            alignment: center;
+                            spacing: 10px;
 
-                            HorizontalLayout {
-                                alignment: center;
-                                Rectangle {
-                                    width: 44px;
-                                    height: 44px;
-                                    border-radius: Theme.radius-md;
-                                    background: card-touch.has-hover ? Theme.surface-hover : Theme.surface;
-                                    border-width: Theme.border-width;
-                                    border-color: card-touch.has-hover ? Theme.timeline-focus : Theme.border-subtle;
+                            // 16:9 Rounded Dark Thumbnail Preview Area (100% clean)
+                            Rectangle {
+                                width: parent.width;
+                                height: grid-flick.thumb-height;
+                                border-radius: Theme.radius-lg;
+                                background: card-touch.has-hover ? Theme.surface-elevated : Theme.code-bg;
+                                border-width: Theme.border-width;
+                                border-color: card-touch.has-hover ? Theme.border-strong : Theme.border-subtle;
+                                clip: true;
+
+                                if proj.has-thumbnail : Image {
+                                    width: 100%;
+                                    height: 100%;
+                                    source: proj.thumbnail;
+                                    image-fit: cover;
+                                }
+
+                                if !proj.has-thumbnail : Image {
+                                    width: 26px;
+                                    height: 26px;
+                                    source: @image-url("../icons/film.svg");
+                                    image-fit: contain;
+                                    colorize: card-touch.has-hover ? Theme.ink-muted : Theme.ink-subtle;
+                                }
+                            }
+
+                            // Clean Metadata Footer (Title + ⋯ Menu Button on the same row)
+                            VerticalLayout {
+                                padding-left: 2px;
+                                padding-right: 2px;
+                                spacing: 4px;
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    spacing: 6px;
+                                    height: 24px;
 
                                     Text {
-                                        text: "▶";
-                                        color: card-touch.has-hover ? Theme.timeline-focus : Theme.ink-muted;
-                                        font-size: 16px;
-                                        horizontal-alignment: center;
+                                        text: proj.name;
+                                        color: card-touch.has-hover ? Theme.accent-hover : Theme.ink;
+                                        font-size: 14px;
+                                        font-weight: 600;
                                         vertical-alignment: center;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                    }
+
+                                    more-btn := Rectangle {
+                                        width: 26px;
+                                        height: 24px;
+                                        border-radius: Theme.radius-sm;
+                                        background: (more-touch.has-hover || (root.menu-open && root.menu-project-index == proj.index))
+                                            ? Theme.surface-hover
+                                            : transparent;
+
+                                        Image {
+                                            width: 15px;
+                                            height: 15px;
+                                            source: @image-url("../icons/more-horizontal.svg");
+                                            image-fit: contain;
+                                            colorize: (more-touch.has-hover || (root.menu-open && root.menu-project-index == proj.index))
+                                                ? Theme.ink
+                                                : Theme.ink-muted;
+                                        }
+
+                                        more-touch := TouchArea {
+                                            mouse-cursor: pointer;
+
+                                            changed has-hover => {
+                                                if (self.has-hover && !root.menu-open) {
+                                                    TooltipState.text = "Mais opções";
+                                                    TooltipState.anchor-x = more-btn.absolute-position.x + more-btn.width / 2;
+                                                    TooltipState.anchor-y = more-btn.absolute-position.y + more-btn.height + 8px;
+                                                    TooltipState.below = true;
+                                                    TooltipState.visible = true;
+                                                } else if (TooltipState.text == "Mais opções") {
+                                                    TooltipState.visible = false;
+                                                }
+                                            }
+
+                                            clicked => {
+                                                TooltipState.visible = false;
+                                                if (root.menu-open && root.menu-project-index == proj.index) {
+                                                    root.menu-open = false;
+                                                } else {
+                                                    root.menu-project-index = proj.index;
+                                                    root.menu-project-name = proj.name;
+                                                    root.menu-x = more-btn.absolute-position.x - root.absolute-position.x + more-btn.width - 176px;
+                                                    root.menu-y = more-btn.absolute-position.y - root.absolute-position.y + more-btn.height + 6px;
+                                                    root.menu-open = true;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    spacing: Theme.spacing-sm;
+
+                                    Text {
+                                        text: proj.updated-label;
+                                        color: Theme.ink-subtle;
+                                        font-size: 11px;
+                                        font-weight: 400;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    if proj.resolution-label != "" : HorizontalLayout {
+                                        spacing: 6px;
+                                        alignment: end;
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                width: 12px;
+                                                height: 8px;
+                                                border-radius: 3px;
+                                                background: transparent;
+                                                border-width: Theme.border-width;
+                                                border-color: Theme.ink-subtle;
+                                            }
+                                        }
+
+                                        Text {
+                                            text: proj.resolution-label;
+                                            color: Theme.ink-subtle;
+                                            font-size: 11px;
+                                            font-weight: 400;
+                                            vertical-alignment: center;
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+                }
+            }
+        }
+    }
 
-                    // Divider
+    // Floating Project Actions Menu (outside Flickable so it is never clipped)
+    if root.menu-open : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: transparent;
+
+        TouchArea {
+            clicked => { root.menu-open = false; }
+        }
+
+        menu-card := Rectangle {
+            width: 176px;
+            height: 156px;
+            x: Math.clamp(root.menu-x, 12px, Math.max(12px, root.width - self.width - 12px));
+            y: Math.clamp(root.menu-y, 12px, Math.max(12px, root.height - self.height - 12px));
+            border-radius: Theme.radius-lg;
+            background: Theme.surface-elevated;
+            border-width: Theme.border-width;
+            border-color: Theme.border-strong;
+            drop-shadow-blur: 18px;
+            drop-shadow-color: Theme.shadow;
+            drop-shadow-offset-y: 6px;
+
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 6px;
+                spacing: 2px;
+
+                MenuOptionRow {
+                    label: "Abrir projeto";
+                    clicked => {
+                        root.menu-open = false;
+                        root.open-project(root.menu-project-index);
+                    }
+                }
+
+                MenuOptionRow {
+                    label: "Renomear";
+                    clicked => {
+                        root.menu-open = false;
+                        root.rename-draft = root.menu-project-name;
+                        root.rename-dialog-open = true;
+                        rename-dialog-input.focus();
+                    }
+                }
+
+                MenuOptionRow {
+                    label: "Abrir na pasta";
+                    clicked => {
+                        root.menu-open = false;
+                        root.show-project-in-folder(root.menu-project-index);
+                    }
+                }
+
+                Rectangle {
+                    height: Theme.border-width;
+                    background: Theme.border-subtle;
+                }
+
+                MenuOptionRow {
+                    label: "Excluir projeto";
+                    danger: true;
+                    clicked => {
+                        root.menu-open = false;
+                        root.delete-dialog-open = true;
+                    }
+                }
+            }
+        }
+    }
+
+    // Rename Project Dialog
+    Rectangle {
+        visible: root.rename-dialog-open;
+        width: 100%;
+        height: 100%;
+        background: Theme.shadow;
+
+        TouchArea {
+            clicked => { root.rename-dialog-open = false; }
+        }
+
+        Rectangle {
+            width: 380px;
+            height: 158px;
+            border-radius: Theme.radius-lg;
+            background: Theme.surface-elevated;
+            border-width: Theme.border-width;
+            border-color: Theme.border-strong;
+
+            TouchArea {}
+
+            VerticalLayout {
+                padding: Theme.spacing-lg;
+                spacing: Theme.spacing-md;
+
+                Text {
+                    text: "Renomear projeto";
+                    color: Theme.ink;
+                    font-size: 14px;
+                    font-weight: 700;
+                }
+
+                Rectangle {
+                    height: 36px;
+                    border-radius: Theme.radius-sm;
+                    background: Theme.code-bg;
+                    border-width: Theme.border-width;
+                    border-color: Theme.timeline-focus;
+
+                    rename-dialog-input := TextInput {
+                        x: 10px;
+                        y: 0px;
+                        width: parent.width - 20px;
+                        height: parent.height;
+                        text <=> root.rename-draft;
+                        color: Theme.ink;
+                        selection-background-color: Theme.timeline-focus;
+                        selection-foreground-color: Theme.accent-ink;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        single-line: true;
+
+                        accepted => {
+                            if (root.rename-draft != "") {
+                                root.rename-project-by-index(root.menu-project-index, root.rename-draft);
+                            }
+                            root.rename-dialog-open = false;
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: Theme.spacing-sm;
+
                     Rectangle {
-                        height: Theme.border-width;
-                        background: Theme.border-subtle;
+                        height: 30px;
+                        min-width: 82px;
+                        border-radius: Theme.radius-sm;
+                        background: ren-cancel.has-hover ? Theme.surface-hover : Theme.surface;
+                        border-width: Theme.border-width;
+                        border-color: Theme.border-strong;
+
+                        Text {
+                            text: "Cancelar";
+                            color: Theme.ink-muted;
+                            font-size: 12px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        ren-cancel := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.rename-dialog-open = false; }
+                        }
                     }
 
-                    // Square Card Footer (Project Name Only)
                     Rectangle {
-                        height: 52px;
-                        background: transparent;
+                        height: 30px;
+                        min-width: 82px;
+                        border-radius: Theme.radius-sm;
+                        background: ren-ok.has-hover ? Theme.accent-hover : Theme.accent;
 
-                        HorizontalLayout {
-                            padding-left: 12px;
-                            padding-right: 12px;
-                            alignment: space-between;
-                            spacing: 6px;
+                        Text {
+                            text: "Salvar";
+                            color: Theme.accent-ink;
+                            font-size: 12px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
 
-                            Text {
-                                text: proj.name;
-                                color: Theme.ink;
-                                font-size: 13px;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                horizontal-stretch: 1;
+                        ren-ok := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                if (root.rename-draft != "") {
+                                    root.rename-project-by-index(root.menu-project-index, root.rename-draft);
+                                }
+                                root.rename-dialog-open = false;
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
-                            Text {
-                                text: "→";
-                                color: card-touch.has-hover ? Theme.timeline-focus : Theme.ink-subtle;
-                                font-size: 12px;
-                                font-weight: 700;
-                                vertical-alignment: center;
+    // Confirm Delete Project Dialog
+    if root.delete-dialog-open : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.shadow;
+
+        TouchArea {
+            clicked => { root.delete-dialog-open = false; }
+        }
+
+        Rectangle {
+            width: 380px;
+            height: 148px;
+            border-radius: Theme.radius-lg;
+            background: Theme.surface-elevated;
+            border-width: Theme.border-width;
+            border-color: Theme.border-strong;
+
+            TouchArea {}
+
+            VerticalLayout {
+                padding: Theme.spacing-lg;
+                spacing: Theme.spacing-sm;
+
+                Text {
+                    text: "Excluir \"" + root.menu-project-name + "\"?";
+                    color: Theme.ink;
+                    font-size: 14px;
+                    font-weight: 700;
+                    overflow: elide;
+                }
+
+                Text {
+                    text: "A pasta e os vídeos deste projeto serão removidos do disco.";
+                    color: Theme.ink-muted;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: Theme.spacing-sm;
+
+                    Rectangle {
+                        height: 30px;
+                        min-width: 82px;
+                        border-radius: Theme.radius-sm;
+                        background: del-cancel.has-hover ? Theme.surface-hover : Theme.surface;
+                        border-width: Theme.border-width;
+                        border-color: Theme.border-strong;
+
+                        Text {
+                            text: "Cancelar";
+                            color: Theme.ink-muted;
+                            font-size: 12px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        del-cancel := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.delete-dialog-open = false; }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 30px;
+                        min-width: 82px;
+                        border-radius: Theme.radius-sm;
+                        background: del-ok.has-hover ? Theme.rec : Theme.rec-soft;
+                        border-width: Theme.border-width;
+                        border-color: Theme.rec;
+
+                        Text {
+                            text: "Excluir";
+                            color: del-ok.has-hover ? Theme.ink : Theme.rec;
+                            font-size: 12px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        del-ok := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.delete-dialog-open = false;
+                                root.delete-project(root.menu-project-index);
                             }
                         }
                     }

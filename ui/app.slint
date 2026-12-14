@@ -10,6 +10,8 @@ import { CameraProfileItem, RecordControlsBar } from "views/record_view.slint";
 import { EditToolbar } from "components/edit_toolbar.slint";
 import { VoiceoverOverlay } from "components/voiceover_overlay.slint";
 import { ExportModal } from "components/export_modal.slint";
+import { SettingsModal } from "components/settings_modal.slint";
+import { TooltipOverlay } from "components/icon_button.slint";
 import {
     MagneticTimeline,
     TimelineClipItem,
@@ -22,11 +24,15 @@ export { Theme, ProjectCardItem, CameraProfileItem, TimelineClipItem, OverlayTra
 export component MainWindow inherits Window {
     title: "NitisCut";
     no-frame: true;
+    resize-border-width: root.is-maximized ? 0px : 6px;
     background: Theme.canvas;
     preferred-width: 1360px;
     preferred-height: 820px;
-    min-width: 960px;
-    min-height: 600px;
+    min-width: 800px;
+    min-height: 540px;
+
+    // Window State
+    in-out property <bool> is-maximized: false;
 
     // Navigation & Shell State: 0 = Projetos (camera OFF), 1 = Gravar (camera ON), 2 = Editar (camera OFF)
     in-out property <int> active-mode: 0;
@@ -46,6 +52,7 @@ export component MainWindow inherits Window {
     in property <[ProjectCardItem]> projects;
     in-out property <string> projects-root-label: "NitisCut Projects";
     in-out property <string> new-project-name: "";
+    in-out property <string> project-search-query: "";
 
     // Record Mode Properties (TASK-09, RF09, TASK-17)
     in-out property <bool> is-recording: false;
@@ -82,6 +89,7 @@ export component MainWindow inherits Window {
     // Voiceover (RF10) & Export Modal (TASK-12)
     in-out property <int> voiceover-phase: 0;
     in-out property <bool> export-modal-open: false;
+    in-out property <bool> settings-modal-open: false;
     in-out property <int> export-preset-index: 0;
     in-out property <string> export-output-path: "nitiscut_export.mp4";
     in-out property <string> export-strategy-hint: "FFmpeg -c copy (Sem re-encode)";
@@ -95,13 +103,19 @@ export component MainWindow inherits Window {
     callback request-minimize();
     callback request-toggle-maximize();
     callback request-close();
-    callback drag-window(length, length);
+    callback start-window-drag(length, length, length);
 
     // Projects Hub Callbacks (TASK-16)
     callback create-project(string);
     callback open-project(int);
+    callback show-project-in-folder(int);
+    callback rename-project-by-index(int, string);
+    callback delete-project(int);
     callback open-project-folder();
     callback open-active-project-folder();
+    callback project-search-changed(string);
+    callback rename-project(string);
+    callback open-external-url(string);
 
     // Record Mode Callbacks (TASK-09)
     callback toggle-recording();
@@ -161,10 +175,12 @@ export component MainWindow inherits Window {
                 active-mode <=> root.active-mode;
                 active-project-name: root.active-project-name;
                 inspector-open <=> root.inspector-open;
+                is-maximized: root.is-maximized;
                 status-kind: root.status-kind;
                 status-label: root.status-label;
 
                 mode-changed(mode) => { root.mode-changed(mode); }
+                rename-project(new-name) => { root.rename-project(new-name); }
                 request-export => {
                     root.export-modal-open = true;
                     root.request-export();
@@ -172,7 +188,7 @@ export component MainWindow inherits Window {
                 request-minimize => { root.request-minimize(); }
                 request-toggle-maximize => { root.request-toggle-maximize(); }
                 request-close => { root.request-close(); }
-                drag-window(dx, dy) => { root.drag-window(dx, dy); }
+                start-window-drag(mx, my, bar-w) => { root.start-window-drag(mx, my, bar-w); }
             }
 
             Rectangle {
@@ -183,12 +199,17 @@ export component MainWindow inherits Window {
             // MODE 0: PROJECTS HUB (Camera OFF)
             if root.active-mode == 0 : ProjectsView {
                 projects: root.projects;
-                projects-root-label: root.projects-root-label;
-                new-project-name <=> root.new-project-name;
+                search-query <=> root.project-search-query;
 
                 create-project(name) => { root.create-project(name); }
                 open-project(idx) => { root.open-project(idx); }
+                show-project-in-folder(idx) => { root.show-project-in-folder(idx); }
+                rename-project-by-index(idx, name) => { root.rename-project-by-index(idx, name); }
+                delete-project(idx) => { root.delete-project(idx); }
                 open-folder-clicked => { root.open-project-folder(); }
+                search-changed(q) => { root.project-search-changed(q); }
+                open-external-url(url) => { root.open-external-url(url); }
+                open-settings => { root.settings-modal-open = true; }
             }
 
             // MODE 1 (Gravar) & MODE 2 (Editar)
@@ -263,6 +284,8 @@ export component MainWindow inherits Window {
                             can-undo: root.can-undo;
                             can-redo: root.can-redo;
                             voiceover-active: root.voiceover-phase != 0;
+                            timecode: root.timecode;
+                            total-duration-label: root.total-duration-label;
 
                             toggle-playback => { root.toggle-playback(); }
                             import-video-clicked => { root.import-video-clicked(); }
@@ -343,5 +366,19 @@ export component MainWindow inherits Window {
             select-preset(idx) => { root.select-export-preset(idx); }
             start-export => { root.confirm-export(); }
         }
+
+        // Settings Modal Overlay
+        SettingsModal {
+            width: 100%;
+            height: 100%;
+            open: root.settings-modal-open;
+            projects-root-label: root.projects-root-label;
+
+            close-requested => { root.settings-modal-open = false; }
+            open-projects-root => { root.open-active-project-folder(); }
+        }
+
+        // Global Floating Tooltip Layer (always on top, never clipped)
+        TooltipOverlay {}
     }
 }

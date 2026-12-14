@@ -1,0 +1,223 @@
+// NitisCut Minimalist Settings Modal
+// License: GPL-3.0-only
+
+import { Theme } from "../theme.slint";
+
+component ShortcutRow inherits HorizontalLayout {
+    in property <string> action-label;
+    in property <string> keys-label;
+
+    alignment: space-between;
+    height: 28px;
+
+    Text {
+        text: root.action-label;
+        color: Theme.ink-muted;
+        font-size: 12px;
+        vertical-alignment: center;
+    }
+
+    Rectangle {
+        height: 22px;
+        border-radius: Theme.radius-sm;
+        background: Theme.code-bg;
+        border-width: Theme.border-width;
+        border-color: Theme.border-subtle;
+
+        HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+
+            Text {
+                text: root.keys-label;
+                color: Theme.ink;
+                font-size: 11px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+export component SettingsModal inherits Rectangle {
+    in property <bool> open: false;
+    in property <string> projects-root-label: "";
+
+    callback close-requested();
+    callback open-projects-root();
+
+    visible: root.open;
+    background: Theme.shadow;
+
+    // Backdrop click to close
+    TouchArea {
+        clicked => { root.close-requested(); }
+    }
+
+    Rectangle {
+        width: 460px;
+        height: 320px;
+        border-radius: Theme.radius-lg;
+        background: Theme.surface-elevated;
+        border-width: Theme.border-width;
+        border-color: Theme.border-strong;
+
+        // Absorb clicks inside modal
+        TouchArea {}
+
+        VerticalLayout {
+            padding: Theme.spacing-lg;
+            spacing: Theme.spacing-md;
+
+            HorizontalLayout {
+                alignment: space-between;
+
+                Text {
+                    text: "Configurações";
+                    color: Theme.ink;
+                    font-size: 15px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+
+                Rectangle {
+                    width: 26px;
+                    height: 26px;
+                    border-radius: Theme.radius-sm;
+                    background: close-t.has-hover ? Theme.surface-hover : transparent;
+
+                    Image {
+                        width: 14px;
+                        height: 14px;
+                        source: @image-url("../icons/x.svg");
+                        image-fit: contain;
+                        colorize: close-t.has-hover ? Theme.ink : Theme.ink-muted;
+                    }
+
+                    close-t := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.close-requested(); }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: Theme.border-width;
+                background: Theme.border-subtle;
+            }
+
+            // Projects directory
+            VerticalLayout {
+                spacing: 6px;
+
+                Text {
+                    text: "Pasta de projetos";
+                    color: Theme.ink;
+                    font-size: 12px;
+                    font-weight: 600;
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.spacing-sm;
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 32px;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.code-bg;
+                        border-width: Theme.border-width;
+                        border-color: Theme.border-subtle;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+
+                            Text {
+                                text: root.projects-root-label;
+                                color: Theme.ink-muted;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 32px;
+                        border-radius: Theme.radius-sm;
+                        background: open-t.has-hover ? Theme.surface-hover : Theme.surface;
+                        border-width: Theme.border-width;
+                        border-color: Theme.border-strong;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 12px;
+                            spacing: 6px;
+                            alignment: center;
+
+                            VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    width: 13px;
+                                    height: 13px;
+                                    source: @image-url("../icons/folder-open.svg");
+                                    image-fit: contain;
+                                    colorize: Theme.ink;
+                                }
+                            }
+
+                            Text {
+                                text: "Abrir";
+                                color: Theme.ink;
+                                font-size: 11px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        open-t := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-projects-root(); }
+                        }
+                    }
+                }
+            }
+
+            // Keyboard Shortcuts
+            VerticalLayout {
+                spacing: 4px;
+
+                Text {
+                    text: "Atalhos";
+                    color: Theme.ink;
+                    font-size: 12px;
+                    font-weight: 600;
+                }
+
+                ShortcutRow { action-label: "Reproduzir / Pausar"; keys-label: "Espaço"; }
+                ShortcutRow { action-label: "Selecionar todos os clipes"; keys-label: "Ctrl + A"; }
+                ShortcutRow { action-label: "Desfazer"; keys-label: "Ctrl + Z"; }
+            }
+
+            Rectangle { vertical-stretch: 1; }
+
+            HorizontalLayout {
+                alignment: space-between;
+
+                Text {
+                    text: "NitisCut · GPL-3.0-only";
+                    color: Theme.ink-subtle;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    text: "MP4 H.264 / HEVC";
+                    color: Theme.ink-subtle;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
