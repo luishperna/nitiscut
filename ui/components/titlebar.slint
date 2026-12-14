@@ -2,54 +2,49 @@
 // License: GPL-3.0-only
 
 import { Theme } from "../theme.slint";
+import { IconButton, TooltipState } from "icon_button.slint";
 
 component ModeTab inherits Rectangle {
     in property <string> label;
+    in property <image> icon;
     in property <bool> active;
     callback clicked();
 
     height: 26px;
-    min-width: 78px;
+    min-width: 82px;
     border-radius: Theme.radius-sm;
     background: root.active ? Theme.surface-active : (touch.has-hover ? Theme.surface-hover : transparent);
     border-width: root.active ? Theme.border-width : 0px;
     border-color: Theme.border-strong;
 
-    Text {
-        text: root.label;
-        color: root.active ? Theme.ink : Theme.ink-muted;
-        font-size: 12px;
-        font-weight: root.active ? 600 : 500;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 6px;
+        alignment: center;
 
-    touch := TouchArea {
-        clicked => {
-            root.clicked();
+        VerticalLayout {
+            alignment: center;
+            Image {
+                width: 13px;
+                height: 13px;
+                source: root.icon;
+                image-fit: contain;
+                colorize: root.active ? Theme.ink : Theme.ink-muted;
+            }
+        }
+
+        Text {
+            text: root.label;
+            color: root.active ? Theme.ink : Theme.ink-muted;
+            font-size: 12px;
+            font-weight: root.active ? 600 : 500;
+            vertical-alignment: center;
         }
     }
-}
-
-component WindowControlButton inherits Rectangle {
-    in property <string> glyph;
-    in property <bool> danger: false;
-    callback clicked();
-
-    width: 30px;
-    height: 26px;
-    border-radius: Theme.radius-sm;
-    background: touch.has-hover ? (root.danger ? Theme.rec-soft : Theme.surface-hover) : transparent;
-
-    Text {
-        text: root.glyph;
-        color: touch.has-hover && root.danger ? Theme.rec : Theme.ink-muted;
-        font-size: 13px;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
 
     touch := TouchArea {
+        mouse-cursor: pointer;
         clicked => {
             root.clicked();
         }
@@ -59,35 +54,51 @@ component WindowControlButton inherits Rectangle {
 export component TitleBar inherits Rectangle {
     // 0 = Projetos, 1 = Gravar, 2 = Editar
     in-out property <int> active-mode: 0;
-    in property <string> active-project-name: "";
+    in-out property <string> active-project-name: "";
     // 0 = Standby, 1 = Recording, 2 = Highlight/Exported
     in property <int> status-kind: 0;
     in property <string> status-label: "STANDBY";
     in-out property <bool> inspector-open: true;
+    in property <bool> is-maximized: false;
+    property <bool> editing-project-name: false;
+    property <string> draft-project-name: "";
 
     callback mode-changed(int);
+    callback rename-project(string);
     callback toggle-inspector();
     callback request-export();
     callback request-minimize();
     callback request-toggle-maximize();
     callback request-close();
-    callback drag-window(length, length);
+    callback start-window-drag(length, length, length);
 
     height: Theme.titlebar-height;
     background: Theme.surface;
 
-    // Background drag handle for frameless window movement
+    // Background drag handle for frameless window movement & double-click maximize
     drag-area := TouchArea {
         property <length> press-x: 0px;
         property <length> press-y: 0px;
+        property <bool> drag-started: false;
+
+        double-clicked => {
+            root.request-toggle-maximize();
+        }
 
         pointer-event(ev) => {
             if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
                 self.press-x = self.mouse-x;
                 self.press-y = self.mouse-y;
+                self.drag-started = false;
             }
-            if (ev.kind == PointerEventKind.move && self.pressed) {
-                root.drag-window(self.mouse-x - self.press-x, self.mouse-y - self.press-y);
+            if (ev.kind == PointerEventKind.move && self.pressed && !self.drag-started) {
+                if (self.mouse-x - self.press-x >= 4px || self.press-x - self.mouse-x >= 4px || self.mouse-y - self.press-y >= 4px || self.press-y - self.mouse-y >= 4px) {
+                    self.drag-started = true;
+                    root.start-window-drag(self.mouse-x, self.mouse-y, self.width);
+                }
+            }
+            if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                self.drag-started = false;
             }
         }
     }
@@ -113,31 +124,54 @@ export component TitleBar inherits Rectangle {
 
             if root.active-mode != 0 : VerticalLayout {
                 alignment: center;
-                Rectangle {
+                back-btn := Rectangle {
                     height: 26px;
-                    min-width: 84px;
                     border-radius: Theme.radius-sm;
                     background: back-touch.has-hover ? Theme.surface-hover : transparent;
-                    border-width: Theme.border-width;
-                    border-color: back-touch.has-hover ? Theme.border-strong : Theme.border-subtle;
 
                     HorizontalLayout {
-                        padding-left: Theme.spacing-sm;
-                        padding-right: Theme.spacing-sm;
-                        spacing: 4px;
+                        padding-left: 8px;
+                        padding-right: 10px;
+                        spacing: 6px;
                         alignment: center;
 
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                width: 14px;
+                                height: 14px;
+                                source: @image-url("../icons/home.svg");
+                                image-fit: contain;
+                                colorize: back-touch.has-hover ? Theme.ink : Theme.ink-muted;
+                            }
+                        }
+
                         Text {
-                            text: "← Projetos";
+                            text: "Projetos";
                             color: back-touch.has-hover ? Theme.ink : Theme.ink-muted;
-                            font-size: 11px;
+                            font-size: 12px;
                             font-weight: 600;
                             vertical-alignment: center;
                         }
                     }
 
                     back-touch := TouchArea {
+                        mouse-cursor: pointer;
+
+                        changed has-hover => {
+                            if (self.has-hover) {
+                                TooltipState.text = "Voltar para Projetos";
+                                TooltipState.anchor-x = back-btn.absolute-position.x + back-btn.width / 2;
+                                TooltipState.anchor-y = back-btn.absolute-position.y + back-btn.height + 6px;
+                                TooltipState.below = true;
+                                TooltipState.visible = true;
+                            } else if (TooltipState.text == "Voltar para Projetos") {
+                                TooltipState.visible = false;
+                            }
+                        }
+
                         clicked => {
+                            TooltipState.visible = false;
                             root.active-mode = 0;
                             root.mode-changed(0);
                         }
@@ -146,11 +180,94 @@ export component TitleBar inherits Rectangle {
             }
 
             if root.active-mode != 0 && root.active-project-name != "" : Text {
-                text: root.active-project-name;
-                color: Theme.ink;
+                text: "/";
+                color: Theme.ink-subtle;
                 font-size: 12px;
-                font-weight: 600;
                 vertical-alignment: center;
+            }
+
+            if root.active-mode != 0 : VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: root.editing-project-name ? 196px : name-layout.preferred-width;
+                    height: 26px;
+                    border-radius: Theme.radius-sm;
+                    background: root.editing-project-name
+                        ? Theme.code-bg
+                        : (name-touch.has-hover ? Theme.surface-hover : transparent);
+                    border-width: root.editing-project-name ? Theme.border-width : 0px;
+                    border-color: Theme.timeline-focus;
+
+                    name-layout := HorizontalLayout {
+                        visible: !root.editing-project-name && root.active-project-name != "";
+                        padding-left: 8px;
+                        padding-right: 8px;
+
+                        Text {
+                            text: root.active-project-name;
+                            color: Theme.ink;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    name-touch := TouchArea {
+                        visible: !root.editing-project-name && root.active-project-name != "";
+                        mouse-cursor: pointer;
+
+                        changed has-hover => {
+                            if (self.has-hover) {
+                                TooltipState.text = "Renomear projeto";
+                                TooltipState.anchor-x = parent.absolute-position.x + parent.width / 2;
+                                TooltipState.anchor-y = parent.absolute-position.y + parent.height + 8px;
+                                TooltipState.below = true;
+                                TooltipState.visible = true;
+                            } else if (TooltipState.text == "Renomear projeto") {
+                                TooltipState.visible = false;
+                            }
+                        }
+
+                        clicked => {
+                            TooltipState.visible = false;
+                            root.draft-project-name = root.active-project-name;
+                            root.editing-project-name = true;
+                            rename-input.focus();
+                        }
+                    }
+
+                    rename-input := TextInput {
+                        visible: root.editing-project-name;
+                        x: 8px;
+                        y: 0px;
+                        width: parent.width - 16px;
+                        height: parent.height;
+                        text <=> root.draft-project-name;
+                        color: Theme.ink;
+                        selection-background-color: Theme.timeline-focus;
+                        selection-foreground-color: Theme.accent-ink;
+                        font-size: 12px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        single-line: true;
+
+                        accepted => {
+                            root.editing-project-name = false;
+                            if (root.draft-project-name != "" && root.draft-project-name != root.active-project-name) {
+                                root.rename-project(root.draft-project-name);
+                            }
+                        }
+
+                        changed has-focus => {
+                            if (!self.has-focus && root.editing-project-name) {
+                                root.editing-project-name = false;
+                                if (root.draft-project-name != "" && root.draft-project-name != root.active-project-name) {
+                                    root.rename-project(root.draft-project-name);
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             if root.active-mode != 0 : VerticalLayout {
@@ -209,6 +326,7 @@ export component TitleBar inherits Rectangle {
 
                     ModeTab {
                         label: "Gravar";
+                        icon: @image-url("../icons/video.svg");
                         active: root.active-mode == 1;
                         clicked => {
                             root.active-mode = 1;
@@ -218,6 +336,7 @@ export component TitleBar inherits Rectangle {
 
                     ModeTab {
                         label: "Editar";
+                        icon: @image-url("../icons/scissors.svg");
                         active: root.active-mode == 2;
                         clicked => {
                             root.active-mode = 2;
@@ -230,56 +349,74 @@ export component TitleBar inherits Rectangle {
 
         // Right: 1-Click Collapsible Inspector Toggle (RF02), Primary Export CTA, Window Controls
         HorizontalLayout {
-            spacing: Theme.spacing-sm;
+            spacing: Theme.spacing-xs;
             alignment: end;
 
             if root.active-mode != 0 : VerticalLayout {
                 alignment: center;
-                Rectangle {
-                    height: 26px;
-                    min-width: 82px;
-                    border-radius: Theme.radius-sm;
-                    background: root.inspector-open ? Theme.surface-elevated : (insp-touch.has-hover ? Theme.surface-hover : transparent);
-                    border-width: Theme.border-width;
-                    border-color: root.inspector-open ? Theme.border-strong : Theme.border-subtle;
-
-                    Text {
-                        text: root.inspector-open ? "Inspetor ▸" : "◂ Inspetor";
-                        color: root.inspector-open ? Theme.ink : Theme.ink-muted;
-                        font-size: 11px;
-                        font-weight: 500;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-
-                    insp-touch := TouchArea {
-                        clicked => {
-                            root.inspector-open = !root.inspector-open;
-                            root.toggle-inspector();
-                        }
+                IconButton {
+                    icon: root.inspector-open ? @image-url("../icons/panel-right-close.svg") : @image-url("../icons/panel-right.svg");
+                    icon-size: 15px;
+                    active: root.inspector-open;
+                    tooltip: root.inspector-open ? "Recolher Inspetor" : "Abrir Inspetor";
+                    tooltip-below: true;
+                    clicked => {
+                        root.inspector-open = !root.inspector-open;
+                        root.toggle-inspector();
                     }
                 }
             }
 
             if root.active-mode != 0 : VerticalLayout {
                 alignment: center;
-                Rectangle {
+                exp-btn := Rectangle {
                     height: 26px;
-                    min-width: 78px;
                     border-radius: Theme.radius-sm;
                     background: exp-touch.has-hover ? Theme.accent-hover : Theme.accent;
 
-                    Text {
-                        text: "Exportar";
-                        color: Theme.accent-ink;
-                        font-size: 11px;
-                        font-weight: 700;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 12px;
+                        spacing: 6px;
+                        alignment: center;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                width: 13px;
+                                height: 13px;
+                                source: @image-url("../icons/upload.svg");
+                                image-fit: contain;
+                                colorize: Theme.accent-ink;
+                            }
+                        }
+
+                        Text {
+                            text: "Exportar";
+                            color: Theme.accent-ink;
+                            font-size: 11px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
                     }
 
                     exp-touch := TouchArea {
+                        mouse-cursor: pointer;
+
+                        changed has-hover => {
+                            if (self.has-hover) {
+                                TooltipState.text = "Exportar Vídeo (.mp4)";
+                                TooltipState.anchor-x = exp-btn.absolute-position.x + exp-btn.width / 2;
+                                TooltipState.anchor-y = exp-btn.absolute-position.y + exp-btn.height + 6px;
+                                TooltipState.below = true;
+                                TooltipState.visible = true;
+                            } else if (TooltipState.text == "Exportar Vídeo (.mp4)") {
+                                TooltipState.visible = false;
+                            }
+                        }
+
                         clicked => {
+                            TooltipState.visible = false;
                             root.request-export();
                         }
                     }
@@ -300,17 +437,32 @@ export component TitleBar inherits Rectangle {
                 alignment: center;
                 HorizontalLayout {
                     spacing: 2px;
-                    WindowControlButton {
-                        glyph: "—";
+                    IconButton {
+                        icon: @image-url("../icons/minus.svg");
+                        icon-size: 14px;
+                        width: 28px;
+                        height: 26px;
+                        tooltip: "Minimizar";
+                        tooltip-below: true;
                         clicked => { root.request-minimize(); }
                     }
-                    WindowControlButton {
-                        glyph: "□";
+                    IconButton {
+                        icon: root.is-maximized ? @image-url("../icons/copy.svg") : @image-url("../icons/square.svg");
+                        icon-size: 13px;
+                        width: 28px;
+                        height: 26px;
+                        tooltip: root.is-maximized ? "Restaurar" : "Maximizar";
+                        tooltip-below: true;
                         clicked => { root.request-toggle-maximize(); }
                     }
-                    WindowControlButton {
-                        glyph: "×";
+                    IconButton {
+                        icon: @image-url("../icons/x.svg");
+                        icon-size: 14px;
+                        width: 28px;
+                        height: 26px;
                         danger: true;
+                        tooltip: "Fechar";
+                        tooltip-below: true;
                         clicked => { root.request-close(); }
                     }
                 }
