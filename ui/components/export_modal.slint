@@ -83,12 +83,18 @@ export component ExportModal inherits Rectangle {
                     vertical-alignment: center;
                 }
                 Rectangle {
-                    width: 24px;
-                    height: 24px;
+                    width: 26px;
+                    height: 26px;
                     border-radius: Theme.radius-sm;
                     background: close-t.has-hover ? Theme.surface-hover : transparent;
-                    Text { text: "×"; color: Theme.ink-muted; font-size: 16px; horizontal-alignment: center; vertical-alignment: center; }
-                    close-t := TouchArea { clicked => { root.close-requested(); } }
+                    Image {
+                        width: 14px;
+                        height: 14px;
+                        source: @image-url("../icons/x.svg");
+                        image-fit: contain;
+                        colorize: close-t.has-hover ? Theme.ink : Theme.ink-muted;
+                    }
+                    close-t := TouchArea { mouse-cursor: pointer; clicked => { root.close-requested(); } }
                 }
             }
 

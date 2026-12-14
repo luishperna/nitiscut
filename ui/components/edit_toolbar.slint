@@ -1,52 +1,15 @@
-// NitisCut Lean CapCut-Style Edit Toolbar (TASK-11, RF01, RF04, RF05, RF06, RF10)
+// NitisCut Modern Icon-Driven Edit Toolbar (TASK-11, RF01, RF04, RF05, RF06, RF10)
 // License: GPL-3.0-only
 
 import { Theme } from "../theme.slint";
+import { IconButton, TooltipState } from "icon_button.slint";
 
-component ToolButton inherits Rectangle {
-    in property <string> label;
-    in property <bool> active: false;
-    in property <bool> danger: false;
-    in property <bool> rec-highlight: false;
-    in property <bool> enabled: true;
-    callback clicked();
-
-    height: 28px;
-    border-radius: Theme.radius-sm;
-    background: !root.enabled ? transparent : (
-        root.rec-highlight ? Theme.rec : (
-            root.active ? Theme.surface-active : (
-                touch.has-hover ? (root.danger ? Theme.rec-soft : Theme.surface-hover) : Theme.surface-elevated
-            )
-        )
-    );
-    border-width: Theme.border-width;
-    border-color: !root.enabled ? Theme.border-subtle : (
-        root.rec-highlight ? Theme.rec : (
-            root.active ? Theme.timeline-focus : (root.danger && touch.has-hover ? Theme.rec : Theme.border-strong)
-        )
-    );
-
-    HorizontalLayout {
-        padding-left: Theme.spacing-sm;
-        padding-right: Theme.spacing-sm;
-
-        Text {
-            text: root.label;
-            color: !root.enabled ? Theme.ink-subtle : (
-                root.rec-highlight ? Theme.ink : (
-                    root.danger && touch.has-hover ? Theme.rec : Theme.ink
-                )
-            );
-            font-size: 11px;
-            font-weight: 600;
-            vertical-alignment: center;
-        }
-    }
-
-    touch := TouchArea {
-        enabled: root.enabled;
-        clicked => { root.clicked(); }
+component ToolbarDivider inherits VerticalLayout {
+    alignment: center;
+    Rectangle {
+        width: Theme.border-width;
+        height: 18px;
+        background: Theme.border-subtle;
     }
 }
 
@@ -57,6 +20,8 @@ export component EditToolbar inherits Rectangle {
     in property <bool> can-undo: false;
     in property <bool> can-redo: false;
     in property <bool> voiceover-active: false;
+    in property <string> timecode: "00:00:00:00";
+    in property <string> total-duration-label: "00:00:00:00";
 
     callback toggle-playback();
     callback import-video-clicked();
@@ -70,7 +35,7 @@ export component EditToolbar inherits Rectangle {
     callback undo-clicked();
     callback redo-clicked();
 
-    height: 40px;
+    height: 46px;
     background: Theme.surface;
 
     HorizontalLayout {
@@ -79,130 +44,195 @@ export component EditToolbar inherits Rectangle {
         spacing: Theme.spacing-sm;
         alignment: space-between;
 
-        // Left: Import, core magnetic cutting & batch selection (RF01, RF04, RF05)
+        // Left: Import, core magnetic cutting, batch selection & overlays (RF01, RF04–RF07)
         HorizontalLayout {
-            spacing: Theme.spacing-xs;
+            spacing: 4px;
             alignment: start;
 
+            // Compact "+ Add" style import button (like modern editors)
             VerticalLayout {
                 alignment: center;
-                ToolButton {
-                    label: root.is-playing ? "⏸ Pausar" : "▶ Play";
-                    active: root.is-playing;
-                    clicked => { root.toggle-playback(); }
+                add-btn := Rectangle {
+                    height: 30px;
+                    border-radius: Theme.radius-sm;
+                    background: add-touch.has-hover ? Theme.surface-hover : transparent;
+
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 10px;
+                        spacing: 5px;
+                        alignment: center;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                width: 15px;
+                                height: 15px;
+                                source: @image-url("../icons/plus.svg");
+                                image-fit: contain;
+                                colorize: add-touch.has-hover ? Theme.ink : Theme.ink-muted;
+                            }
+                        }
+
+                        Text {
+                            text: "Vídeo";
+                            color: add-touch.has-hover ? Theme.ink : Theme.ink-muted;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    add-touch := TouchArea {
+                        mouse-cursor: pointer;
+
+                        changed has-hover => {
+                            if (self.has-hover) {
+                                TooltipState.text = "Importar Vídeo (.mp4)";
+                                TooltipState.anchor-x = add-btn.absolute-position.x + add-btn.width / 2;
+                                TooltipState.anchor-y = add-btn.absolute-position.y - 6px;
+                                TooltipState.below = false;
+                                TooltipState.visible = true;
+                            } else if (TooltipState.text == "Importar Vídeo (.mp4)") {
+                                TooltipState.visible = false;
+                            }
+                        }
+
+                        clicked => {
+                            TooltipState.visible = false;
+                            root.import-video-clicked();
+                        }
+                    }
                 }
             }
 
-            VerticalLayout {
-                alignment: center;
-                ToolButton {
-                    label: "+ Vídeo";
-                    clicked => { root.import-video-clicked(); }
-                }
-            }
+            ToolbarDivider {}
 
             VerticalLayout {
                 alignment: center;
-                Rectangle {
-                    width: Theme.border-width;
-                    height: 18px;
-                    background: Theme.border-subtle;
-                }
-            }
-
-            VerticalLayout {
-                alignment: center;
-                ToolButton {
-                    label: "Dividir";
+                IconButton {
+                    icon: @image-url("../icons/scissors.svg");
+                    tooltip: "Dividir na Agulha";
                     clicked => { root.split-clicked(); }
                 }
             }
+
             VerticalLayout {
                 alignment: center;
-                ToolButton {
-                    label: "Excluir";
+                IconButton {
+                    icon: @image-url("../icons/trash.svg");
+                    tooltip: "Excluir Clipe Selecionado";
                     danger: true;
                     enabled: root.has-selection;
                     clicked => { root.delete-clicked(); }
                 }
             }
+
             VerticalLayout {
                 alignment: center;
-                ToolButton {
-                    label: "Selecionar Todos (Ctrl+A)";
+                IconButton {
+                    icon: @image-url("../icons/check-square.svg");
+                    tooltip: "Selecionar Todos (Ctrl+A)";
                     active: root.is-batch;
                     clicked => { root.select-all-clicked(); }
                 }
             }
 
-            VerticalLayout {
-                alignment: center;
-                Rectangle {
-                    width: Theme.border-width;
-                    height: 18px;
-                    background: Theme.border-subtle;
-                }
-            }
+            ToolbarDivider {}
 
-            // Overlay insertion (RF05, RF06, RF07)
             VerticalLayout {
                 alignment: center;
-                ToolButton {
-                    label: "+ Texto";
+                IconButton {
+                    icon: @image-url("../icons/type.svg");
+                    tooltip: "Adicionar Texto";
                     clicked => { root.add-text-overlay(); }
                 }
             }
+
             VerticalLayout {
                 alignment: center;
-                ToolButton {
-                    label: "+ Imagem";
+                IconButton {
+                    icon: @image-url("../icons/image.svg");
+                    tooltip: "Adicionar Imagem";
                     clicked => { root.add-image-overlay(); }
                 }
             }
+
             VerticalLayout {
                 alignment: center;
-                ToolButton {
-                    label: "+ Vídeo PiP";
+                IconButton {
+                    icon: @image-url("../icons/pip.svg");
+                    tooltip: "Adicionar Vídeo Secundário (PiP)";
                     clicked => { root.add-pip-overlay(); }
                 }
             }
         }
 
-        // Right: Synchronized Voiceover (RF10) + Undo/Redo
+        // Center: Transport Controls (Timecode + Primary Circular Play/Pause + Total Duration)
         HorizontalLayout {
-            spacing: Theme.spacing-xs;
+            spacing: Theme.spacing-md;
+            alignment: center;
+
+            Text {
+                text: root.timecode;
+                color: Theme.ink;
+                font-size: 11px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: root.is-playing ? @image-url("../icons/pause.svg") : @image-url("../icons/play.svg");
+                    icon-size: 15px;
+                    primary-circle: true;
+                    tooltip: root.is-playing ? "Pausar (Espaço)" : "Reproduzir (Espaço)";
+                    clicked => { root.toggle-playback(); }
+                }
+            }
+
+            Text {
+                text: root.total-duration-label;
+                color: Theme.ink-subtle;
+                font-size: 11px;
+                font-weight: 500;
+                vertical-alignment: center;
+            }
+        }
+
+        // Right: Synchronized Voiceover (RF10) + Undo / Redo
+        HorizontalLayout {
+            spacing: 4px;
             alignment: end;
 
             VerticalLayout {
                 alignment: center;
-                ToolButton {
-                    label: root.voiceover-active ? "Parar Voz" : "Gravar Voz";
+                IconButton {
+                    icon: @image-url("../icons/mic.svg");
+                    tooltip: root.voiceover-active ? "Parar Gravação de Voz" : "Gravar Narração (Voz)";
                     rec-highlight: root.voiceover-active;
                     clicked => { root.toggle-voiceover(); }
                 }
             }
 
+            ToolbarDivider {}
+
             VerticalLayout {
                 alignment: center;
-                Rectangle {
-                    width: Theme.border-width;
-                    height: 18px;
-                    background: Theme.border-subtle;
+                IconButton {
+                    icon: @image-url("../icons/undo.svg");
+                    tooltip: "Desfazer (Ctrl+Z)";
+                    enabled: root.can-undo;
+                    clicked => { root.undo-clicked(); }
                 }
             }
 
             VerticalLayout {
                 alignment: center;
-                ToolButton {
-                    label: "↶";
-                    enabled: root.can-undo;
-                    clicked => { root.undo-clicked(); }
-                }
-            }
-            VerticalLayout {
-                alignment: center;
-                ToolButton {
-                    label: "↷";
+                IconButton {
+                    icon: @image-url("../icons/redo.svg");
+                    tooltip: "Refazer";
                     enabled: root.can-redo;
                     clicked => { root.redo-clicked(); }
                 }

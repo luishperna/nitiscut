@@ -74,19 +74,13 @@ export component ClipInspectorContent inherits VerticalLayout {
 
         VerticalLayout {
             padding: Theme.spacing-md;
-            spacing: Theme.spacing-xs;
 
             Text {
                 text: "Selecione um clipe na timeline";
-                color: Theme.ink;
-                font-size: 12px;
-                font-weight: 600;
-            }
-            Text {
-                text: "Clique em um bloco de vídeo para editar Velocidade, Zoom/Enquadramento, Volume ou use Ctrl+A (Selecionar Todos) para edição em lote.";
                 color: Theme.ink-muted;
-                font-size: 11px;
-                wrap: word-wrap;
+                font-size: 12px;
+                font-weight: 500;
+                horizontal-alignment: center;
             }
         }
     }
@@ -181,8 +175,8 @@ export component ClipInspectorContent inherits VerticalLayout {
                             background: z-dec.has-hover ? Theme.surface-hover : Theme.surface-active;
                             border-width: Theme.border-width;
                             border-color: Theme.border-strong;
-                            Text { text: "-"; color: Theme.ink; horizontal-alignment: center; vertical-alignment: center; }
-                            z-dec := TouchArea { clicked => { root.adjust-zoom(-1); } }
+                            Image { width: 12px; height: 12px; source: @image-url("../icons/minus.svg"); image-fit: contain; colorize: Theme.ink; }
+                            z-dec := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-zoom(-1); } }
                         }
                         Rectangle {
                             min-width: 56px;
@@ -200,8 +194,8 @@ export component ClipInspectorContent inherits VerticalLayout {
                             background: z-inc.has-hover ? Theme.surface-hover : Theme.surface-active;
                             border-width: Theme.border-width;
                             border-color: Theme.border-strong;
-                            Text { text: "+"; color: Theme.ink; horizontal-alignment: center; vertical-alignment: center; }
-                            z-inc := TouchArea { clicked => { root.adjust-zoom(1); } }
+                            Image { width: 12px; height: 12px; source: @image-url("../icons/plus.svg"); image-fit: contain; colorize: Theme.ink; }
+                            z-inc := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-zoom(1); } }
                         }
                     }
                 }
@@ -236,16 +230,33 @@ export component ClipInspectorContent inherits VerticalLayout {
                         border-width: Theme.border-width;
                         border-color: root.clip-muted ? Theme.rec : Theme.border-strong;
 
-                        Text {
-                            text: root.clip-muted ? "MUTADO" : "Ativo";
-                            color: root.clip-muted ? Theme.rec : Theme.ink;
-                            font-size: 10px;
-                            font-weight: 700;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 5px;
+                            alignment: center;
+
+                            VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    width: 12px;
+                                    height: 12px;
+                                    source: root.clip-muted ? @image-url("../icons/volume-x.svg") : @image-url("../icons/volume-2.svg");
+                                    image-fit: contain;
+                                    colorize: root.clip-muted ? Theme.rec : Theme.ink;
+                                }
+                            }
+
+                            Text {
+                                text: root.clip-muted ? "MUTADO" : "Ativo";
+                                color: root.clip-muted ? Theme.rec : Theme.ink;
+                                font-size: 10px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
                         }
 
-                        TouchArea { clicked => { root.toggle-clip-muted(); } }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.toggle-clip-muted(); } }
                     }
                 }
 
@@ -266,8 +277,8 @@ export component ClipInspectorContent inherits VerticalLayout {
                             background: v-dec.has-hover ? Theme.surface-hover : Theme.surface-active;
                             border-width: Theme.border-width;
                             border-color: Theme.border-strong;
-                            Text { text: "-"; color: Theme.ink; horizontal-alignment: center; vertical-alignment: center; }
-                            v-dec := TouchArea { clicked => { root.adjust-volume(-1); } }
+                            Image { width: 12px; height: 12px; source: @image-url("../icons/minus.svg"); image-fit: contain; colorize: Theme.ink; }
+                            v-dec := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-volume(-1); } }
                         }
                         Rectangle {
                             min-width: 56px;
@@ -285,8 +296,8 @@ export component ClipInspectorContent inherits VerticalLayout {
                             background: v-inc.has-hover ? Theme.surface-hover : Theme.surface-active;
                             border-width: Theme.border-width;
                             border-color: Theme.border-strong;
-                            Text { text: "+"; color: Theme.ink; horizontal-alignment: center; vertical-alignment: center; }
-                            v-inc := TouchArea { clicked => { root.adjust-volume(1); } }
+                            Image { width: 12px; height: 12px; source: @image-url("../icons/plus.svg"); image-fit: contain; colorize: Theme.ink; }
+                            v-inc := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-volume(1); } }
                         }
                     }
                 }
@@ -301,13 +312,28 @@ export component ClipInspectorContent inherits VerticalLayout {
             border-width: Theme.border-width;
             border-color: Theme.rec;
 
-            Text {
-                text: root.selected-count > 1 ? "Excluir " + root.selected-count + " Clipes (Auto-Ripple)" : "Excluir Clipe (Auto-Ripple)";
-                color: del-touch.has-hover ? Theme.ink : Theme.rec;
-                font-size: 11px;
-                font-weight: 700;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: center;
+
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        width: 13px;
+                        height: 13px;
+                        source: @image-url("../icons/trash.svg");
+                        image-fit: contain;
+                        colorize: del-touch.has-hover ? Theme.ink : Theme.rec;
+                    }
+                }
+
+                Text {
+                    text: root.selected-count > 1 ? "Excluir " + root.selected-count + " Clipes (Auto-Ripple)" : "Excluir Clipe (Auto-Ripple)";
+                    color: del-touch.has-hover ? Theme.ink : Theme.rec;
+                    font-size: 11px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
             }
 
             del-touch := TouchArea {

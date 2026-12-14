@@ -98,17 +98,10 @@ export component Viewport inherits Rectangle {
                 spacing: Theme.spacing-xs;
 
                 Text {
-                    text: "Viewport de Captura — Aguardando Câmera";
-                    color: Theme.ink;
-                    font-size: 15px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                }
-
-                Text {
-                    text: "Detecção de movimento inteligente · MP4 H.264/HEVC · até 4K/60fps";
-                    color: Theme.ink-subtle;
-                    font-size: 12px;
+                    text: "Aguardando câmera";
+                    color: Theme.ink-muted;
+                    font-size: 14px;
+                    font-weight: 500;
                     horizontal-alignment: center;
                 }
             }
@@ -125,44 +118,50 @@ export component Viewport inherits Rectangle {
                 alignment: center;
                 spacing: Theme.spacing-md;
 
-                VerticalLayout {
-                    spacing: Theme.spacing-xs;
-
-                    Text {
-                        text: root.editor-clip-label != "" ? "Vídeo carregado: " + root.editor-clip-label : "Nenhum vídeo na timeline";
-                        color: Theme.ink;
-                        font-size: 15px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                    }
-
-                    Text {
-                        text: "Grave no modo [ Gravar ] ou importe um arquivo .mp4 do seu computador para editar.";
-                        color: Theme.ink-subtle;
-                        font-size: 12px;
-                        horizontal-alignment: center;
-                    }
+                if root.editor-clip-label != "" : Text {
+                    text: root.editor-clip-label;
+                    color: Theme.ink-muted;
+                    font-size: 13px;
+                    font-weight: 500;
+                    horizontal-alignment: center;
                 }
 
                 HorizontalLayout {
                     alignment: center;
 
                     Rectangle {
-                        height: 34px;
-                        min-width: 170px;
+                        height: 36px;
                         border-radius: Theme.radius-md;
                         background: imp-touch.has-hover ? Theme.accent-hover : Theme.accent;
 
-                        Text {
-                            text: "+ Abrir Vídeo (.mp4)";
-                            color: Theme.accent-ink;
-                            font-size: 12px;
-                            font-weight: 700;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 18px;
+                            spacing: 6px;
+                            alignment: center;
+
+                            VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    width: 14px;
+                                    height: 14px;
+                                    source: @image-url("../icons/plus.svg");
+                                    image-fit: contain;
+                                    colorize: Theme.accent-ink;
+                                }
+                            }
+
+                            Text {
+                                text: "Abrir vídeo";
+                                color: Theme.accent-ink;
+                                font-size: 12px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
                         }
 
                         imp-touch := TouchArea {
+                            mouse-cursor: pointer;
                             clicked => { root.import-video-clicked(); }
                         }
                     }

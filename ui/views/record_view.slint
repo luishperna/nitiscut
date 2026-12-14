@@ -40,15 +40,16 @@ component StepperRow inherits Rectangle {
                 border-width: Theme.border-width;
                 border-color: Theme.border-strong;
 
-                Text {
-                    text: "-";
-                    color: Theme.ink;
-                    font-size: 13px;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+                Image {
+                    width: 12px;
+                    height: 12px;
+                    source: @image-url("../icons/minus.svg");
+                    image-fit: contain;
+                    colorize: Theme.ink;
                 }
 
                 dec-touch := TouchArea {
+                    mouse-cursor: pointer;
                     clicked => { root.decrement(); }
                 }
             }
@@ -79,15 +80,16 @@ component StepperRow inherits Rectangle {
                 border-width: Theme.border-width;
                 border-color: Theme.border-strong;
 
-                Text {
-                    text: "+";
-                    color: Theme.ink;
-                    font-size: 13px;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+                Image {
+                    width: 12px;
+                    height: 12px;
+                    source: @image-url("../icons/plus.svg");
+                    image-fit: contain;
+                    colorize: Theme.ink;
                 }
 
                 inc-touch := TouchArea {
+                    mouse-cursor: pointer;
                     clicked => { root.increment(); }
                 }
             }
@@ -144,11 +146,12 @@ export component RecordControlsBar inherits Rectangle {
 
                         VerticalLayout {
                             alignment: center;
-                            Rectangle {
-                                width: 7px;
-                                height: 7px;
-                                border-radius: 3.5px;
-                                background: root.mic-enabled ? Theme.highlight : Theme.rec;
+                            Image {
+                                width: 14px;
+                                height: 14px;
+                                source: root.mic-enabled ? @image-url("../icons/mic.svg") : @image-url("../icons/mic-off.svg");
+                                image-fit: contain;
+                                colorize: root.mic-enabled ? Theme.highlight : Theme.rec;
                             }
                         }
 
@@ -180,13 +183,30 @@ export component RecordControlsBar inherits Rectangle {
                     border-width: Theme.border-width;
                     border-color: root.motion-auto-cut ? Theme.standby : Theme.border-strong;
 
-                    Text {
-                        text: root.motion-auto-cut ? "Auto-Corte: ATIVO" : "Auto-Corte: MANUAL";
-                        color: root.motion-auto-cut ? Theme.standby : Theme.ink-muted;
-                        font-size: 11px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                    HorizontalLayout {
+                        padding-left: Theme.spacing-md;
+                        padding-right: Theme.spacing-md;
+                        spacing: 6px;
+                        alignment: center;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                width: 13px;
+                                height: 13px;
+                                source: @image-url("../icons/sparkles.svg");
+                                image-fit: contain;
+                                colorize: root.motion-auto-cut ? Theme.standby : Theme.ink-muted;
+                            }
+                        }
+
+                        Text {
+                            text: root.motion-auto-cut ? "Auto-Corte: ATIVO" : "Auto-Corte: MANUAL";
+                            color: root.motion-auto-cut ? Theme.standby : Theme.ink-muted;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
                     }
 
                     auto-touch := TouchArea {
@@ -281,6 +301,20 @@ export component RecordControlsBar inherits Rectangle {
                     HorizontalLayout {
                         padding-left: Theme.spacing-sm;
                         padding-right: Theme.spacing-sm;
+                        spacing: 6px;
+                        alignment: center;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                width: 13px;
+                                height: 13px;
+                                source: @image-url("../icons/folder-open.svg");
+                                image-fit: contain;
+                                colorize: Theme.ink;
+                            }
+                        }
+
                         Text {
                             text: "Abrir Pasta";
                             color: Theme.ink;
@@ -308,12 +342,26 @@ export component RecordControlsBar inherits Rectangle {
                     HorizontalLayout {
                         padding-left: Theme.spacing-sm;
                         padding-right: Theme.spacing-sm;
+                        spacing: 5px;
+                        alignment: center;
+
                         Text {
-                            text: root.recorded-takes-count + " cortes · Editar →";
+                            text: root.recorded-takes-count + " cortes · Editar";
                             color: root.recorded-takes-count > 0 ? Theme.highlight : Theme.ink-muted;
                             font-size: 11px;
                             font-weight: 600;
                             vertical-alignment: center;
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                width: 13px;
+                                height: 13px;
+                                source: @image-url("../icons/chevron-right.svg");
+                                image-fit: contain;
+                                colorize: root.recorded-takes-count > 0 ? Theme.highlight : Theme.ink-muted;
+                            }
                         }
                     }
 

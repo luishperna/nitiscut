@@ -310,12 +310,28 @@ export component MagneticTimeline inherits Rectangle {
                                     spacing: Theme.spacing-xs;
                                     alignment: space-between;
 
-                                    Text {
-                                        text: audio.is-voiceover ? "🎙 " + audio.label : audio.label;
-                                        color: Theme.ink;
-                                        font-size: 10px;
-                                        vertical-alignment: center;
-                                        overflow: elide;
+                                    HorizontalLayout {
+                                        spacing: 5px;
+                                        alignment: start;
+
+                                        if audio.is-voiceover : VerticalLayout {
+                                            alignment: center;
+                                            Image {
+                                                width: 11px;
+                                                height: 11px;
+                                                source: @image-url("../icons/mic.svg");
+                                                image-fit: contain;
+                                                colorize: Theme.ink;
+                                            }
+                                        }
+
+                                        Text {
+                                            text: audio.label;
+                                            color: Theme.ink;
+                                            font-size: 10px;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
                                     }
 
                                     Text {

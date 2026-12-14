@@ -2,6 +2,7 @@
 // License: GPL-3.0-only
 
 import { Theme } from "../theme.slint";
+import { IconButton } from "icon_button.slint";
 import { CameraProfileItem, RecordInspectorContent } from "../views/record_view.slint";
 import { ClipInspectorContent } from "clip_inspector.slint";
 
@@ -69,32 +70,25 @@ export component InspectorShell inherits Rectangle {
 
                 HorizontalLayout {
                     alignment: center;
-                    Rectangle {
-                        width: 26px;
-                        height: 26px;
-                        border-radius: Theme.radius-sm;
-                        background: rail-touch.has-hover ? Theme.surface-hover : Theme.surface-elevated;
-                        border-width: Theme.border-width;
-                        border-color: rail-touch.has-hover ? Theme.timeline-focus : Theme.border-strong;
-
-                        Text {
-                            text: "◂";
-                            color: rail-touch.has-hover ? Theme.timeline-focus : Theme.ink;
-                            font-size: 13px;
-                            font-weight: 700;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
+                    IconButton {
+                        icon: @image-url("../icons/panel-right.svg");
+                        icon-size: 15px;
+                        width: 28px;
+                        height: 28px;
+                        subtle: false;
+                        tooltip: "Abrir Inspetor";
+                        clicked => { root.open = true; }
                     }
                 }
 
                 HorizontalLayout {
                     alignment: center;
-                    Text {
-                        text: "☰";
-                        color: rail-touch.has-hover ? Theme.ink : Theme.ink-muted;
-                        font-size: 13px;
-                        horizontal-alignment: center;
+                    Image {
+                        width: 15px;
+                        height: 15px;
+                        source: @image-url("../icons/sliders.svg");
+                        image-fit: contain;
+                        colorize: rail-touch.has-hover ? Theme.ink : Theme.ink-muted;
                     }
                 }
             }
@@ -119,27 +113,16 @@ export component InspectorShell inherits Rectangle {
                     vertical-alignment: center;
                 }
 
-                Rectangle {
-                    width: 24px;
-                    height: 24px;
-                    border-radius: Theme.radius-sm;
-                    background: close-area.has-hover ? Theme.surface-hover : Theme.surface-elevated;
-                    border-width: Theme.border-width;
-                    border-color: close-area.has-hover ? Theme.border-strong : Theme.border-subtle;
-
-                    Text {
-                        text: "▸";
-                        color: close-area.has-hover ? Theme.ink : Theme.ink-muted;
-                        font-size: 13px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-
-                    close-area := TouchArea {
-                        clicked => {
-                            root.open = false;
-                            root.close-requested();
-                        }
+                IconButton {
+                    icon: @image-url("../icons/panel-right-close.svg");
+                    icon-size: 15px;
+                    width: 26px;
+                    height: 26px;
+                    tooltip: "Recolher Inspetor";
+                    tooltip-below: true;
+                    clicked => {
+                        root.open = false;
+                        root.close-requested();
                     }
                 }
             }
