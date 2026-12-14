@@ -191,7 +191,7 @@ export component MainWindow inherits Window {
                 start-window-drag(mx, my, bar-w) => { root.start-window-drag(mx, my, bar-w); }
             }
 
-            Rectangle {
+            if root.active-mode != 0 : Rectangle {
                 height: Theme.border-width;
                 background: Theme.border-subtle;
             }

@@ -73,7 +73,7 @@ export component TitleBar inherits Rectangle {
     callback start-window-drag(length, length, length);
 
     height: Theme.titlebar-height;
-    background: Theme.surface;
+    background: Theme.canvas;
 
     // Background drag handle for frameless window movement & double-click maximize
     drag-area := TouchArea {
@@ -423,8 +423,8 @@ export component TitleBar inherits Rectangle {
                 }
             }
 
-            // Divider before window buttons
-            VerticalLayout {
+            // Divider before window buttons (only when project actions are visible)
+            if root.active-mode != 0 : VerticalLayout {
                 alignment: center;
                 Rectangle {
                     width: Theme.border-width;

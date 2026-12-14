@@ -129,7 +129,10 @@ export component ProjectsView inherits Rectangle {
     vertical-stretch: 1;
 
     HorizontalLayout {
-        padding: 12px;
+        padding-top: 4px;
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-bottom: 12px;
         spacing: 12px;
 
         // Left Minimalist Sidebar (1-Click Primary Actions + Footer Links)
@@ -571,7 +574,7 @@ export component ProjectsView inherits Rectangle {
 
         menu-card := Rectangle {
             width: 176px;
-            height: 156px;
+            height: 120px;
             x: Math.clamp(root.menu-x, 12px, Math.max(12px, root.width - self.width - 12px));
             y: Math.clamp(root.menu-y, 12px, Math.max(12px, root.height - self.height - 12px));
             border-radius: Theme.radius-lg;
@@ -587,14 +590,6 @@ export component ProjectsView inherits Rectangle {
             VerticalLayout {
                 padding: 6px;
                 spacing: 2px;
-
-                MenuOptionRow {
-                    label: "Abrir projeto";
-                    clicked => {
-                        root.menu-open = false;
-                        root.open-project(root.menu-project-index);
-                    }
-                }
 
                 MenuOptionRow {
                     label: "Renomear";
