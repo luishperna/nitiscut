@@ -390,13 +390,17 @@ fn extract_project_thumbnail(path: &Path, w: u32, h: u32) -> Option<SharedPixelB
     ))
 }
 
-fn scan_saved_projects(root_dir: &Path) -> Vec<ScannedProject> {
+fn scan_saved_projects_fast(
+    root_dir: &Path,
+    existing: &[ScannedProject],
+) -> (Vec<ScannedProject>, Vec<(PathBuf, PathBuf)>) {
     let _ = std::fs::create_dir_all(root_dir);
     let Ok(entries) = std::fs::read_dir(root_dir) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
 
-    let mut projects_with_time: Vec<(std::time::SystemTime, ScannedProject)> = Vec::new();
+    let mut projects_with_time: Vec<(std::time::SystemTime, ScannedProject, Option<PathBuf>)> =
+        Vec::new();
     for entry in entries.filter_map(Result::ok) {
         let path = entry.path();
         if path.is_dir() {
@@ -406,31 +410,47 @@ fn scan_saved_projects(root_dir: &Path) -> Vec<ScannedProject> {
                 .unwrap_or(std::time::UNIX_EPOCH);
             let ws = ProjectWorkspace::from_existing_dir(path);
             let takes = list_project_takes(&ws);
-            let first_take = takes.first();
-            let thumbnail = first_take
-                .and_then(|p| extract_project_thumbnail(p, PROJECT_THUMB_W, PROJECT_THUMB_H));
-            let resolution_label = first_take
-                .and_then(|p| probe_video_resolution(p))
-                .map(|(w, h)| format!("{w} × {h}"))
-                .unwrap_or_default();
+            let take_count = takes.len();
+
+            // Reuse cached thumbnail & resolution when the project folder and take count match
+            let cached = existing
+                .iter()
+                .find(|p| p.summary.root_dir == ws.root_dir && p.summary.take_count == take_count);
+            let (thumbnail, resolution_label, needs_probe) = match cached {
+                Some(prev) if prev.thumbnail.is_some() || take_count == 0 => {
+                    (prev.thumbnail.clone(), prev.resolution_label.clone(), None)
+                }
+                _ => (None, String::new(), takes.first().cloned()),
+            };
+
             projects_with_time.push((
                 modified,
                 ScannedProject {
                     summary: ProjectSummary {
                         name: ws.name,
                         root_dir: ws.root_dir,
-                        take_count: takes.len(),
+                        take_count,
                     },
                     updated_label: format_relative_time(modified),
                     resolution_label,
                     thumbnail,
                 },
+                needs_probe,
             ));
         }
     }
     // Most recently modified projects first for quick resume
     projects_with_time.sort_by_key(|a| std::cmp::Reverse(a.0));
-    projects_with_time.into_iter().map(|(_, p)| p).collect()
+
+    let mut projects = Vec::with_capacity(projects_with_time.len());
+    let mut pending_thumbs = Vec::new();
+    for (_, proj, maybe_first_take) in projects_with_time {
+        if let Some(first_take) = maybe_first_take {
+            pending_thumbs.push((proj.summary.root_dir.clone(), first_take));
+        }
+        projects.push(proj);
+    }
+    (projects, pending_thumbs)
 }
 
 fn build_preview_pixel_buffer(
@@ -504,10 +524,17 @@ fn build_preview_pixel_buffer(
     Some(buf)
 }
 
-fn default_project_name() -> String {
-    chrono::Local::now()
-        .format("Projeto %d-%m-%Y %Hh%M")
-        .to_string()
+fn next_default_project_name(projects_root: &Path) -> String {
+    let mut n: usize = 1;
+    loop {
+        let candidate = format!("Projeto {n}");
+        if let Ok(ws) = ProjectWorkspace::from_name(projects_root, &candidate) {
+            if !ws.root_dir.exists() {
+                return candidate;
+            }
+        }
+        n += 1;
+    }
 }
 
 fn probe_video_duration_ms(path: &Path) -> Option<u64> {
@@ -1194,13 +1221,41 @@ fn run_project_export_and_voiceover_worker(
     while !stop.load(Ordering::Relaxed) {
         match cmd_rx.recv_timeout(Duration::from_millis(100)) {
             Ok(ExportCommand::RefreshProjects) => {
-                cached_projects = scan_saved_projects(&projects_root);
+                // Phase 1: Instant filesystem scan (<5ms) so cards appear immediately
+                let (fast_list, pending_thumbs) =
+                    scan_saved_projects_fast(&projects_root, &cached_projects);
+                cached_projects = fast_list;
                 emit_filtered(
                     &cached_projects,
                     &active_search_query,
                     &projects_root,
                     &ui_tx,
                 );
+
+                // Phase 2: Progressive background thumbnail & resolution extraction
+                for (proj_dir, first_take) in pending_thumbs {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let thumb =
+                        extract_project_thumbnail(&first_take, PROJECT_THUMB_W, PROJECT_THUMB_H);
+                    let res = probe_video_resolution(&first_take)
+                        .map(|(w, h)| format!("{w} × {h}"))
+                        .unwrap_or_default();
+                    if let Some(entry) = cached_projects
+                        .iter_mut()
+                        .find(|p| p.summary.root_dir == proj_dir)
+                    {
+                        entry.thumbnail = thumb;
+                        entry.resolution_label = res;
+                        emit_filtered(
+                            &cached_projects,
+                            &active_search_query,
+                            &projects_root,
+                            &ui_tx,
+                        );
+                    }
+                }
             }
             Ok(ExportCommand::FilterProjects { query }) => {
                 active_search_query = query;
@@ -1240,7 +1295,13 @@ fn run_project_export_and_voiceover_worker(
                                         win.set_export_output_path(SharedString::from(exp_str));
                                     }
                                 });
-                                cached_projects = scan_saved_projects(&projects_root);
+                                if let Some(entry) = cached_projects
+                                    .iter_mut()
+                                    .find(|p| p.summary.root_dir == current.root_dir)
+                                {
+                                    entry.summary.name = target.name;
+                                    entry.summary.root_dir = target.root_dir;
+                                }
                                 emit_filtered(
                                     &cached_projects,
                                     &active_search_query,
@@ -1254,14 +1315,24 @@ fn run_project_export_and_voiceover_worker(
             }
             Ok(ExportCommand::CreateProject { name }) => {
                 let effective_name = if name.trim().is_empty() {
-                    default_project_name()
+                    next_default_project_name(&projects_root)
                 } else {
                     name
                 };
                 if let Ok(ws) = ProjectWorkspace::from_name(&projects_root, &effective_name) {
                     active_project = Some(ws.clone());
+                    let new_entry = ScannedProject {
+                        summary: ProjectSummary {
+                            name: ws.name.clone(),
+                            root_dir: ws.root_dir.clone(),
+                            take_count: 0,
+                        },
+                        updated_label: "agora mesmo".to_owned(),
+                        resolution_label: String::new(),
+                        thumbnail: None,
+                    };
                     load_project_and_notify(ws, 1, &rec_tx, &ui_tx);
-                    cached_projects = scan_saved_projects(&projects_root);
+                    cached_projects.insert(0, new_entry);
                     emit_filtered(
                         &cached_projects,
                         &active_search_query,
@@ -1309,7 +1380,6 @@ fn run_project_export_and_voiceover_worker(
                                 if let Some(entry) = cached_projects.get_mut(index) {
                                     entry.summary.name = target.name;
                                     entry.summary.root_dir = target.root_dir;
-                                    entry.updated_label = "agora mesmo".to_owned();
                                 }
                                 emit_filtered(
                                     &cached_projects,
@@ -1563,9 +1633,6 @@ pub fn drain_backend_events(
                 window.set_projects_root_label(SharedString::from(
                     root_dir.to_string_lossy().as_ref(),
                 ));
-                if window.get_new_project_name().trim().is_empty() {
-                    window.set_new_project_name(SharedString::from(default_project_name()));
-                }
                 let cards: Vec<ProjectCardItem> = projects
                     .into_iter()
                     .map(|(orig_idx, scanned)| {
