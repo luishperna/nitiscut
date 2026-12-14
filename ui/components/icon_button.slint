@@ -1,0 +1,128 @@
+// NitisCut Modern Vector Icon Button & Floating Tooltip Overlay
+// License: GPL-3.0-only
+
+import { Theme } from "../theme.slint";
+
+export global TooltipState {
+    in-out property <bool> visible: false;
+    in-out property <string> text: "";
+    in-out property <length> anchor-x: 0px;
+    in-out property <length> anchor-y: 0px;
+    in-out property <bool> below: false;
+}
+
+export component TooltipOverlay inherits Rectangle {
+    // Non-interactive full-window layer that floats above all panels
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    if TooltipState.visible && TooltipState.text != "" : tip := Rectangle {
+        width: tip-layout.preferred-width;
+        height: 32px;
+        property <length> raw-x: TooltipState.anchor-x - self.width / 2;
+        x: Math.clamp(self.raw-x, 8px, Math.max(8px, root.width - self.width - 8px));
+        y: TooltipState.below
+            ? Math.min(TooltipState.anchor-y, root.height - self.height - 8px)
+            : Math.max(8px, TooltipState.anchor-y - self.height);
+        border-radius: Theme.radius-md;
+        background: Theme.surface-hover;
+        border-width: Theme.border-width;
+        border-color: Theme.border-strong;
+        drop-shadow-blur: 14px;
+        drop-shadow-color: Theme.shadow;
+        drop-shadow-offset-y: 4px;
+
+        tip-layout := HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+
+            Text {
+                text: TooltipState.text;
+                color: Theme.ink;
+                font-size: 12px;
+                font-weight: 500;
+                vertical-alignment: center;
+                horizontal-alignment: center;
+            }
+        }
+    }
+}
+
+export component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> tooltip: "";
+    in property <bool> tooltip-below: false;
+    in property <length> icon-size: 16px;
+    in property <bool> active: false;
+    in property <bool> danger: false;
+    in property <bool> rec-highlight: false;
+    in property <bool> primary-circle: false;
+    in property <bool> subtle: true;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    width: root.primary-circle ? 34px : 32px;
+    height: root.primary-circle ? 34px : 30px;
+    border-radius: root.primary-circle ? 17px : Theme.radius-sm;
+
+    background: root.primary-circle
+        ? (touch.has-hover ? Theme.accent-hover : Theme.accent)
+        : (root.rec-highlight
+            ? Theme.rec
+            : (root.active
+                ? Theme.surface-active
+                : (touch.has-hover && root.enabled
+                    ? (root.danger ? Theme.rec-soft : Theme.surface-hover)
+                    : (root.subtle ? transparent : Theme.surface-elevated))));
+
+    border-width: root.primary-circle ? 0px : (root.active || root.rec-highlight || !root.subtle ? Theme.border-width : 0px);
+    border-color: root.rec-highlight
+        ? Theme.rec
+        : (root.active
+            ? Theme.timeline-focus
+            : (root.danger && touch.has-hover && root.enabled ? Theme.rec : Theme.border-strong));
+
+    Image {
+        width: root.icon-size;
+        height: root.icon-size;
+        source: root.icon;
+        image-fit: contain;
+        colorize: root.primary-circle
+            ? Theme.accent-ink
+            : (!root.enabled
+                ? Theme.ink-subtle
+                : (root.rec-highlight
+                    ? Theme.ink
+                    : (root.danger && touch.has-hover
+                        ? Theme.rec
+                        : (root.active
+                            ? Theme.timeline-focus
+                            : (touch.has-hover ? Theme.ink : Theme.ink-muted)))));
+    }
+
+    touch := TouchArea {
+        mouse-cursor: root.enabled ? pointer : default;
+
+        changed has-hover => {
+            if (self.has-hover && root.tooltip != "") {
+                TooltipState.text = root.tooltip;
+                TooltipState.anchor-x = root.absolute-position.x + root.width / 2;
+                TooltipState.anchor-y = root.tooltip-below
+                    ? (root.absolute-position.y + root.height + 8px)
+                    : (root.absolute-position.y - 8px);
+                TooltipState.below = root.tooltip-below;
+                TooltipState.visible = true;
+            } else if (!self.has-hover && TooltipState.text == root.tooltip) {
+                TooltipState.visible = false;
+            }
+        }
+
+        clicked => {
+            if (root.enabled) {
+                TooltipState.visible = false;
+                root.clicked();
+            }
+        }
+    }
+}
