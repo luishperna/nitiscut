@@ -3,12 +3,15 @@
 
 use nitiscut_domain::{OverlayContent, TimecodeMs};
 use nitiscut_editor::EditorSession;
+use std::path::PathBuf;
 
 /// Presentation DTO for a single clip on the magnetic base track.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimelineClipDto {
     /// Zero-based sequential index on the magnetic track.
     pub index: i32,
+    /// Path to the `.mp4` source file (used to look up cached filmstrip thumbnails).
+    pub source_path: PathBuf,
     /// Display filename/label.
     pub label: String,
     /// Formatted effective duration (e.g., `"4.0s"`).
@@ -28,6 +31,8 @@ pub struct TimelineClipDto {
 /// Presentation DTO for an overlay track row (ordered top-most Z-order first for UI).
 #[derive(Debug, Clone, PartialEq)]
 pub struct OverlayTrackDto {
+    /// Zero-based top-to-bottom UI index matching `EditorSession::overlay_id_at_ui_index`.
+    pub index: i32,
     /// Layer name.
     pub layer_name: String,
     /// Short summary label of the overlay item.
@@ -36,6 +41,43 @@ pub struct OverlayTrackDto {
     pub start_fraction: f32,
     /// Normalized width (`0.0..=1.0`).
     pub width_fraction: f32,
+    /// Whether this overlay is currently selected in the inspector.
+    pub selected: bool,
+    /// Whether this overlay layer is visible in preview.
+    pub visible: bool,
+    /// Whether this overlay layer is locked against edits.
+    pub locked: bool,
+}
+
+/// Presentation DTO for rendering an overlay live on top of the Edit viewport (bottom-to-top, RF07).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ViewportOverlayDto {
+    /// Top-to-bottom UI index matching `OverlayTrackDto::index`.
+    pub ui_index: i32,
+    /// Overlay kind (`0` = Text, `1` = Image, `2` = PiP).
+    pub kind: i32,
+    /// Display text (for Text overlays) or filename label (for PiP/Image).
+    pub text: String,
+    /// Font size in pixels (for Text overlays).
+    pub font_size: f32,
+    /// Optional image/video file path (for Image or PiP overlays).
+    pub media_path: Option<PathBuf>,
+    /// Normalized start position on the timeline (`0.0..=1.0`).
+    pub start_fraction: f32,
+    /// Normalized end position on the timeline (`0.0..=1.0`).
+    pub end_fraction: f32,
+    /// Normalized horizontal center (`0.0..=1.0`).
+    pub x_norm: f32,
+    /// Normalized vertical center (`0.0..=1.0`).
+    pub y_norm: f32,
+    /// Relative scale factor.
+    pub scale: f32,
+    /// Whether this overlay is currently selected.
+    pub selected: bool,
+    /// Whether this overlay's layer is visible.
+    pub visible: bool,
+    /// Whether this overlay's layer is locked.
+    pub locked: bool,
 }
 
 /// Presentation DTO for a clip on the dedicated bottom audio/voiceover track (RF08, RF10).
@@ -62,6 +104,8 @@ pub struct TimelineSnapshot {
     pub base_clips: Vec<TimelineClipDto>,
     /// Overlay tracks ordered top-to-bottom visually (highest Z-order at index 0, RF07).
     pub overlay_tracks: Vec<OverlayTrackDto>,
+    /// Overlays ordered bottom-to-top for live Viewport rendering (highest Z-order drawn last, RF07).
+    pub viewport_overlays: Vec<ViewportOverlayDto>,
     /// Dedicated bottom audio/voiceover clips (RF08, RF10).
     pub audio_clips: Vec<AudioClipDto>,
     /// Normalized playhead position (`0.0..=1.0`).
@@ -70,6 +114,14 @@ pub struct TimelineSnapshot {
     pub total_duration_label: String,
     /// Formatted current playhead timecode.
     pub playhead_timecode: String,
+    /// Evenly spaced SMPTE timecode labels along the top ruler (`00:00:00:00`, ...).
+    pub ruler_ticks: Vec<String>,
+    /// Whether the base magnetic video track is visible.
+    pub base_track_visible: bool,
+    /// Whether the base magnetic video track is locked.
+    pub base_track_locked: bool,
+    /// Whether the dedicated bottom audio track is locked.
+    pub audio_track_locked: bool,
 }
 
 fn format_short_seconds(ms: u64) -> String {
@@ -99,6 +151,7 @@ pub fn build_timeline_snapshot(session: &EditorSession) -> TimelineSnapshot {
 
             TimelineClipDto {
                 index: idx as i32,
+                source_path: clip.source_path.clone(),
                 label,
                 duration_label: format_short_seconds(placement.duration_ms()),
                 speed_label: format!("{:.1}x", clip.speed.value()),
@@ -112,35 +165,84 @@ pub fn build_timeline_snapshot(session: &EditorSession) -> TimelineSnapshot {
 
     // Reverse bottom-to-top layers so the top-most visual layer (highest Z-order)
     // is rendered at the top of the UI timeline stack (RF07).
+    let selected_ov = session.selected_overlay_id();
     let mut overlay_tracks = Vec::new();
+    let mut viewport_overlays_top_down = Vec::new();
     for layer in timeline.overlay_layers_bottom_to_top().iter().rev() {
         for item in layer.items() {
-            let item_label = match &item.content {
-                OverlayContent::Text { text, .. } => format!("T: {text}"),
+            let ui_index = overlay_tracks.len() as i32;
+            let is_selected = selected_ov == Some(item.id);
+            let start_fraction = (item.start_ms as f64 / denom).clamp(0.0, 1.0) as f32;
+            let width_fraction = (item.duration_ms() as f64 / denom).clamp(0.0, 1.0) as f32;
+            let end_fraction = (item.end_ms() as f64 / denom).clamp(0.0, 1.0) as f32;
+
+            let (item_label, kind, text, font_size, media_path) = match &item.content {
+                OverlayContent::Text { text, font_size_px } => (
+                    format!("T: {text}"),
+                    0,
+                    text.clone(),
+                    *font_size_px as f32,
+                    None,
+                ),
                 OverlayContent::Image { source_path } => {
                     let name = source_path
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| "Imagem".to_owned());
-                    format!("IMG: {name}")
+                    (
+                        format!("IMG: {name}"),
+                        1,
+                        name,
+                        24.0,
+                        Some(source_path.clone()),
+                    )
                 }
                 OverlayContent::PipVideo { source_path, .. } => {
                     let name = source_path
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| "PiP".to_owned());
-                    format!("PiP: {name}")
+                    (
+                        format!("PiP: {name}"),
+                        2,
+                        name,
+                        14.0,
+                        Some(source_path.clone()),
+                    )
                 }
             };
 
             overlay_tracks.push(OverlayTrackDto {
+                index: ui_index,
                 layer_name: layer.name.clone(),
                 item_label,
-                start_fraction: (item.start_ms as f64 / denom) as f32,
-                width_fraction: (item.duration_ms() as f64 / denom) as f32,
+                start_fraction,
+                width_fraction,
+                selected: is_selected,
+                visible: layer.visible,
+                locked: layer.locked,
+            });
+
+            viewport_overlays_top_down.push(ViewportOverlayDto {
+                ui_index,
+                kind,
+                text,
+                font_size,
+                media_path,
+                start_fraction,
+                end_fraction,
+                x_norm: item.position.x_norm(),
+                y_norm: item.position.y_norm(),
+                scale: item.position.scale(),
+                selected: is_selected,
+                visible: layer.visible,
+                locked: layer.locked,
             });
         }
     }
+    // Reverse back to strict bottom-to-top order for Viewport Z-order rendering (RF07).
+    viewport_overlays_top_down.reverse();
+    let viewport_overlays = viewport_overlays_top_down;
 
     let audio_clips: Vec<AudioClipDto> = timeline
         .audio_track
@@ -171,12 +273,30 @@ pub fn build_timeline_snapshot(session: &EditorSession) -> TimelineSnapshot {
         (playhead_ms as f64 / denom).clamp(0.0, 1.0) as f32
     };
 
+    // Build 7 real SMPTE timecode ticks for the top ruler (e.g. 00:00:00:00, 00:00:05:00, ...)
+    const TICK_SEGMENTS: u64 = 6;
+    let ruler_ticks: Vec<String> = (0..=TICK_SEGMENTS)
+        .map(|i| {
+            let ms = if total_ms == 0 {
+                i * 5_000
+            } else {
+                (total_ms * i) / TICK_SEGMENTS
+            };
+            TimecodeMs::new(ms).format_smpte(30)
+        })
+        .collect();
+
     TimelineSnapshot {
         base_clips,
         overlay_tracks,
+        viewport_overlays,
         audio_clips,
         playhead_fraction,
         total_duration_label: TimecodeMs::new(total_ms).format_smpte(30),
         playhead_timecode: session.playhead().format_smpte(30),
+        ruler_ticks,
+        base_track_visible: timeline.base_track.visible,
+        base_track_locked: timeline.base_track.locked,
+        audio_track_locked: timeline.audio_track.locked,
     }
 }

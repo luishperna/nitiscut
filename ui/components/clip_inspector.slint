@@ -37,6 +37,16 @@ export component ClipInspectorContent inherits VerticalLayout {
     in property <bool> clip-muted: false;
     in property <string> volume-label: "100%";
 
+    // Contextual Overlay Layer Inspector (RF05, RF06, RF07)
+    in property <bool> has-selected-overlay: false;
+    in property <int> selected-overlay-kind: 0; // 0 = Text, 1 = Image, 2 = PiP
+    in property <string> selected-overlay-layer-name: "";
+    in-out property <string> selected-overlay-text: "";
+    in property <string> selected-overlay-font-size-label: "48px";
+    in property <string> selected-overlay-duration-label: "3.0s";
+    in property <string> selected-overlay-scale-label: "100%";
+    in property <string> selected-overlay-pos-label: "50% · 50%";
+
     callback set-speed(float);
     callback set-aspect-vertical(bool);
     callback adjust-zoom(int);
@@ -44,21 +54,29 @@ export component ClipInspectorContent inherits VerticalLayout {
     callback adjust-volume(int);
     callback delete-selected();
 
+    callback overlay-text-changed(string);
+    callback adjust-overlay-font-size(int);
+    callback adjust-overlay-duration(int);
+    callback adjust-overlay-scale(int);
+    callback delete-selected-overlay();
+
     spacing: Theme.spacing-md;
 
-    // Selection Context Banner (RF03 / RF04)
+    // Selection Context Banner (RF03 / RF04 / Overlays)
     Rectangle {
         height: 32px;
         border-radius: Theme.radius-sm;
         background: root.selected-count > 1 ? Theme.accent-soft : Theme.surface-elevated;
         border-width: Theme.border-width;
-        border-color: root.selected-count > 0 ? Theme.timeline-focus : Theme.border-subtle;
+        border-color: (root.selected-count > 0 || root.has-selected-overlay) ? Theme.timeline-focus : Theme.border-subtle;
 
         Text {
-            text: root.selected-count == 0 ? "Nenhum clipe selecionado" : (
-                root.selected-count == 1 ? "Editando 1 clipe selecionado" : "Edição em Lote (" + root.selected-count + " clipes)"
-            );
-            color: root.selected-count > 0 ? Theme.ink : Theme.ink-muted;
+            text: root.has-selected-overlay
+                ? ("Editando " + root.selected-overlay-layer-name)
+                : (root.selected-count == 0 ? "Nenhum item selecionado" : (
+                    root.selected-count == 1 ? "Editando 1 clipe selecionado" : "Edição em Lote (" + root.selected-count + " clipes)"
+                ));
+            color: (root.selected-count > 0 || root.has-selected-overlay) ? Theme.ink : Theme.ink-muted;
             font-size: 11px;
             font-weight: 600;
             horizontal-alignment: center;
@@ -66,7 +84,7 @@ export component ClipInspectorContent inherits VerticalLayout {
         }
     }
 
-    if root.selected-count == 0 : Rectangle {
+    if root.selected-count == 0 && !root.has-selected-overlay : Rectangle {
         border-radius: Theme.radius-md;
         background: Theme.surface-elevated;
         border-width: Theme.border-width;
@@ -76,7 +94,7 @@ export component ClipInspectorContent inherits VerticalLayout {
             padding: Theme.spacing-md;
 
             Text {
-                text: "Selecione um clipe na timeline";
+                text: "Selecione um clipe ou camada na timeline";
                 color: Theme.ink-muted;
                 font-size: 12px;
                 font-weight: 500;
@@ -85,7 +103,280 @@ export component ClipInspectorContent inherits VerticalLayout {
         }
     }
 
-    if root.selected-count > 0 : VerticalLayout {
+    // OVERLAY LAYER INSPECTOR (Text / Image / PiP)
+    if root.has-selected-overlay : VerticalLayout {
+        spacing: Theme.spacing-md;
+
+        // Text Content Card (Kind 0)
+        if root.selected-overlay-kind == 0 : Rectangle {
+            border-radius: Theme.radius-md;
+            background: Theme.surface-elevated;
+            border-width: Theme.border-width;
+            border-color: Theme.border-subtle;
+
+            VerticalLayout {
+                padding: Theme.spacing-md;
+                spacing: Theme.spacing-sm;
+
+                Text {
+                    text: "Conteúdo do Texto";
+                    color: Theme.ink;
+                    font-size: 12px;
+                    font-weight: 600;
+                }
+
+                Rectangle {
+                    height: 32px;
+                    border-radius: Theme.radius-sm;
+                    background: Theme.code-bg;
+                    border-width: Theme.border-width;
+                    border-color: ov-text-input.has-focus ? Theme.timeline-focus : Theme.border-strong;
+
+                    ov-text-input := TextInput {
+                        x: Theme.spacing-sm;
+                        width: parent.width - Theme.spacing-md;
+                        height: parent.height;
+                        text <=> root.selected-overlay-text;
+                        color: Theme.ink;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        edited => {
+                            root.overlay-text-changed(self.text);
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "Fonte";
+                        color: Theme.ink-muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.spacing-xs;
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: fs-dec.has-hover ? Theme.surface-hover : Theme.surface-active;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-strong;
+                            Image { width: 12px; height: 12px; source: @image-url("../icons/minus.svg"); image-fit: contain; colorize: Theme.ink; }
+                            fs-dec := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-overlay-font-size(-4); } }
+                        }
+                        Rectangle {
+                            min-width: 56px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.code-bg;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-subtle;
+                            Text { text: root.selected-overlay-font-size-label; color: Theme.ink; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: fs-inc.has-hover ? Theme.surface-hover : Theme.surface-active;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-strong;
+                            Image { width: 12px; height: 12px; source: @image-url("../icons/plus.svg"); image-fit: contain; colorize: Theme.ink; }
+                            fs-inc := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-overlay-font-size(4); } }
+                        }
+                    }
+                }
+            }
+        }
+
+        // File Info Card (Kind 1 Image / Kind 2 PiP)
+        if root.selected-overlay-kind != 0 : Rectangle {
+            border-radius: Theme.radius-md;
+            background: Theme.surface-elevated;
+            border-width: Theme.border-width;
+            border-color: Theme.border-subtle;
+
+            VerticalLayout {
+                padding: Theme.spacing-md;
+                spacing: Theme.spacing-xs;
+
+                Text {
+                    text: root.selected-overlay-kind == 1 ? "Arquivo de Imagem" : "Vídeo Secundário (PiP)";
+                    color: Theme.ink;
+                    font-size: 12px;
+                    font-weight: 600;
+                }
+
+                Text {
+                    text: root.selected-overlay-text;
+                    color: Theme.ink-muted;
+                    font-size: 11px;
+                    overflow: elide;
+                }
+            }
+        }
+
+        // Timing & Transform Card (All Overlays)
+        Rectangle {
+            border-radius: Theme.radius-md;
+            background: Theme.surface-elevated;
+            border-width: Theme.border-width;
+            border-color: Theme.border-subtle;
+
+            VerticalLayout {
+                padding: Theme.spacing-md;
+                spacing: Theme.spacing-sm;
+
+                Text {
+                    text: "Tempo & Escala";
+                    color: Theme.ink;
+                    font-size: 12px;
+                    font-weight: 600;
+                }
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "Duração";
+                        color: Theme.ink-muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.spacing-xs;
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: dur-dec.has-hover ? Theme.surface-hover : Theme.surface-active;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-strong;
+                            Image { width: 12px; height: 12px; source: @image-url("../icons/minus.svg"); image-fit: contain; colorize: Theme.ink; }
+                            dur-dec := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-overlay-duration(-500); } }
+                        }
+                        Rectangle {
+                            min-width: 56px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.code-bg;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-subtle;
+                            Text { text: root.selected-overlay-duration-label; color: Theme.ink; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: dur-inc.has-hover ? Theme.surface-hover : Theme.surface-active;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-strong;
+                            Image { width: 12px; height: 12px; source: @image-url("../icons/plus.svg"); image-fit: contain; colorize: Theme.ink; }
+                            dur-inc := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-overlay-duration(500); } }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "Escala";
+                        color: Theme.ink-muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.spacing-xs;
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: sc-dec.has-hover ? Theme.surface-hover : Theme.surface-active;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-strong;
+                            Image { width: 12px; height: 12px; source: @image-url("../icons/minus.svg"); image-fit: contain; colorize: Theme.ink; }
+                            sc-dec := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-overlay-scale(-1); } }
+                        }
+                        Rectangle {
+                            min-width: 56px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.code-bg;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-subtle;
+                            Text { text: root.selected-overlay-scale-label; color: Theme.ink; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: sc-inc.has-hover ? Theme.surface-hover : Theme.surface-active;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-strong;
+                            Image { width: 12px; height: 12px; source: @image-url("../icons/plus.svg"); image-fit: contain; colorize: Theme.ink; }
+                            sc-inc := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-overlay-scale(1); } }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "Posição (arraste no vídeo)";
+                        color: Theme.ink-subtle;
+                        font-size: 10px;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.selected-overlay-pos-label;
+                        color: Theme.ink-muted;
+                        font-size: 10px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        // Delete Selected Overlay Layer
+        Rectangle {
+            height: 32px;
+            border-radius: Theme.radius-md;
+            background: del-ov-touch.has-hover ? Theme.rec : Theme.rec-soft;
+            border-width: Theme.border-width;
+            border-color: Theme.rec;
+
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: center;
+
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        width: 13px;
+                        height: 13px;
+                        source: @image-url("../icons/trash.svg");
+                        image-fit: contain;
+                        colorize: del-ov-touch.has-hover ? Theme.ink : Theme.rec;
+                    }
+                }
+
+                Text {
+                    text: "Excluir Camada";
+                    color: del-ov-touch.has-hover ? Theme.ink : Theme.rec;
+                    font-size: 11px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+
+            del-ov-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.delete-selected-overlay(); }
+            }
+        }
+    }
+
+    if root.selected-count > 0 && !root.has-selected-overlay : VerticalLayout {
         spacing: Theme.spacing-md;
 
         // Speed Card (0.5x – 4.0x, RF05)

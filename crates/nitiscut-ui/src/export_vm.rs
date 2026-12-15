@@ -24,6 +24,10 @@ pub enum ExportCommand {
     StopVoiceover,
     /// Open native file dialog to import an existing `.mp4` video into the Edit timeline.
     ImportVideo,
+    /// Open native file dialog to pick an image (PNG/JPG/WebP) for an upper overlay layer (RF05, RF06).
+    PickImageOverlay,
+    /// Open native file dialog to pick a secondary video for a PiP overlay layer (RF05, RF06).
+    PickPipOverlay,
     /// Toggle real-time playback in the Edit viewport from the current playhead.
     TogglePlayback {
         /// Immutable snapshot of the timeline to play.

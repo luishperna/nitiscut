@@ -12,18 +12,90 @@ use crossbeam_channel::Sender;
 use editor_vm::build_inspector_state;
 use export_vm::{ExportCommand, ExportViewModel};
 use nitiscut_domain::{
-    AspectRatio, CropFrame, MotionState, OverlayContent, OverlayItem, OverlayPosition,
+    AspectRatio, CropFrame, DomainEvent, MotionState, OverlayContent, OverlayItem, OverlayPosition,
     PlaybackSpeed, TimecodeMs, VolumeLevel,
 };
 use nitiscut_editor::EditorSession;
 use record_vm::{RecordCommand, RecordViewModel};
 use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
-use slint::{ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 use timeline_vm::{build_timeline_snapshot, TimelineSnapshot};
+
+thread_local! {
+    static CLIP_FILMSTRIPS: RefCell<HashMap<PathBuf, Image>> = RefCell::new(HashMap::new());
+    static PIP_FRAMES: RefCell<HashMap<PathBuf, Image>> = RefCell::new(HashMap::new());
+    static STATIC_OVERLAY_IMAGES: RefCell<HashMap<PathBuf, Image>> = RefCell::new(HashMap::new());
+}
+
+/// Registers a decoded horizontal filmstrip thumbnail for a base video clip path.
+pub fn register_clip_filmstrip(path: PathBuf, image: Image) {
+    CLIP_FILMSTRIPS.with(|cache| {
+        cache.borrow_mut().insert(path, image);
+    });
+}
+
+/// Registers the latest decoded video frame for a PiP overlay source path.
+pub fn register_pip_frame(path: PathBuf, image: Image) {
+    PIP_FRAMES.with(|cache| {
+        cache.borrow_mut().insert(path, image);
+    });
+}
+
+/// Updates a single PiP overlay's frame in-place inside `MainWindow::viewport_overlays`
+/// without rebuilding the Slint `VecModel` (preserves active drags and 24fps smoothness).
+pub fn update_pip_viewport_frame(window: &MainWindow, ui_index: i32, image: Image) {
+    let model = window.get_viewport_overlays();
+    if let Some(vec_model) = model
+        .as_any()
+        .downcast_ref::<VecModel<ViewportOverlayItem>>()
+    {
+        for row in 0..vec_model.row_count() {
+            if let Some(mut item) = vec_model.row_data(row) {
+                if item.ui_index == ui_index {
+                    item.image = image;
+                    item.has_image = true;
+                    vec_model.set_row_data(row, item);
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn cached_static_image(path: &Path) -> Option<Image> {
+    STATIC_OVERLAY_IMAGES.with(|cache| {
+        let mut map = cache.borrow_mut();
+        if let Some(img) = map.get(path) {
+            return Some(img.clone());
+        }
+        if let Ok(img) = Image::load_from_path(path) {
+            map.insert(path.to_path_buf(), img.clone());
+            return Some(img);
+        }
+        None
+    })
+}
+
+fn sync_vec_model_in_place<T: Clone + 'static>(
+    existing: &ModelRc<T>,
+    items: Vec<T>,
+    replace: impl FnOnce(ModelRc<T>),
+) {
+    if let Some(vec_model) = existing.as_any().downcast_ref::<VecModel<T>>() {
+        if vec_model.row_count() == items.len() {
+            for (i, item) in items.into_iter().enumerate() {
+                vec_model.set_row_data(i, item);
+            }
+            return;
+        }
+    }
+    replace(ModelRc::new(VecModel::from(items)));
+}
 
 #[allow(
     unsafe_code,
@@ -37,7 +109,7 @@ mod generated {
 
 pub use generated::{
     AudioClipItem, CameraProfileItem, MainWindow, OverlayTrackItem, ProjectCardItem, Theme,
-    TimelineClipItem,
+    TimelineClipItem, ViewportOverlayItem,
 };
 
 /// Errors emitted by the Slint presentation layer.
@@ -49,19 +121,31 @@ pub enum UiError {
 }
 
 /// Pushes a [`TimelineSnapshot`] into a [`MainWindow`]'s Slint models.
+///
+/// Updates existing `VecModel`s in-place whenever row counts match so Slint preserves
+/// active `TouchArea` pointer grabs during timeline and viewport drag-and-drop.
 pub fn apply_timeline_snapshot(window: &MainWindow, snap: &TimelineSnapshot) {
     let base_items: Vec<TimelineClipItem> = snap
         .base_clips
         .iter()
-        .map(|c| TimelineClipItem {
-            index: c.index,
-            label: SharedString::from(c.label.as_str()),
-            duration_label: SharedString::from(c.duration_label.as_str()),
-            speed_label: SharedString::from(c.speed_label.as_str()),
-            muted: c.muted,
-            selected: c.selected,
-            start_fraction: c.start_fraction,
-            width_fraction: c.width_fraction,
+        .map(|c| {
+            let thumb = CLIP_FILMSTRIPS.with(|cache| cache.borrow().get(&c.source_path).cloned());
+            let (has_thumbnail, thumbnail) = match thumb {
+                Some(img) => (true, img),
+                None => (false, Image::default()),
+            };
+            TimelineClipItem {
+                index: c.index,
+                label: SharedString::from(c.label.as_str()),
+                duration_label: SharedString::from(c.duration_label.as_str()),
+                speed_label: SharedString::from(c.speed_label.as_str()),
+                muted: c.muted,
+                selected: c.selected,
+                start_fraction: c.start_fraction,
+                width_fraction: c.width_fraction,
+                has_thumbnail,
+                thumbnail,
+            }
         })
         .collect();
 
@@ -69,10 +153,51 @@ pub fn apply_timeline_snapshot(window: &MainWindow, snap: &TimelineSnapshot) {
         .overlay_tracks
         .iter()
         .map(|o| OverlayTrackItem {
+            index: o.index,
             layer_name: SharedString::from(o.layer_name.as_str()),
             item_label: SharedString::from(o.item_label.as_str()),
             start_fraction: o.start_fraction,
             width_fraction: o.width_fraction,
+            selected: o.selected,
+            visible: o.visible,
+            locked: o.locked,
+        })
+        .collect();
+
+    let viewport_overlay_items: Vec<ViewportOverlayItem> = snap
+        .viewport_overlays
+        .iter()
+        .map(|o| {
+            let (has_image, image) = match (o.kind, &o.media_path) {
+                (1, Some(path)) => match cached_static_image(path) {
+                    Some(img) => (true, img),
+                    None => (false, Image::default()),
+                },
+                (2, Some(path)) => {
+                    let pip_img = PIP_FRAMES.with(|cache| cache.borrow().get(path).cloned());
+                    match pip_img {
+                        Some(img) => (true, img),
+                        None => (false, Image::default()),
+                    }
+                }
+                _ => (false, Image::default()),
+            };
+            ViewportOverlayItem {
+                ui_index: o.ui_index,
+                kind: o.kind,
+                text: SharedString::from(o.text.as_str()),
+                font_size: o.font_size,
+                image,
+                has_image,
+                start_fraction: o.start_fraction,
+                end_fraction: o.end_fraction,
+                x_norm: o.x_norm,
+                y_norm: o.y_norm,
+                scale: o.scale,
+                selected: o.selected,
+                visible: o.visible,
+                locked: o.locked,
+            }
         })
         .collect();
 
@@ -89,9 +214,34 @@ pub fn apply_timeline_snapshot(window: &MainWindow, snap: &TimelineSnapshot) {
         })
         .collect();
 
-    window.set_base_clips(ModelRc::new(VecModel::from(base_items)));
-    window.set_overlay_tracks(ModelRc::new(VecModel::from(overlay_items)));
-    window.set_audio_clips(ModelRc::new(VecModel::from(audio_items)));
+    let ruler_ticks: Vec<SharedString> = snap
+        .ruler_ticks
+        .iter()
+        .map(|t| SharedString::from(t.as_str()))
+        .collect();
+
+    sync_vec_model_in_place(&window.get_base_clips(), base_items, |m| {
+        window.set_base_clips(m);
+    });
+    sync_vec_model_in_place(&window.get_overlay_tracks(), overlay_items, |m| {
+        window.set_overlay_tracks(m);
+    });
+    sync_vec_model_in_place(
+        &window.get_viewport_overlays(),
+        viewport_overlay_items,
+        |m| {
+            window.set_viewport_overlays(m);
+        },
+    );
+    sync_vec_model_in_place(&window.get_audio_clips(), audio_items, |m| {
+        window.set_audio_clips(m);
+    });
+    sync_vec_model_in_place(&window.get_ruler_ticks(), ruler_ticks, |m| {
+        window.set_ruler_ticks(m);
+    });
+    window.set_base_track_visible(snap.base_track_visible);
+    window.set_base_track_locked(snap.base_track_locked);
+    window.set_audio_track_locked(snap.audio_track_locked);
     window.set_playhead_fraction(snap.playhead_fraction);
     window.set_total_duration_label(SharedString::from(snap.total_duration_label.as_str()));
     window.set_timecode(SharedString::from(snap.playhead_timecode.as_str()));
@@ -109,6 +259,20 @@ pub fn sync_editor_ui(window: &MainWindow, session: &EditorSession, export_vm: &
     window.set_clip_aspect_vertical(insp.aspect_is_vertical);
     window.set_clip_muted(insp.clip_muted);
     window.set_clip_volume_label(SharedString::from(insp.volume_label));
+    window.set_has_selected_overlay(insp.has_selected_overlay);
+    window.set_selected_overlay_kind(insp.selected_overlay_kind);
+    window.set_selected_overlay_layer_name(SharedString::from(insp.selected_overlay_layer_name));
+    if window.get_selected_overlay_text().as_str() != insp.selected_overlay_text {
+        window.set_selected_overlay_text(SharedString::from(insp.selected_overlay_text));
+    }
+    window.set_selected_overlay_font_size_label(SharedString::from(
+        insp.selected_overlay_font_size_label,
+    ));
+    window.set_selected_overlay_duration_label(SharedString::from(
+        insp.selected_overlay_duration_label,
+    ));
+    window.set_selected_overlay_scale_label(SharedString::from(insp.selected_overlay_scale_label));
+    window.set_selected_overlay_pos_label(SharedString::from(insp.selected_overlay_pos_label));
     window.set_can_undo(insp.can_undo);
     window.set_can_redo(insp.can_redo);
     window.set_export_strategy_hint(SharedString::from(
@@ -468,8 +632,12 @@ pub fn wire_editor_and_export_controls(
                 },
             ) {
                 let layer_num = ed.overlay_layer_ids().len() + 1;
-                ed.add_overlay_on_new_layer(format!("Texto {layer_num}"), item);
+                let ev = ed.add_overlay_on_new_layer(format!("Texto {layer_num}"), item);
+                if let DomainEvent::OverlayAdded { overlay_id, .. } = ev {
+                    let _ = ed.select_overlay(overlay_id);
+                }
                 if let Some(win) = weak.upgrade() {
+                    win.set_inspector_open(true);
                     sync_editor_ui(&win, &ed, &export_vm.borrow());
                 }
             }
@@ -480,7 +648,12 @@ pub fn wire_editor_and_export_controls(
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
+        let tx = export_tx.clone();
         window.on_add_image_overlay(move || {
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::PickImageOverlay);
+                return;
+            }
             let mut ed = session.borrow_mut();
             let start = ed.playhead().as_u64();
             if let Ok(item) = OverlayItem::new(
@@ -492,8 +665,12 @@ pub fn wire_editor_and_export_controls(
                 },
             ) {
                 let layer_num = ed.overlay_layer_ids().len() + 1;
-                ed.add_overlay_on_new_layer(format!("Imagem {layer_num}"), item);
+                let ev = ed.add_overlay_on_new_layer(format!("Imagem {layer_num}"), item);
+                if let DomainEvent::OverlayAdded { overlay_id, .. } = ev {
+                    let _ = ed.select_overlay(overlay_id);
+                }
                 if let Some(win) = weak.upgrade() {
+                    win.set_inspector_open(true);
                     sync_editor_ui(&win, &ed, &export_vm.borrow());
                 }
             }
@@ -504,7 +681,12 @@ pub fn wire_editor_and_export_controls(
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
+        let tx = export_tx.clone();
         window.on_add_pip_overlay(move || {
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::PickPipOverlay);
+                return;
+            }
             let mut ed = session.borrow_mut();
             let start = ed.playhead().as_u64();
             if let Ok(item) = OverlayItem::new(
@@ -519,10 +701,252 @@ pub fn wire_editor_and_export_controls(
                 },
             ) {
                 let layer_num = ed.overlay_layer_ids().len() + 1;
-                ed.add_overlay_on_new_layer(format!("PiP {layer_num}"), item);
+                let ev = ed.add_overlay_on_new_layer(format!("PiP {layer_num}"), item);
+                if let DomainEvent::OverlayAdded { overlay_id, .. } = ev {
+                    let _ = ed.select_overlay(overlay_id);
+                }
+                if let Some(win) = weak.upgrade() {
+                    win.set_inspector_open(true);
+                    sync_editor_ui(&win, &ed, &export_vm.borrow());
+                }
+            }
+        });
+    }
+
+    // Select overlay on timeline or viewport (RF06, RF07)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_overlay_clicked(move |idx| {
+            if idx < 0 {
+                return;
+            }
+            let mut ed = session.borrow_mut();
+            if let Some(id) = ed.overlay_id_at_ui_index(idx as usize) {
+                if ed.select_overlay(id).is_ok() {
+                    if let Some(win) = weak.upgrade() {
+                        win.set_inspector_open(true);
+                        sync_editor_ui(&win, &ed, &export_vm.borrow());
+                    }
+                }
+            }
+        });
+    }
+
+    // Drag overlay horizontally along timeline
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_overlay_moved(move |idx, frac| {
+            if idx < 0 {
+                return;
+            }
+            let mut ed = session.borrow_mut();
+            let total = ed.timeline().total_duration_ms().max(1);
+            let target_ms = (total as f64 * f64::from(frac.clamp(0.0, 1.0))).round() as u64;
+            if let Some(id) = ed.overlay_id_at_ui_index(idx as usize) {
+                let _ = ed.select_overlay(id);
+                if ed.move_overlay(id, target_ms).is_ok() {
+                    if let Some(win) = weak.upgrade() {
+                        sync_editor_ui(&win, &ed, &export_vm.borrow());
+                    }
+                }
+            }
+        });
+    }
+
+    // Drag overlay visually inside the Edit Viewport
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_overlay_repositioned(move |idx, x_norm, y_norm| {
+            if idx < 0 {
+                return;
+            }
+            let mut ed = session.borrow_mut();
+            if let Some(id) = ed.overlay_id_at_ui_index(idx as usize) {
+                let _ = ed.select_overlay(id);
+                let current_scale = ed
+                    .selected_overlay()
+                    .map(|(_, item)| item.position.scale())
+                    .unwrap_or(1.0);
+                if let Ok(pos) = OverlayPosition::new(
+                    x_norm.clamp(0.0, 1.0),
+                    y_norm.clamp(0.0, 1.0),
+                    current_scale,
+                ) {
+                    if ed.set_selected_overlay_position(pos).is_ok() {
+                        if let Some(win) = weak.upgrade() {
+                            sync_editor_ui(&win, &ed, &export_vm.borrow());
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    // Edit selected Text overlay content
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_overlay_text_changed(move |text| {
+            let mut ed = session.borrow_mut();
+            if ed.set_selected_overlay_text(text.to_string()).is_ok() {
                 if let Some(win) = weak.upgrade() {
                     sync_editor_ui(&win, &ed, &export_vm.borrow());
                 }
+            }
+        });
+    }
+
+    // Adjust selected Text overlay font size
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_adjust_overlay_font_size(move |delta| {
+            let mut ed = session.borrow_mut();
+            let current = ed
+                .selected_overlay()
+                .and_then(|(_, item)| match &item.content {
+                    OverlayContent::Text { font_size_px, .. } => Some(*font_size_px),
+                    _ => None,
+                })
+                .unwrap_or(48);
+            let next = (current as i32 + delta).clamp(12, 160) as u32;
+            if ed.set_selected_overlay_font_size(next).is_ok() {
+                if let Some(win) = weak.upgrade() {
+                    sync_editor_ui(&win, &ed, &export_vm.borrow());
+                }
+            }
+        });
+    }
+
+    // Adjust selected overlay duration
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_adjust_overlay_duration(move |delta_ms| {
+            let mut ed = session.borrow_mut();
+            let current = ed
+                .selected_overlay()
+                .map(|(_, item)| item.duration_ms())
+                .unwrap_or(3_000);
+            let next = (current as i64 + i64::from(delta_ms)).max(500) as u64;
+            if ed.set_selected_overlay_duration(next).is_ok() {
+                if let Some(win) = weak.upgrade() {
+                    sync_editor_ui(&win, &ed, &export_vm.borrow());
+                }
+            }
+        });
+    }
+
+    // Adjust selected overlay scale
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_adjust_overlay_scale(move |step| {
+            let mut ed = session.borrow_mut();
+            if let Some((_, item)) = ed.selected_overlay() {
+                let next_scale = (item.position.scale() + step as f32 * 0.1).clamp(0.1, 4.0);
+                if let Ok(pos) =
+                    OverlayPosition::new(item.position.x_norm(), item.position.y_norm(), next_scale)
+                {
+                    if ed.set_selected_overlay_position(pos).is_ok() {
+                        if let Some(win) = weak.upgrade() {
+                            sync_editor_ui(&win, &ed, &export_vm.borrow());
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    // Delete selected overlay layer
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_delete_selected_overlay(move || {
+            let mut ed = session.borrow_mut();
+            if ed.remove_selected_overlay().is_ok() {
+                if let Some(win) = weak.upgrade() {
+                    sync_editor_ui(&win, &ed, &export_vm.borrow());
+                }
+            }
+        });
+    }
+
+    // Track visibility & lock toggles
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_toggle_base_visible(move || {
+            let mut ed = session.borrow_mut();
+            ed.toggle_base_track_visible();
+            if let Some(win) = weak.upgrade() {
+                sync_editor_ui(&win, &ed, &export_vm.borrow());
+            }
+        });
+    }
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_toggle_base_locked(move || {
+            let mut ed = session.borrow_mut();
+            ed.toggle_base_track_locked();
+            if let Some(win) = weak.upgrade() {
+                sync_editor_ui(&win, &ed, &export_vm.borrow());
+            }
+        });
+    }
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_toggle_overlay_visible(move |idx| {
+            if idx < 0 {
+                return;
+            }
+            let mut ed = session.borrow_mut();
+            ed.toggle_overlay_layer_visible(idx as usize);
+            if let Some(win) = weak.upgrade() {
+                sync_editor_ui(&win, &ed, &export_vm.borrow());
+            }
+        });
+    }
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_toggle_overlay_locked(move |idx| {
+            if idx < 0 {
+                return;
+            }
+            let mut ed = session.borrow_mut();
+            ed.toggle_overlay_layer_locked(idx as usize);
+            if let Some(win) = weak.upgrade() {
+                sync_editor_ui(&win, &ed, &export_vm.borrow());
+            }
+        });
+    }
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_toggle_audio_locked(move || {
+            let mut ed = session.borrow_mut();
+            ed.toggle_audio_track_locked();
+            if let Some(win) = weak.upgrade() {
+                sync_editor_ui(&win, &ed, &export_vm.borrow());
             }
         });
     }

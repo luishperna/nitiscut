@@ -12,13 +12,19 @@ export struct TimelineClipItem {
     selected: bool,
     start-fraction: float,
     width-fraction: float,
+    has-thumbnail: bool,
+    thumbnail: image,
 }
 
 export struct OverlayTrackItem {
+    index: int,
     layer-name: string,
     item-label: string,
     start-fraction: float,
     width-fraction: float,
+    selected: bool,
+    visible: bool,
+    locked: bool,
 }
 
 export struct AudioClipItem {
@@ -30,72 +36,126 @@ export struct AudioClipItem {
     width-fraction: float,
 }
 
+component TrackMiniToggle inherits Rectangle {
+    in property <image> icon;
+    in property <bool> active: false;
+    in property <bool> danger: false;
+    callback clicked();
+
+    width: 20px;
+    height: 20px;
+    border-radius: Theme.radius-sm;
+    background: touch.has-hover ? Theme.surface-hover : (root.active ? Theme.surface-active : transparent);
+
+    Image {
+        width: 12px;
+        height: 12px;
+        source: root.icon;
+        image-fit: contain;
+        colorize: root.active ? (root.danger ? Theme.standby : Theme.ink) : Theme.ink-subtle;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 export component MagneticTimeline inherits Rectangle {
     in property <[TimelineClipItem]> base-clips;
     in property <[OverlayTrackItem]> overlay-tracks;
     in property <[AudioClipItem]> audio-clips;
+    in property <[string]> ruler-ticks: ["00:00:00:00", "00:00:05:00", "00:00:10:00", "00:00:15:00", "00:00:20:00", "00:00:25:00", "00:00:30:00"];
+    in property <bool> base-track-visible: true;
+    in property <bool> base-track-locked: false;
+    in property <bool> audio-track-locked: false;
     in-out property <float> playhead-fraction: 0.0;
     in property <string> total-duration-label: "00:00:00:00";
 
     callback seek-fraction(float);
     callback clip-clicked(int);
+    callback overlay-clicked(int);
+    callback overlay-moved(int, float);
+    callback toggle-base-visible();
+    callback toggle-base-locked();
+    callback toggle-overlay-visible(int);
+    callback toggle-overlay-locked(int);
+    callback toggle-audio-locked();
 
-    height: 210px;
+    property <length> header-w: 144px;
+
+    height: 224px;
     background: Theme.canvas;
 
     VerticalLayout {
         spacing: 0px;
 
-        // Time ruler (clickable/draggable to scrub playhead)
+        // Timecode Ruler (clickable/draggable to scrub playhead)
         ruler := Rectangle {
-            height: 24px;
+            height: 26px;
             background: Theme.surface;
 
-            HorizontalLayout {
-                padding-left: 112px;
-                padding-right: Theme.spacing-md;
-                alignment: space-between;
+            // Left corner above track headers
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: root.header-w;
+                height: parent.height;
+                background: Theme.surface;
 
-                Text {
-                    text: "00:00";
-                    color: Theme.ink-subtle;
-                    font-size: 10px;
-                    vertical-alignment: center;
-                }
-                Text {
-                    text: "25%";
-                    color: Theme.ink-subtle;
-                    font-size: 10px;
-                    vertical-alignment: center;
-                }
-                Text {
-                    text: "50%";
-                    color: Theme.ink-subtle;
-                    font-size: 10px;
-                    vertical-alignment: center;
-                }
-                Text {
-                    text: "75%";
-                    color: Theme.ink-subtle;
-                    font-size: 10px;
-                    vertical-alignment: center;
-                }
-                Text {
-                    text: root.total-duration-label;
-                    color: Theme.ink-muted;
-                    font-size: 10px;
-                    vertical-alignment: center;
+                Rectangle {
+                    x: parent.width - Theme.border-width;
+                    y: 0px;
+                    width: Theme.border-width;
+                    height: parent.height;
+                    background: Theme.border-subtle;
                 }
             }
 
-            // Interactive scrub track overlay aligned with clip lanes
-            Rectangle {
-                x: 108px;
+            // Real SMPTE timecode ticks aligned with track lanes
+            ruler-lane := Rectangle {
+                x: root.header-w;
                 y: 0px;
-                width: parent.width - 108px;
+                width: parent.width - root.header-w;
                 height: parent.height;
+                clip: true;
+
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 8px;
+                    alignment: space-between;
+
+                    for tick in root.ruler-ticks : VerticalLayout {
+                        alignment: end;
+                        spacing: 2px;
+
+                        Text {
+                            text: tick;
+                            color: Theme.ink-muted;
+                            font-size: 10px;
+                            font-weight: 500;
+                        }
+
+                        Rectangle {
+                            width: 1px;
+                            height: 5px;
+                            background: Theme.border-strong;
+                        }
+                    }
+                }
+
+                // Playhead cap on ruler
+                Rectangle {
+                    x: parent.width * root.playhead-fraction - 4px;
+                    y: parent.height - 8px;
+                    width: 9px;
+                    height: 8px;
+                    border-radius: 2px;
+                    background: Theme.timeline-focus;
+                }
 
                 ruler-touch := TouchArea {
+                    mouse-cursor: pointer;
                     pointer-event(ev) => {
                         if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
                             if (parent.width > 1px) {
@@ -113,11 +173,32 @@ export component MagneticTimeline inherits Rectangle {
             background: Theme.border-subtle;
         }
 
-        // Tracks stack + playhead overlay
-        Rectangle {
+        // Tracks stack + vertical grid + playhead overlay
+        tracks-area := Rectangle {
             vertical-stretch: 1;
             background: Theme.canvas;
             clip: true;
+
+            // Subtle vertical timecode grid lines across all tracks
+            Rectangle {
+                x: root.header-w;
+                y: 0px;
+                width: parent.width - root.header-w;
+                height: parent.height;
+
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 8px;
+                    alignment: space-between;
+
+                    for tick in root.ruler-ticks : Rectangle {
+                        width: 1px;
+                        height: parent.height;
+                        background: Theme.border-subtle;
+                        opacity: 0.45;
+                    }
+                }
+            }
 
             VerticalLayout {
                 padding-top: Theme.spacing-xs;
@@ -126,79 +207,175 @@ export component MagneticTimeline inherits Rectangle {
 
                 // 1. TOP: Upper Overlay Layers (highest Z-order at the top, RF06 & RF07)
                 for ov in root.overlay-tracks : Rectangle {
-                    height: 30px;
+                    height: 32px;
                     background: Theme.code-bg;
 
                     HorizontalLayout {
                         spacing: 0px;
 
+                        // Track Header with Name + Lock + Visibility Eye
                         Rectangle {
-                            width: 108px;
+                            width: root.header-w;
                             background: Theme.surface;
-                            Text {
-                                x: Theme.spacing-sm;
-                                text: ov.layer-name;
-                                color: Theme.ink-muted;
-                                font-size: 10px;
-                                font-weight: 600;
-                                vertical-alignment: center;
+
+                            HorizontalLayout {
+                                padding-left: Theme.spacing-sm;
+                                padding-right: 6px;
+                                spacing: 2px;
+                                alignment: space-between;
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: ov.layer-name;
+                                    color: ov.visible ? Theme.ink-muted : Theme.ink-subtle;
+                                    font-size: 10px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 2px;
+                                    alignment: center;
+
+                                    TrackMiniToggle {
+                                        icon: ov.locked ? @image-url("../icons/lock.svg") : @image-url("../icons/unlock.svg");
+                                        active: ov.locked;
+                                        danger: true;
+                                        clicked => { root.toggle-overlay-locked(ov.index); }
+                                    }
+
+                                    TrackMiniToggle {
+                                        icon: ov.visible ? @image-url("../icons/eye.svg") : @image-url("../icons/eye-off.svg");
+                                        active: !ov.visible;
+                                        danger: true;
+                                        clicked => { root.toggle-overlay-visible(ov.index); }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                x: parent.width - Theme.border-width;
+                                width: Theme.border-width;
+                                height: parent.height;
+                                background: Theme.border-subtle;
                             }
                         }
 
-                        Rectangle {
+                        ov-lane := Rectangle {
                             horizontal-stretch: 1;
                             clip: true;
 
-                            Rectangle {
-                                x: parent.width * ov.start-fraction;
+                            ov-block := Rectangle {
+                                property <length> grab-offset-x: 0px;
+
+                                x: ov-lane.width * ov.start-fraction;
                                 y: 2px;
-                                width: Math.max(24px, parent.width * ov.width-fraction);
+                                width: Math.max(54px, ov-lane.width * ov.width-fraction);
                                 height: parent.height - 4px;
                                 border-radius: Theme.radius-sm;
-                                background: Theme.timeline-overlay;
-                                border-width: Theme.border-width;
-                                border-color: Theme.border-strong;
+                                opacity: ov.visible ? 1.0 : 0.35;
+                                background: ov.selected ? Theme.surface-active : (ov-touch.has-hover && !ov.locked ? Theme.surface-hover : Theme.timeline-overlay);
+                                border-width: ov.selected ? 2px : Theme.border-width;
+                                border-color: ov.selected ? Theme.timeline-focus : (ov.locked ? Theme.standby : Theme.border-strong);
 
                                 Text {
                                     x: Theme.spacing-sm;
+                                    width: parent.width - Theme.spacing-md;
                                     text: ov.item-label;
                                     color: Theme.ink;
                                     font-size: 10px;
+                                    font-weight: ov.selected ? 600 : 400;
                                     vertical-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                ov-touch := TouchArea {
+                                    mouse-cursor: ov.locked ? default : pointer;
+                                    pointer-event(ev) => {
+                                        if (ov.locked) {
+                                            return;
+                                        }
+                                        if (ev.kind == PointerEventKind.down) {
+                                            ov-block.grab-offset-x = self.mouse-x;
+                                            root.overlay-clicked(ov.index);
+                                        } else if (ev.kind == PointerEventKind.move && self.pressed) {
+                                            if (ov-lane.width > 1px) {
+                                                root.overlay-moved(
+                                                    ov.index,
+                                                    Math.clamp((ov-block.x + self.mouse-x - ov-block.grab-offset-x) / ov-lane.width, 0.0, 1.0)
+                                                );
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
-                // 2. MIDDLE: Base Magnetic Video Track (RF01, RF06 — contiguous, zero gaps)
+                // 2. MIDDLE: Base Magnetic Video Track (RF01, RF06 — contiguous, zero gaps, filmstrip frames)
                 Rectangle {
-                    height: 58px;
+                    height: 74px;
                     background: Theme.code-bg;
 
                     HorizontalLayout {
                         spacing: 0px;
 
                         Rectangle {
-                            width: 108px;
+                            width: root.header-w;
                             background: Theme.surface;
 
-                            VerticalLayout {
+                            HorizontalLayout {
                                 padding-left: Theme.spacing-sm;
-                                alignment: center;
+                                padding-right: 6px;
                                 spacing: 2px;
+                                alignment: space-between;
 
-                                Text {
-                                    text: "Vídeo Base";
-                                    color: Theme.ink;
-                                    font-size: 11px;
-                                    font-weight: 600;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 2px;
+
+                                    Text {
+                                        text: "Vídeo Base";
+                                        color: root.base-track-visible ? Theme.ink : Theme.ink-subtle;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: root.base-track-locked ? "Bloqueada" : "Magnética";
+                                        color: root.base-track-locked ? Theme.standby : Theme.ink-subtle;
+                                        font-size: 9px;
+                                    }
                                 }
-                                Text {
-                                    text: "Magnética";
-                                    color: Theme.ink-subtle;
-                                    font-size: 9px;
+
+                                HorizontalLayout {
+                                    spacing: 2px;
+                                    alignment: center;
+
+                                    TrackMiniToggle {
+                                        icon: root.base-track-locked ? @image-url("../icons/lock.svg") : @image-url("../icons/unlock.svg");
+                                        active: root.base-track-locked;
+                                        danger: true;
+                                        clicked => { root.toggle-base-locked(); }
+                                    }
+
+                                    TrackMiniToggle {
+                                        icon: root.base-track-visible ? @image-url("../icons/eye.svg") : @image-url("../icons/eye-off.svg");
+                                        active: !root.base-track-visible;
+                                        danger: true;
+                                        clicked => { root.toggle-base-visible(); }
+                                    }
                                 }
+                            }
+
+                            Rectangle {
+                                x: parent.width - Theme.border-width;
+                                width: Theme.border-width;
+                                height: parent.height;
+                                background: Theme.border-subtle;
                             }
                         }
 
@@ -216,52 +393,96 @@ export component MagneticTimeline inherits Rectangle {
 
                             for clip in root.base-clips : Rectangle {
                                 x: parent.width * clip.start-fraction;
-                                y: 4px;
-                                width: Math.max(28px, parent.width * clip.width-fraction - 2px);
-                                height: parent.height - 8px;
+                                y: 3px;
+                                width: Math.max(36px, parent.width * clip.width-fraction - 2px);
+                                height: parent.height - 6px;
                                 border-radius: Theme.radius-sm;
+                                opacity: root.base-track-visible ? 1.0 : 0.35;
                                 background: Theme.timeline-clip;
                                 border-width: clip.selected ? 2px : Theme.border-width;
-                                border-color: clip.selected ? Theme.timeline-focus : Theme.border-strong;
+                                border-color: clip.selected ? Theme.timeline-focus : (root.base-track-locked ? Theme.standby : Theme.border-strong);
+                                clip: true;
 
                                 VerticalLayout {
-                                    padding-left: Theme.spacing-sm;
-                                    padding-right: Theme.spacing-sm;
-                                    alignment: center;
-                                    spacing: 2px;
+                                    spacing: 0px;
 
-                                    Text {
-                                        text: clip.label;
-                                        color: Theme.ink;
-                                        font-size: 11px;
-                                        font-weight: 600;
-                                        overflow: elide;
+                                    // Top title strip (matching NLE filmstrip clip style)
+                                    Rectangle {
+                                        height: 18px;
+                                        background: clip.selected ? Theme.timeline-focus : Theme.surface-active;
+
+                                        HorizontalLayout {
+                                            padding-left: 6px;
+                                            padding-right: 6px;
+                                            spacing: 6px;
+                                            alignment: space-between;
+
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                text: clip.label;
+                                                color: clip.selected ? Theme.accent-ink : Theme.ink;
+                                                font-size: 10px;
+                                                font-weight: 700;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+
+                                            HorizontalLayout {
+                                                spacing: 4px;
+                                                if clip.speed-label != "1.0x" : Text {
+                                                    text: clip.speed-label;
+                                                    color: clip.selected ? Theme.accent-ink : Theme.timeline-focus;
+                                                    font-size: 9px;
+                                                    font-weight: 700;
+                                                    vertical-alignment: center;
+                                                }
+                                                if clip.muted : Text {
+                                                    text: "MUDO";
+                                                    color: Theme.rec;
+                                                    font-size: 9px;
+                                                    font-weight: 700;
+                                                    vertical-alignment: center;
+                                                }
+                                                Text {
+                                                    text: clip.duration-label;
+                                                    color: clip.selected ? Theme.accent-ink : Theme.ink-muted;
+                                                    font-size: 9px;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
                                     }
 
-                                    HorizontalLayout {
-                                        spacing: Theme.spacing-xs;
-                                        Text {
+                                    // Video filmstrip frames body
+                                    Rectangle {
+                                        vertical-stretch: 1;
+                                        background: Theme.code-bg;
+                                        clip: true;
+
+                                        if clip.has-thumbnail : Image {
+                                            width: 100%;
+                                            height: 100%;
+                                            source: clip.thumbnail;
+                                            image-fit: cover;
+                                        }
+
+                                        if !clip.has-thumbnail : Text {
                                             text: clip.duration-label;
-                                            color: Theme.ink-muted;
+                                            color: Theme.ink-subtle;
                                             font-size: 10px;
-                                        }
-                                        if clip.speed-label != "1.0x" : Text {
-                                            text: clip.speed-label;
-                                            color: Theme.timeline-focus;
-                                            font-size: 10px;
-                                            font-weight: 600;
-                                        }
-                                        if clip.muted : Text {
-                                            text: "MUDO";
-                                            color: Theme.rec;
-                                            font-size: 10px;
-                                            font-weight: 700;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
                                         }
                                     }
                                 }
 
                                 TouchArea {
-                                    clicked => { root.clip-clicked(clip.index); }
+                                    mouse-cursor: root.base-track-locked ? default : pointer;
+                                    clicked => {
+                                        if (!root.base-track-locked) {
+                                            root.clip-clicked(clip.index);
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -277,16 +498,38 @@ export component MagneticTimeline inherits Rectangle {
                         spacing: 0px;
 
                         Rectangle {
-                            width: 108px;
+                            width: root.header-w;
                             background: Theme.surface;
 
-                            Text {
-                                x: Theme.spacing-sm;
-                                text: "Áudio / Voz";
-                                color: Theme.ink-muted;
-                                font-size: 10px;
-                                font-weight: 600;
-                                vertical-alignment: center;
+                            HorizontalLayout {
+                                padding-left: Theme.spacing-sm;
+                                padding-right: 6px;
+                                spacing: 2px;
+                                alignment: space-between;
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: "Áudio / Voz";
+                                    color: Theme.ink-muted;
+                                    font-size: 10px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                TrackMiniToggle {
+                                    icon: root.audio-track-locked ? @image-url("../icons/lock.svg") : @image-url("../icons/unlock.svg");
+                                    active: root.audio-track-locked;
+                                    danger: true;
+                                    clicked => { root.toggle-audio-locked(); }
+                                }
+                            }
+
+                            Rectangle {
+                                x: parent.width - Theme.border-width;
+                                width: Theme.border-width;
+                                height: parent.height;
+                                background: Theme.border-subtle;
                             }
                         }
 
@@ -302,7 +545,7 @@ export component MagneticTimeline inherits Rectangle {
                                 border-radius: Theme.radius-sm;
                                 background: Theme.timeline-audio;
                                 border-width: Theme.border-width;
-                                border-color: audio.muted ? Theme.rec : Theme.border-strong;
+                                border-color: audio.muted ? Theme.rec : (root.audio-track-locked ? Theme.standby : Theme.border-strong);
 
                                 HorizontalLayout {
                                     padding-left: Theme.spacing-sm;
@@ -349,7 +592,7 @@ export component MagneticTimeline inherits Rectangle {
 
             // Vertical Playhead / Agulha (Theme.timeline-focus #38bdf8)
             Rectangle {
-                x: 108px + (parent.width - 108px) * root.playhead-fraction;
+                x: root.header-w + (parent.width - root.header-w) * root.playhead-fraction;
                 y: 0px;
                 width: 2px;
                 height: parent.height;

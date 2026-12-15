@@ -3,7 +3,7 @@
 
 import { Theme } from "theme.slint";
 import { TitleBar } from "components/titlebar.slint";
-import { Viewport } from "components/viewport.slint";
+import { Viewport, ViewportOverlayItem } from "components/viewport.slint";
 import { InspectorShell } from "components/inspector_shell.slint";
 import { ProjectsView, ProjectCardItem } from "views/projects_view.slint";
 import { CameraProfileItem, RecordControlsBar } from "views/record_view.slint";
@@ -19,7 +19,7 @@ import {
     AudioClipItem,
 } from "components/timeline.slint";
 
-export { Theme, ProjectCardItem, CameraProfileItem, TimelineClipItem, OverlayTrackItem, AudioClipItem }
+export { Theme, ProjectCardItem, CameraProfileItem, TimelineClipItem, OverlayTrackItem, ViewportOverlayItem, AudioClipItem }
 
 export component MainWindow inherits Window {
     title: "NitisCut";
@@ -73,7 +73,12 @@ export component MainWindow inherits Window {
     // Edit Mode Timeline & Inspector Properties (TASK-10, TASK-11)
     in property <[TimelineClipItem]> base-clips;
     in property <[OverlayTrackItem]> overlay-tracks;
+    in property <[ViewportOverlayItem]> viewport-overlays;
     in property <[AudioClipItem]> audio-clips;
+    in property <[string]> ruler-ticks: ["00:00:00:00", "00:00:05:00", "00:00:10:00", "00:00:15:00", "00:00:20:00", "00:00:25:00", "00:00:30:00"];
+    in-out property <bool> base-track-visible: true;
+    in-out property <bool> base-track-locked: false;
+    in-out property <bool> audio-track-locked: false;
     in-out property <float> playhead-fraction: 0.0;
     in-out property <string> total-duration-label: "00:00:00:00";
     in-out property <int> selected-count: 0;
@@ -82,6 +87,14 @@ export component MainWindow inherits Window {
     in-out property <bool> clip-aspect-vertical: false;
     in-out property <bool> clip-muted: false;
     in-out property <string> clip-volume-label: "100%";
+    in-out property <bool> has-selected-overlay: false;
+    in-out property <int> selected-overlay-kind: 0;
+    in-out property <string> selected-overlay-layer-name: "";
+    in-out property <string> selected-overlay-text: "";
+    in-out property <string> selected-overlay-font-size-label: "48px";
+    in-out property <string> selected-overlay-duration-label: "3.0s";
+    in-out property <string> selected-overlay-scale-label: "100%";
+    in-out property <string> selected-overlay-pos-label: "50% · 50%";
     in-out property <bool> can-undo: false;
     in-out property <bool> can-redo: false;
     in-out property <bool> is-playing: false;
@@ -131,6 +144,19 @@ export component MainWindow inherits Window {
     callback toggle-playback();
     callback seek-fraction(float);
     callback clip-clicked(int);
+    callback overlay-clicked(int);
+    callback overlay-moved(int, float);
+    callback overlay-repositioned(int, float, float);
+    callback overlay-text-changed(string);
+    callback adjust-overlay-font-size(int);
+    callback adjust-overlay-duration(int);
+    callback adjust-overlay-scale(int);
+    callback delete-selected-overlay();
+    callback toggle-base-visible();
+    callback toggle-base-locked();
+    callback toggle-overlay-visible(int);
+    callback toggle-overlay-locked(int);
+    callback toggle-audio-locked();
     callback split-clicked();
     callback delete-selected-clips();
     callback select-all-clips();
@@ -235,9 +261,14 @@ export component MainWindow inherits Window {
                             has-camera-frame: root.has-camera-frame;
                             camera-frame: root.camera-frame;
                             has-editor-frame: root.has-editor-frame;
+                            base-track-visible: root.base-track-visible;
                             editor-frame: root.editor-frame;
                             editor-clip-label: root.editor-clip-label;
+                            playhead-fraction: root.playhead-fraction;
+                            viewport-overlays: root.viewport-overlays;
                             import-video-clicked => { root.import-video-clicked(); }
+                            overlay-clicked(idx) => { root.overlay-clicked(idx); }
+                            overlay-repositioned(idx, x, y) => { root.overlay-repositioned(idx, x, y); }
                         }
 
                         VoiceoverOverlay {
@@ -279,7 +310,7 @@ export component MainWindow inherits Window {
 
                         EditToolbar {
                             is-playing: root.is-playing;
-                            has-selection: root.selected-count > 0;
+                            has-selection: root.selected-count > 0 || root.has-selected-overlay;
                             is-batch: root.selected-count > 1;
                             can-undo: root.can-undo;
                             can-redo: root.can-redo;
@@ -290,7 +321,13 @@ export component MainWindow inherits Window {
                             toggle-playback => { root.toggle-playback(); }
                             import-video-clicked => { root.import-video-clicked(); }
                             split-clicked => { root.split-clicked(); }
-                            delete-clicked => { root.delete-selected-clips(); }
+                            delete-clicked => {
+                                if (root.has-selected-overlay) {
+                                    root.delete-selected-overlay();
+                                } else {
+                                    root.delete-selected-clips();
+                                }
+                            }
                             select-all-clicked => { root.select-all-clips(); }
                             add-text-overlay => { root.add-text-overlay(); }
                             add-image-overlay => { root.add-image-overlay(); }
@@ -309,11 +346,22 @@ export component MainWindow inherits Window {
                             base-clips: root.base-clips;
                             overlay-tracks: root.overlay-tracks;
                             audio-clips: root.audio-clips;
+                            ruler-ticks: root.ruler-ticks;
+                            base-track-visible: root.base-track-visible;
+                            base-track-locked: root.base-track-locked;
+                            audio-track-locked: root.audio-track-locked;
                             playhead-fraction <=> root.playhead-fraction;
                             total-duration-label: root.total-duration-label;
 
                             seek-fraction(frac) => { root.seek-fraction(frac); }
                             clip-clicked(idx) => { root.clip-clicked(idx); }
+                            overlay-clicked(idx) => { root.overlay-clicked(idx); }
+                            overlay-moved(idx, frac) => { root.overlay-moved(idx, frac); }
+                            toggle-base-visible => { root.toggle-base-visible(); }
+                            toggle-base-locked => { root.toggle-base-locked(); }
+                            toggle-overlay-visible(idx) => { root.toggle-overlay-visible(idx); }
+                            toggle-overlay-locked(idx) => { root.toggle-overlay-locked(idx); }
+                            toggle-audio-locked => { root.toggle-audio-locked(); }
                         }
                     }
                 }
@@ -334,6 +382,15 @@ export component MainWindow inherits Window {
                     clip-muted: root.clip-muted;
                     clip-volume-label: root.clip-volume-label;
 
+                    has-selected-overlay: root.has-selected-overlay;
+                    selected-overlay-kind: root.selected-overlay-kind;
+                    selected-overlay-layer-name: root.selected-overlay-layer-name;
+                    selected-overlay-text <=> root.selected-overlay-text;
+                    selected-overlay-font-size-label: root.selected-overlay-font-size-label;
+                    selected-overlay-duration-label: root.selected-overlay-duration-label;
+                    selected-overlay-scale-label: root.selected-overlay-scale-label;
+                    selected-overlay-pos-label: root.selected-overlay-pos-label;
+
                     close-requested => { root.inspector-open = false; }
                     select-profile(idx) => { root.select-profile(idx); }
                     adjust-sensitivity(d) => { root.adjust-sensitivity(d); }
@@ -346,6 +403,12 @@ export component MainWindow inherits Window {
                     toggle-clip-muted => { root.toggle-clip-muted(); }
                     adjust-clip-volume(d) => { root.adjust-clip-volume(d); }
                     delete-selected-clips => { root.delete-selected-clips(); }
+
+                    overlay-text-changed(t) => { root.overlay-text-changed(t); }
+                    adjust-overlay-font-size(d) => { root.adjust-overlay-font-size(d); }
+                    adjust-overlay-duration(d) => { root.adjust-overlay-duration(d); }
+                    adjust-overlay-scale(d) => { root.adjust-overlay-scale(d); }
+                    delete-selected-overlay => { root.delete-selected-overlay(); }
                 }
             }
         }

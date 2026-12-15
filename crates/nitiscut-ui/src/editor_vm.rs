@@ -1,9 +1,9 @@
 //! Contextual & Batch Editor Inspector ViewModel (TASK-11, RF03, RF04, RF05).
 
-use nitiscut_domain::AspectRatio;
+use nitiscut_domain::{AspectRatio, OverlayContent};
 use nitiscut_editor::EditorSession;
 
-/// Summary state of the active clip selection shown in the contextual inspector.
+/// Summary state of the active clip or overlay selection shown in the contextual inspector.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClipInspectorState {
     /// Number of currently selected clips (`0`, `1`, or `N` for batch mode).
@@ -22,6 +22,22 @@ pub struct ClipInspectorState {
     pub volume_value: f32,
     /// Formatted volume percentage (e.g., `"100%"`).
     pub volume_label: String,
+    /// Whether an overlay layer item is currently selected.
+    pub has_selected_overlay: bool,
+    /// Kind of selected overlay (`0` = Text, `1` = Image, `2` = PiP).
+    pub selected_overlay_kind: i32,
+    /// Layer name of the selected overlay (e.g., `"Texto 1"`).
+    pub selected_overlay_layer_name: String,
+    /// Text content (for Text) or filename (for Image/PiP) of the selected overlay.
+    pub selected_overlay_text: String,
+    /// Formatted font size label (e.g., `"48px"`).
+    pub selected_overlay_font_size_label: String,
+    /// Formatted duration label (e.g., `"3.0s"`).
+    pub selected_overlay_duration_label: String,
+    /// Formatted scale percentage (e.g., `"100%"`).
+    pub selected_overlay_scale_label: String,
+    /// Formatted X/Y position (e.g., `"50% · 50%"`).
+    pub selected_overlay_pos_label: String,
     /// Undo availability.
     pub can_undo: bool,
     /// Redo availability.
@@ -39,6 +55,14 @@ impl Default for ClipInspectorState {
             clip_muted: false,
             volume_value: 1.0,
             volume_label: "100%".to_owned(),
+            has_selected_overlay: false,
+            selected_overlay_kind: 0,
+            selected_overlay_layer_name: String::new(),
+            selected_overlay_text: String::new(),
+            selected_overlay_font_size_label: "48px".to_owned(),
+            selected_overlay_duration_label: "3.0s".to_owned(),
+            selected_overlay_scale_label: "100%".to_owned(),
+            selected_overlay_pos_label: "50% · 50%".to_owned(),
             can_undo: false,
             can_redo: false,
         }
@@ -48,6 +72,48 @@ impl Default for ClipInspectorState {
 /// Projects the current [`EditorSession`] selection into [`ClipInspectorState`].
 #[must_use]
 pub fn build_inspector_state(session: &EditorSession) -> ClipInspectorState {
+    let mut state = ClipInspectorState {
+        can_undo: session.can_undo(),
+        can_redo: session.can_redo(),
+        ..ClipInspectorState::default()
+    };
+
+    if let Some((layer_name, item)) = session.selected_overlay() {
+        state.has_selected_overlay = true;
+        state.selected_overlay_layer_name = layer_name.to_owned();
+        state.selected_overlay_duration_label =
+            format!("{:.1}s", item.duration_ms() as f64 / 1000.0);
+        state.selected_overlay_scale_label =
+            format!("{}%", (item.position.scale() * 100.0).round() as u32);
+        state.selected_overlay_pos_label = format!(
+            "{}% · {}%",
+            (item.position.x_norm() * 100.0).round() as u32,
+            (item.position.y_norm() * 100.0).round() as u32,
+        );
+        match &item.content {
+            OverlayContent::Text { text, font_size_px } => {
+                state.selected_overlay_kind = 0;
+                state.selected_overlay_text = text.clone();
+                state.selected_overlay_font_size_label = format!("{font_size_px}px");
+            }
+            OverlayContent::Image { source_path } => {
+                state.selected_overlay_kind = 1;
+                state.selected_overlay_text = source_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "Imagem".to_owned());
+            }
+            OverlayContent::PipVideo { source_path, .. } => {
+                state.selected_overlay_kind = 2;
+                state.selected_overlay_text = source_path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "PiP".to_owned());
+            }
+        }
+        return state;
+    }
+
     let selected_count = session.selection().len() as i32;
     let first_selected = session
         .timeline()
@@ -56,27 +122,18 @@ pub fn build_inspector_state(session: &EditorSession) -> ClipInspectorState {
         .iter()
         .find(|clip| session.selection().is_selected(clip.id));
 
-    match first_selected {
-        Some(clip) => {
-            let zoom = clip.crop.zoom();
-            let vol = clip.volume.value();
-            ClipInspectorState {
-                selected_count,
-                speed_label: format!("{:.1}x", clip.speed.value()),
-                zoom_label: format!("{zoom:.2}x"),
-                zoom_value: zoom,
-                aspect_is_vertical: clip.crop.aspect_ratio() == AspectRatio::Vertical9x16,
-                clip_muted: clip.muted,
-                volume_value: vol,
-                volume_label: format!("{}%", (vol * 100.0).round() as u32),
-                can_undo: session.can_undo(),
-                can_redo: session.can_redo(),
-            }
-        }
-        None => ClipInspectorState {
-            can_undo: session.can_undo(),
-            can_redo: session.can_redo(),
-            ..ClipInspectorState::default()
-        },
+    if let Some(clip) = first_selected {
+        let zoom = clip.crop.zoom();
+        let vol = clip.volume.value();
+        state.selected_count = selected_count;
+        state.speed_label = format!("{:.1}x", clip.speed.value());
+        state.zoom_label = format!("{zoom:.2}x");
+        state.zoom_value = zoom;
+        state.aspect_is_vertical = clip.crop.aspect_ratio() == AspectRatio::Vertical9x16;
+        state.clip_muted = clip.muted;
+        state.volume_value = vol;
+        state.volume_label = format!("{}%", (vol * 100.0).round() as u32);
     }
+
+    state
 }

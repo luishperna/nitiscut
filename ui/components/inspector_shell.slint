@@ -25,6 +25,16 @@ export component InspectorShell inherits Rectangle {
     in property <bool> clip-muted: false;
     in property <string> clip-volume-label: "100%";
 
+    // Contextual Overlay Inspector bindings (RF05, RF06, RF07)
+    in property <bool> has-selected-overlay: false;
+    in property <int> selected-overlay-kind: 0;
+    in property <string> selected-overlay-layer-name: "";
+    in-out property <string> selected-overlay-text: "";
+    in property <string> selected-overlay-font-size-label: "48px";
+    in property <string> selected-overlay-duration-label: "3.0s";
+    in property <string> selected-overlay-scale-label: "100%";
+    in property <string> selected-overlay-pos-label: "50% · 50%";
+
     callback close-requested();
     callback select-profile(int);
     callback adjust-sensitivity(int);
@@ -37,6 +47,12 @@ export component InspectorShell inherits Rectangle {
     callback toggle-clip-muted();
     callback adjust-clip-volume(int);
     callback delete-selected-clips();
+
+    callback overlay-text-changed(string);
+    callback adjust-overlay-font-size(int);
+    callback adjust-overlay-duration(int);
+    callback adjust-overlay-scale(int);
+    callback delete-selected-overlay();
 
     width: root.open ? 300px : 38px;
     background: Theme.surface;
@@ -153,12 +169,27 @@ export component InspectorShell inherits Rectangle {
                 clip-muted: root.clip-muted;
                 volume-label: root.clip-volume-label;
 
+                has-selected-overlay: root.has-selected-overlay;
+                selected-overlay-kind: root.selected-overlay-kind;
+                selected-overlay-layer-name: root.selected-overlay-layer-name;
+                selected-overlay-text <=> root.selected-overlay-text;
+                selected-overlay-font-size-label: root.selected-overlay-font-size-label;
+                selected-overlay-duration-label: root.selected-overlay-duration-label;
+                selected-overlay-scale-label: root.selected-overlay-scale-label;
+                selected-overlay-pos-label: root.selected-overlay-pos-label;
+
                 set-speed(s) => { root.set-clip-speed(s); }
                 set-aspect-vertical(v) => { root.set-clip-aspect-vertical(v); }
                 adjust-zoom(d) => { root.adjust-clip-zoom(d); }
                 toggle-clip-muted => { root.toggle-clip-muted(); }
                 adjust-volume(d) => { root.adjust-clip-volume(d); }
                 delete-selected => { root.delete-selected-clips(); }
+
+                overlay-text-changed(t) => { root.overlay-text-changed(t); }
+                adjust-overlay-font-size(d) => { root.adjust-overlay-font-size(d); }
+                adjust-overlay-duration(d) => { root.adjust-overlay-duration(d); }
+                adjust-overlay-scale(d) => { root.adjust-overlay-scale(d); }
+                delete-selected-overlay => { root.delete-selected-overlay(); }
             }
 
             Rectangle { vertical-stretch: 1; }
