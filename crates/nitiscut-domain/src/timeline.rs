@@ -89,6 +89,8 @@ pub struct VideoClip {
     in_ms: u64,
     /// Exclusive trim end in the source media (ms).
     out_ms: u64,
+    /// Total available duration of the underlying source file (ms), bounding edge extension.
+    source_duration_ms: u64,
     /// Playback speed multiplier (`0.5x`–`4.0x`, RF05).
     pub speed: PlaybackSpeed,
     /// Framing, zoom, and pan transform (RF03, RF04, RF05).
@@ -100,6 +102,9 @@ pub struct VideoClip {
 }
 
 impl VideoClip {
+    /// Minimum trimmed clip duration in milliseconds (prevents zero-length collapse).
+    pub const MIN_DURATION_MS: u64 = 250;
+
     /// Creates a new validated `VideoClip`.
     pub fn new(source_path: PathBuf, in_ms: u64, out_ms: u64) -> Result<Self, DomainError> {
         if out_ms <= in_ms {
@@ -110,11 +115,42 @@ impl VideoClip {
             source_path,
             in_ms,
             out_ms,
+            source_duration_ms: out_ms,
             speed: PlaybackSpeed::normal(),
             crop: CropFrame::identity(),
             volume: VolumeLevel::normal(),
             muted: false,
         })
+    }
+
+    /// Total duration of the underlying source media in milliseconds.
+    #[must_use]
+    pub const fn source_duration_ms(&self) -> u64 {
+        self.source_duration_ms
+    }
+
+    /// Trims or extends the start edge (`in_ms`) by an effective timeline delta in milliseconds.
+    ///
+    /// Positive `delta_eff_ms` shortens from the left; negative extends back toward `0`.
+    pub fn trim_in_by_effective_delta(&mut self, delta_eff_ms: i64) {
+        let raw_delta = (delta_eff_ms as f64 * f64::from(self.speed.value())).round() as i64;
+        let max_in = self.out_ms.saturating_sub(Self::MIN_DURATION_MS);
+        let next_in = (self.in_ms as i64 + raw_delta).clamp(0, max_in as i64) as u64;
+        self.in_ms = next_in;
+    }
+
+    /// Trims or extends the end edge (`out_ms`) by an effective timeline delta in milliseconds.
+    ///
+    /// Negative `delta_eff_ms` shortens from the right; positive extends up to `source_duration_ms`.
+    pub fn trim_out_by_effective_delta(&mut self, delta_eff_ms: i64) {
+        let raw_delta = (delta_eff_ms as f64 * f64::from(self.speed.value())).round() as i64;
+        let min_out = self
+            .in_ms
+            .saturating_add(Self::MIN_DURATION_MS)
+            .min(self.source_duration_ms);
+        let next_out = (self.out_ms as i64 + raw_delta)
+            .clamp(min_out as i64, self.source_duration_ms as i64) as u64;
+        self.out_ms = next_out;
     }
 
     /// Inclusive trim start in milliseconds.
@@ -168,6 +204,7 @@ impl VideoClip {
             source_path: self.source_path.clone(),
             in_ms: self.in_ms,
             out_ms: split_source_ms,
+            source_duration_ms: self.source_duration_ms,
             speed: self.speed,
             crop: self.crop,
             volume: self.volume,
@@ -179,6 +216,7 @@ impl VideoClip {
             source_path: self.source_path.clone(),
             in_ms: split_source_ms,
             out_ms: self.out_ms,
+            source_duration_ms: self.source_duration_ms,
             speed: self.speed,
             crop: self.crop,
             volume: self.volume,
@@ -905,6 +943,33 @@ impl Timeline {
             .unwrap_or(0);
         let audio_end = self.audio_track.end_ms();
         base.max(overlays_end).max(audio_end)
+    }
+
+    /// Computes a clean whole-second ruler scale `(display_duration_ms, tick_step_ms)`
+    /// so every timeline ruler marker lands on an exact integer second (e.g. `1s`, `2s`, `5s`, `10s`).
+    #[must_use]
+    pub fn ruler_scale_ms(&self) -> (u64, u64) {
+        Self::ruler_scale_for_duration(self.total_duration_ms())
+    }
+
+    /// Pure helper computing `(display_duration_ms, tick_step_ms)` for any duration in milliseconds.
+    #[must_use]
+    pub fn ruler_scale_for_duration(total_ms: u64) -> (u64, u64) {
+        if total_ms == 0 {
+            return (10_000, 2_000);
+        }
+        const CANDIDATE_STEPS_SECS: [u64; 9] = [1, 2, 5, 10, 15, 30, 60, 120, 300];
+        let total_secs = total_ms.div_ceil(1_000).max(1);
+        for step in CANDIDATE_STEPS_SECS {
+            let intervals = total_secs.div_ceil(step);
+            if intervals <= 8 {
+                let display_ms = (intervals * step).max(step) * 1_000;
+                return (display_ms, step * 1_000);
+            }
+        }
+        let step = 600_u64;
+        let intervals = total_secs.div_ceil(step);
+        (intervals * step * 1_000, step * 1_000)
     }
 
     /// Returns `true` when this timeline can be exported using FFmpeg's lossless fast path
