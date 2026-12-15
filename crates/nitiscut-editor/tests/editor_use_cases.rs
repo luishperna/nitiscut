@@ -213,3 +213,34 @@ fn overlay_selection_movement_text_edit_and_delete() {
     editor.undo().unwrap();
     assert_eq!(editor.overlay_layer_ids().len(), 1);
 }
+
+#[test]
+fn clip_edge_trim_and_magnetic_reorder_preserve_zero_gaps() {
+    let mut editor = EditorSession::default();
+    let id1 = editor.append_video_clip(make_clip(10_000));
+    let id2 = editor.append_video_clip(make_clip(6_000));
+
+    // Trim right edge of clip 0 by -3s -> duration 7s, total 13s
+    editor.trim_clip_end(0, -3_000).unwrap();
+    assert_eq!(editor.timeline().base_track.clips()[0].out_ms(), 7_000);
+    assert_eq!(editor.timeline().total_duration_ms(), 13_000);
+
+    // Extend right edge of clip 0 back by +2s -> duration 9s (capped at source_duration_ms = 10s)
+    editor.trim_clip_end(0, 2_000).unwrap();
+    assert_eq!(editor.timeline().base_track.clips()[0].out_ms(), 9_000);
+
+    // Trim left edge of clip 0 by +2s -> in_ms = 2s, duration 7s
+    editor.trim_clip_start(0, 2_000).unwrap();
+    assert_eq!(editor.timeline().base_track.clips()[0].in_ms(), 2_000);
+    assert_eq!(
+        editor.timeline().base_track.clips()[0].effective_duration_ms(),
+        7_000
+    );
+
+    // Reorder clip 0 to position 1 -> clip 1 (id2) is now first, zero gaps
+    editor.move_clip(0, 1).unwrap();
+    assert_eq!(editor.timeline().base_track.clips()[0].id, id2);
+    assert_eq!(editor.timeline().base_track.clips()[1].id, id1);
+    assert_eq!(editor.timeline().base_track.placements()[0].start_ms, 0);
+    assert_eq!(editor.timeline().base_track.placements()[1].start_ms, 6_000);
+}

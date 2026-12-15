@@ -367,10 +367,39 @@ impl EditorSession {
 
     /// Reorders a clip on the magnetic base track without leaving gaps (RF01).
     pub fn move_clip(&mut self, from_index: usize, to_index: usize) -> Result<(), EditorError> {
+        if self.timeline.base_track.locked || from_index == to_index {
+            return Ok(());
+        }
         let mut candidate = self.timeline.clone();
         candidate.base_track.move_clip(from_index, to_index)?;
         self.push_undo_snapshot();
         self.timeline = candidate;
+        Ok(())
+    }
+
+    /// Trims or extends the left edge (`in_ms`) of a base track clip (RF01 auto-ripple).
+    pub fn trim_clip_start(&mut self, index: usize, delta_eff_ms: i64) -> Result<(), EditorError> {
+        if self.timeline.base_track.locked || delta_eff_ms == 0 {
+            return Ok(());
+        }
+        let Some(clip) = self.timeline.base_track.clips_mut().get_mut(index) else {
+            return Ok(());
+        };
+        clip.trim_in_by_effective_delta(delta_eff_ms);
+        self.clamp_playhead();
+        Ok(())
+    }
+
+    /// Trims or extends the right edge (`out_ms`) of a base track clip (RF01 auto-ripple).
+    pub fn trim_clip_end(&mut self, index: usize, delta_eff_ms: i64) -> Result<(), EditorError> {
+        if self.timeline.base_track.locked || delta_eff_ms == 0 {
+            return Ok(());
+        }
+        let Some(clip) = self.timeline.base_track.clips_mut().get_mut(index) else {
+            return Ok(());
+        };
+        clip.trim_out_by_effective_delta(delta_eff_ms);
+        self.clamp_playhead();
         Ok(())
     }
 
