@@ -124,16 +124,23 @@ pub struct TimelineSnapshot {
     pub audio_track_locked: bool,
 }
 
-fn format_short_seconds(ms: u64) -> String {
-    format!("{:.1}s", ms as f64 / 1000.0)
+fn format_whole_seconds(ms: u64) -> String {
+    let secs = (ms as f64 / 1000.0).round() as u64;
+    if secs >= 60 {
+        format!("{}m {:02}s", secs / 60, secs % 60)
+    } else {
+        format!("{secs}s")
+    }
 }
 
-/// Projects an [`EditorSession`] into a [`TimelineSnapshot`] with normalized fractions.
+/// Projects an [`EditorSession`] into a [`TimelineSnapshot`] with normalized fractions
+/// aligned to whole-second ruler intervals.
 #[must_use]
 pub fn build_timeline_snapshot(session: &EditorSession) -> TimelineSnapshot {
     let timeline = session.timeline();
     let total_ms = timeline.total_duration_ms();
-    let denom = (total_ms.max(1)) as f64;
+    let (display_ms, tick_step_ms) = timeline.ruler_scale_ms();
+    let denom = display_ms.max(1) as f64;
 
     let placements = timeline.base_track.placements();
     let base_clips: Vec<TimelineClipDto> = timeline
@@ -153,7 +160,7 @@ pub fn build_timeline_snapshot(session: &EditorSession) -> TimelineSnapshot {
                 index: idx as i32,
                 source_path: clip.source_path.clone(),
                 label,
-                duration_label: format_short_seconds(placement.duration_ms()),
+                duration_label: format_whole_seconds(placement.duration_ms()),
                 speed_label: format!("{:.1}x", clip.speed.value()),
                 muted: clip.muted,
                 selected: session.selection().is_selected(clip.id),
@@ -257,7 +264,7 @@ pub fn build_timeline_snapshot(session: &EditorSession) -> TimelineSnapshot {
 
             AudioClipDto {
                 label,
-                duration_label: format_short_seconds(clip.duration_ms()),
+                duration_label: format_whole_seconds(clip.duration_ms()),
                 is_voiceover: clip.is_voiceover,
                 muted: clip.muted,
                 start_fraction: (clip.start_ms as f64 / denom) as f32,
@@ -273,17 +280,10 @@ pub fn build_timeline_snapshot(session: &EditorSession) -> TimelineSnapshot {
         (playhead_ms as f64 / denom).clamp(0.0, 1.0) as f32
     };
 
-    // Build 7 real SMPTE timecode ticks for the top ruler (e.g. 00:00:00:00, 00:00:05:00, ...)
-    const TICK_SEGMENTS: u64 = 6;
-    let ruler_ticks: Vec<String> = (0..=TICK_SEGMENTS)
-        .map(|i| {
-            let ms = if total_ms == 0 {
-                i * 5_000
-            } else {
-                (total_ms * i) / TICK_SEGMENTS
-            };
-            TimecodeMs::new(ms).format_smpte(30)
-        })
+    // Build exact whole-second SMPTE timecode ticks for the top ruler (e.g. 00:00:00:00, 00:00:02:00, ...)
+    let num_ticks = display_ms / tick_step_ms.max(1);
+    let ruler_ticks: Vec<String> = (0..=num_ticks)
+        .map(|i| TimecodeMs::new(i * tick_step_ms).format_smpte(30))
         .collect();
 
     TimelineSnapshot {

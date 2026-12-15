@@ -434,16 +434,18 @@ pub fn wire_editor_and_export_controls(
         let tx = export_tx.clone();
         window.on_seek_fraction(move |frac| {
             let mut ed = session.borrow_mut();
-            let total = ed.timeline().total_duration_ms();
-            let target_ms = (total as f64 * f64::from(frac.clamp(0.0, 1.0))).round() as u64;
-            ed.seek(TimecodeMs::new(target_ms));
+            let (display_ms, _) = ed.timeline().ruler_scale_ms();
+            let raw_target_ms =
+                (display_ms as f64 * f64::from(frac.clamp(0.0, 1.0))).round() as u64;
+            ed.seek(TimecodeMs::new(raw_target_ms));
+            let clamped_ms = ed.playhead().as_u64();
             if let Some(win) = weak.upgrade() {
                 sync_editor_ui(&win, &ed, &export_vm.borrow());
             }
             if let Some(sender) = &tx {
                 let _ = sender.try_send(ExportCommand::SeekPreview {
                     timeline: ed.timeline().clone(),
-                    position_ms: target_ms,
+                    position_ms: clamped_ms,
                 });
             }
         });
@@ -464,6 +466,79 @@ pub fn wire_editor_and_export_controls(
                 .map(|c| c.id)
             {
                 let _ = ed.select_clip(clip_id);
+                if let Some(win) = weak.upgrade() {
+                    sync_editor_ui(&win, &ed, &export_vm.borrow());
+                }
+            }
+        });
+    }
+
+    // Drag clip horizontally to reorder takes magnetically (RF01)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_clip_dragged(move |from_idx, frac| {
+            if from_idx < 0 {
+                return;
+            }
+            let from = from_idx as usize;
+            let mut ed = session.borrow_mut();
+            let clip_count = ed.timeline().base_track.len();
+            if clip_count < 2 || from >= clip_count {
+                return;
+            }
+            let (display_ms, _) = ed.timeline().ruler_scale_ms();
+            let target_ms = (display_ms as f64 * f64::from(frac.clamp(0.0, 1.0))).round() as u64;
+            let placements = ed.timeline().base_track.placements();
+            let mut to = clip_count - 1;
+            for (i, p) in placements.iter().enumerate() {
+                if target_ms < p.end_ms {
+                    to = i;
+                    break;
+                }
+            }
+            if to != from && ed.move_clip(from, to).is_ok() {
+                if let Some(win) = weak.upgrade() {
+                    sync_editor_ui(&win, &ed, &export_vm.borrow());
+                }
+            }
+        });
+    }
+
+    // Trim left edge of a base track clip (RF01 auto-ripple)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_clip_trim_start(move |idx, delta_frac| {
+            if idx < 0 {
+                return;
+            }
+            let mut ed = session.borrow_mut();
+            let (display_ms, _) = ed.timeline().ruler_scale_ms();
+            let delta_ms = (display_ms as f64 * f64::from(delta_frac)).round() as i64;
+            if delta_ms != 0 && ed.trim_clip_start(idx as usize, delta_ms).is_ok() {
+                if let Some(win) = weak.upgrade() {
+                    sync_editor_ui(&win, &ed, &export_vm.borrow());
+                }
+            }
+        });
+    }
+
+    // Trim right edge of a base track clip (RF01 auto-ripple)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_clip_trim_end(move |idx, delta_frac| {
+            if idx < 0 {
+                return;
+            }
+            let mut ed = session.borrow_mut();
+            let (display_ms, _) = ed.timeline().ruler_scale_ms();
+            let delta_ms = (display_ms as f64 * f64::from(delta_frac)).round() as i64;
+            if delta_ms != 0 && ed.trim_clip_end(idx as usize, delta_ms).is_ok() {
                 if let Some(win) = weak.upgrade() {
                     sync_editor_ui(&win, &ed, &export_vm.borrow());
                 }
@@ -744,8 +819,8 @@ pub fn wire_editor_and_export_controls(
                 return;
             }
             let mut ed = session.borrow_mut();
-            let total = ed.timeline().total_duration_ms().max(1);
-            let target_ms = (total as f64 * f64::from(frac.clamp(0.0, 1.0))).round() as u64;
+            let (display_ms, _) = ed.timeline().ruler_scale_ms();
+            let target_ms = (display_ms as f64 * f64::from(frac.clamp(0.0, 1.0))).round() as u64;
             if let Some(id) = ed.overlay_id_at_ui_index(idx as usize) {
                 let _ = ed.select_overlay(id);
                 if ed.move_overlay(id, target_ms).is_ok() {

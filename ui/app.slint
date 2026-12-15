@@ -144,6 +144,9 @@ export component MainWindow inherits Window {
     callback toggle-playback();
     callback seek-fraction(float);
     callback clip-clicked(int);
+    callback clip-dragged(int, float);
+    callback clip-trim-start(int, float);
+    callback clip-trim-end(int, float);
     callback overlay-clicked(int);
     callback overlay-moved(int, float);
     callback overlay-repositioned(int, float, float);
@@ -355,6 +358,10 @@ export component MainWindow inherits Window {
 
                             seek-fraction(frac) => { root.seek-fraction(frac); }
                             clip-clicked(idx) => { root.clip-clicked(idx); }
+                            clip-dragged(idx, frac) => { root.clip-dragged(idx, frac); }
+                            clip-trim-start(idx, delta) => { root.clip-trim-start(idx, delta); }
+                            clip-trim-end(idx, delta) => { root.clip-trim-end(idx, delta); }
+                            split-clicked => { root.split-clicked(); }
                             overlay-clicked(idx) => { root.overlay-clicked(idx); }
                             overlay-moved(idx, frac) => { root.overlay-moved(idx, frac); }
                             toggle-base-visible => { root.toggle-base-visible(); }
