@@ -988,7 +988,8 @@ fn run_editor_player(
                                 EDITOR_PREVIEW_W,
                                 EDITOR_PREVIEW_H,
                             );
-                            let frac = (cursor_ms as f64 / total_ms.max(1) as f64) as f32;
+                            let (display_ms, _) = timeline.ruler_scale_ms();
+                            let frac = (cursor_ms as f64 / display_ms.max(1) as f64) as f32;
                             let tc = TimecodeMs::new(cursor_ms).format_smpte(30);
                             let weak_ui = weak.clone();
                             let done = Arc::clone(&ui_in_flight);
