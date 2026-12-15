@@ -222,6 +222,25 @@ Wave 8 (Qualidade MVP)  : TASK-14 (Testes de Integração, CI/Qualidade & README
 
 ---
 
+## EPIC 9 — Timeline Profissional, Overlays Interativos & PiP ao Vivo (Concluído)
+
+### `TASK-18`: Playback Contínuo no Scrub & Overlays Interativos (`Texto`, `Imagem`, `PiP`)
+- **Objetivo:** Manter a reprodução rodando ao arrastar ou clicar na **playhead** durante o playback (política *latest-wins* no canal do player); tornar todas as camadas superiores clicáveis, arrastáveis (timeline e viewport) e editáveis no Inspetor Contextual (conteúdo do texto, fonte, duração, escala, exclusão), com seletor nativo de arquivos (`rfd`) para Imagem/PiP e decodificação ao vivo de vídeo PiP (`ActivePipStream`).
+- **Crates afetadas:** `crates/nitiscut-domain`, `crates/nitiscut-editor`, `crates/nitiscut-ui`, `ui/`, `src/runtime.rs`.
+- **Critérios de Aceite:** Arrastar playhead durante playback não pausa o vídeo; textos, imagens e vídeos PiP renderizam ao vivo no viewport respeitando `RF07`; `VecModel` atualizado in-place preserva arraste fluido sem travamentos.
+
+### `TASK-19`: Timeline com Filmstrip de Frames, Régua Inteira & Controles de Trilha (`Lock` / `Eye`)
+- **Objetivo:** Exibir tira horizontal de 5 frames reais em cada take da trilha base (filmstrip O(1)), régua superior com timecodes SMPTE fechados em segundos inteiros (`00:00:00:00`, `00:00:01:00`, ...) e controles por trilha de **Bloquear** (`lock` / `unlock`) e **Ocultar Visualização** (`eye` / `eye-off`).
+- **Crates afetadas:** `crates/nitiscut-domain`, `crates/nitiscut-editor`, `crates/nitiscut-ui`, `ui/components/timeline.slint`, `ui/icons/`, `src/runtime.rs`.
+- **Critérios de Aceite:** Trilhas bloqueadas rejeitam qualquer seleção/arraste/corte/edição; ocultar trilha remove sua renderização do viewport imediatamente.
+
+### `TASK-20`: Reordenação Magnética por Arraste, Trim nas Bordas & Botão de Dividir na Agulha
+- **Objetivo:** Permitir segurar e arrastar takes para trocar sua ordem na trilha magnética (`RF01`), arrastar bordas esquerda/direita para encurtar/estender cortes dentro de `0..=source_duration_ms`, estender a agulha até a base da timeline com botão flutuante de corte (`scissors.svg`) acoplado, e exibir durações em segundos fechados (`4s`, `23s`).
+- **Crates afetadas:** `crates/nitiscut-domain`, `crates/nitiscut-editor`, `crates/nitiscut-ui`, `ui/components/timeline.slint`, `src/runtime.rs`.
+- **Critérios de Aceite:** Testes unitários cobrem trim de bordas, limites de duração original e reordenação magnética sem lacunas (`cargo test --workspace` 100% verde).
+
+---
+
 ## Matriz de Rastreabilidade (`RF01` – `RF10`)
 
 | Requisito | Descrição Resumida | Tasks Responsáveis |

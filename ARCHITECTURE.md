@@ -46,11 +46,14 @@ nitis-cut/
 ├── CONTRIBUTING.md             # Guia de contribuição open source
 ├── LICENSE                     # GPL-3.0-only
 ├── src/
-│   └── main.rs                 # Composition Root (binário `nitis-cut`)
+│   ├── main.rs                 # Composition Root (bootstrap da janela Slint e wiring)
+│   └── runtime.rs              # Orquestrador de threads (captura, player/PiP, filmstrips, projetos, export)
 ├── ui/
 │   ├── theme.slint             # Design System oficial (escala de cinza puro)
-│   ├── app.slint               # Janela principal frameless (Gravar | Editar)
-│   └── components/             # Componentes reutilizáveis (viewport, timeline, inspector)
+│   ├── app.slint               # Janela principal frameless (Projetos | Gravar | Editar)
+│   ├── views/                  # Telas (projects_view, record_view)
+│   ├── components/             # Componentes (titlebar, viewport, timeline, inspector, modals)
+│   └── icons/                  # Ícones SVG Lucide (24x24, monocromáticos)
 └── crates/
     ├── nitiscut-domain/        # Núcleo puro (sem I/O, sem UI, sem FFmpeg)
     ├── nitiscut-capture/       # Câmera até 4K/60fps (nokhwa) + microfone (cpal, RF09)
@@ -68,11 +71,12 @@ nitis-cut/
 Núcleo completamente agnóstico de frameworks e hardware. Contém:
 - **Aggregate Root:** `Timeline` — garante as invariantes de continuidade magnética (`RF01`), ordem de camadas (`RF06`–`RF08`) e limites de tempo válidos.
 - **Entidades:**
-  - `MagneticTrack`: lista ordenada de `VideoClip` sem lacunas temporais (`start_ms` de cada clipe é derivado da soma das durações efetivas dos anteriores).
-  - `VideoClip`: referência a um arquivo `.mp4` fonte, `in_ms`, `out_ms`, `speed` (`0.5x`–`4.0x`), `transform` (zoom/escala/pan e enquadramento 16:9 / 9:16), `volume` (`0.0`–`2.0`) e `muted: bool`.
-  - `OverlayLayer` e `OverlayItem`: camadas visuais superiores (`TextOverlay`, `ImageOverlay`, `PipVideoOverlay`) com `start_ms`, `duration_ms`, posição/escala e `z_index`.
-  - `AudioTrack` e `AudioClip`: trilha dedicada de áudio externo / narração (`RF08`/`RF10`) com `source_path`, `start_ms`, `duration_ms`, `volume` e `muted`.
-- **Value Objects:** `TimecodeMs`, `PlaybackSpeed`, `CropFrame`, `AspectRatio` (`Landscape16x9`, `Vertical9x16`), `CaptureProfile` (resolução + FPS dinâmicos, suportando até `4K@60fps`, `4K@30fps`, `1080p@60fps`, `1080p@30fps`), `MotionConfig` (sensibilidade, resolução de análise, `pre_roll_ms`, `post_roll_ms`), `ExportPreset` (YouTube 4K/1080p 30/60fps, Reels/TikTok/Kwai 1080x1920 30/60fps).
+  - `MagneticTrack`: lista ordenada de `VideoClip` sem lacunas temporais (`start_ms` derivado da soma das durações efetivas dos anteriores) com estados `visible: bool` e `locked: bool`.
+  - `VideoClip`: referência a um arquivo `.mp4` fonte, `in_ms`, `out_ms`, `source_duration_ms` (limite para encurtar/estender bordas sem ultrapassar o arquivo original), `speed` (`0.5x`–`4.0x`), `crop` (zoom/escala/pan e enquadramento 16:9 / 9:16), `volume` (`0.0`–`2.0`) e `muted: bool`.
+  - `OverlayLayer` e `OverlayItem`: camadas visuais superiores (`Text`, `Image`, `PipVideo`) com `start_ms`, `duration_ms`, posição/escala normalizada (`OverlayPosition`), `visible: bool` e `locked: bool`.
+  - `AudioTrack` e `AudioClip`: trilha dedicada de áudio externo / narração (`RF08`/`RF10`) com `source_path`, `start_ms`, `duration_ms`, `volume`, `muted` e `locked: bool`.
+  - `ProjectWorkspace`: modelo de projeto baseado em pasta padrão (`takes/`, `voiceovers/`, `exports/`) sem formato proprietário.
+- **Value Objects:** `TimecodeMs`, `PlaybackSpeed`, `CropFrame`, `AspectRatio` (`Landscape16x9`, `Vertical9x16`), `CaptureProfile` (resolução + FPS dinâmicos, suportando até `4K@60fps`, `4K@30fps`, `1080p@60fps`, `1080p@30fps`), `MotionConfig`, `ExportPreset` e escala inteira da régua (`Timeline::ruler_scale_ms`).
 - **Eventos de Domínio:** `MotionDetected`, `MotionStopped`, `RecordingStarted`, `RecordingPaused`, `ClipSplit`, `ClipDeleted`, `ExportProgress`, `ExportCompleted`.
 - **Ports (Traits):**
   - `VideoSource` / `AudioSource` (captura)
@@ -99,17 +103,16 @@ Núcleo completamente agnóstico de frameworks e hardware. Contém:
 
 ### 2.5 `nitiscut-editor` (Application / Editor Context)
 - Implementa os casos de uso do modo `[ Editar ]` sobre `Timeline`:
-  - `SplitClipAtPlayhead` (`RF01`, `RF05`)
-  - `DeleteSelectedClips` com fechamento magnético automático (`RF01`)
-  - `SelectClip`, `SelectAllClips` (`Ctrl+A`, `RF03`, `RF04`)
-  - `ApplyBatchTransform` / `ApplyBatchSpeed` / `ApplyBatchAudio` (`RF03`, `RF04`)
-  - `AddOverlay` / `ReorderOverlayLayer` (`RF06`, `RF07`)
-  - `AttachAudioClip` / `RecordVoiceoverCommit` (`RF08`, `RF10`)
-- Mantém pilha de **Undo / Redo** baseada no padrão *Command* ou *Snapshot* imutável da `Timeline` (leve, pois a `Timeline` armazena apenas metadados e referências aos `.mp4`, nunca bytes de vídeo).
+  - `split_at_playhead` (`RF01`, `RF05`) e `delete_selected_clips` com fechamento magnético automático (`RF01`)
+  - `move_clip`, `trim_clip_start` e `trim_clip_end` (reordenação magnética e trim pelas bordas com auto-ripple)
+  - `select_clip`, `select_all_clips` (`Ctrl+A`, `RF03`, `RF04`) e edição contextual/em lote (`set_selected_speed`, `set_selected_crop`, `set_selected_volume`, `set_selected_muted`)
+  - Seleção e edição completa de overlays (`select_overlay`, `move_overlay`, `set_selected_overlay_text`, `set_selected_overlay_font_size`, `set_selected_overlay_duration`, `set_selected_overlay_position`, `remove_selected_overlay`)
+  - Controle de bloqueio e visibilidade por trilha (`toggle_base_track_visible/locked`, `toggle_overlay_layer_visible/locked`, `toggle_audio_track_locked`) com guardas em todas as mutações
+  - `attach_audio_clip` (`RF08`, `RF10`) e pilha completa de **Undo / Redo** baseada em snapshots leves da `Timeline` e seleção.
 
 ### 2.6 `nitiscut-ui` (Presentation Context)
-- Contém a camada Slint (`1.x`) com `no-frame: true`, barra de título customizada, seletor de modo `[ Gravar ] | [ Editar ]`, viewport maximizado e inspetor lateral retrátil em 1 clique (`RF02`).
-- Traduz modelos do domínio em `slint::ModelRc` e despacha ações do usuário via canais para o `nitiscut-editor` e para o controlador de captura.
+- Contém a camada Slint (`1.x`) com `no-frame: true`, barra de título customizada, navegação `[ Projetos ] | [ Gravar ] | [ Editar ]`, viewport maximizado com compositor reativo de overlays (`Text`, `Image`, `PiP`), timeline com filmstrip de frames, régua em segundos inteiros, agulha com botão de corte integrado e inspetor lateral retrátil (`RF02`).
+- Atualiza `VecModel`s existentes **in-place** (`set_row_data`) para preservar *pointer grabs* durante arrastes no Viewport e na Timeline, e mantém caches `thread_local!` de texturas GPU (`slint::Image`) para filmstrips, imagens estáticas e frames de PiP.
 
 ---
 
@@ -225,3 +228,8 @@ Sem adicionar dependências pesadas no MVP, o núcleo já prevê extensões limp
 - **Contexto:** O caso de uso principal envolve gravação e edição de pintura de miniaturas em 4K, onde subtons azulados ou quentes na interface distorcem o julgamento de cor (efeito de contraste simultâneo).
 - **Decisão:** Adotar superfícies estritamente neutras (`#0b0b0c` até `#2c2c33`) e reservar cores saturadas apenas para estado operacional à distância (`rec`, `standby`, `highlight`) e foco da timeline (`timeline-focus`).
 - **Consequências:** Interface sóbria, acessível à distância na bancada e fiel às cores do conteúdo gravado.
+
+### ADR-006: Atualização In-Place de `VecModel`, Filmstrip O(1) e Compositor Reativo no Viewport
+- **Contexto:** Substituir `ModelRc::new(VecModel::from(...))` durante eventos `PointerEventKind.move` destrói os widgets do `for` repeater no Slint e interrompe o arraste (`TouchArea`). Além disso, renderizar textos/imagens via `ffmpeg -filter_complex` a cada scrub adicionaria latência alta na edição.
+- **Decisão:** (a) Atualizar `VecModel`s existentes in-place via `set_row_data` quando a contagem de itens não muda; (b) renderizar overlays (`Text`, `Image`, `PiP`) diretamente como camadas Slint reativas a `playhead-fraction` no `Viewport`, alimentadas por um stream `ActivePipStream` leve (`320x180`) para vídeos PiP e política *latest-wins* (`send_latest_player_cmd`) para manter playback ativo durante scrubs; (c) gerar filmstrips de 5 frames por clipe via seeks O(1) (`-noaccurate_seek -ss`) em background.
+- **Consequências:** Arraste fluido a 60fps no viewport e na timeline, pré-visualização instantânea de textos/imagens/PiP e abertura rápida de projetos 4K sem quebrar o isolamento DDD de `nitiscut-ui`.
