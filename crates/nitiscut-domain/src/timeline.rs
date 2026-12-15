@@ -222,16 +222,30 @@ impl ClipPlacement {
 ///
 /// Gaps cannot exist by construction: every clip's start timestamp is computed
 /// strictly as the cumulative sum of preceding clips' effective durations.
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MagneticTrack {
     clips: Vec<VideoClip>,
+    /// Whether the base video track is visible in preview.
+    pub visible: bool,
+    /// Whether the base video track is locked against edits.
+    pub locked: bool,
+}
+
+impl Default for MagneticTrack {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl MagneticTrack {
     /// Creates an empty magnetic track.
     #[must_use]
     pub const fn new() -> Self {
-        Self { clips: Vec::new() }
+        Self {
+            clips: Vec::new(),
+            visible: true,
+            locked: false,
+        }
     }
 
     /// Returns a read-only slice of all clips in sequential order.
@@ -544,6 +558,15 @@ impl OverlayItem {
         self.duration_ms
     }
 
+    /// Updates overlay duration in milliseconds (must be strictly `> 0`).
+    pub fn set_duration_ms(&mut self, duration_ms: u64) -> Result<(), DomainError> {
+        if duration_ms == 0 {
+            return Err(DomainError::InvalidDuration);
+        }
+        self.duration_ms = duration_ms;
+        Ok(())
+    }
+
     /// Overlay end timestamp on the timeline (`start_ms + duration_ms`).
     #[must_use]
     pub const fn end_ms(&self) -> u64 {
@@ -558,6 +581,10 @@ pub struct OverlayLayer {
     pub id: LayerId,
     /// Human-readable label shown in the timeline UI.
     pub name: String,
+    /// Whether this overlay layer is visible in preview.
+    pub visible: bool,
+    /// Whether this overlay layer is locked against selection/dragging/editing.
+    pub locked: bool,
     /// Overlay items placed on this layer.
     items: Vec<OverlayItem>,
 }
@@ -569,6 +596,8 @@ impl OverlayLayer {
         Self {
             id: LayerId::new(),
             name: name.into(),
+            visible: true,
+            locked: false,
             items: Vec::new(),
         }
     }
@@ -577,6 +606,11 @@ impl OverlayLayer {
     #[must_use]
     pub fn items(&self) -> &[OverlayItem] {
         &self.items
+    }
+
+    /// Finds a mutable reference to an overlay item on this layer by ID.
+    pub fn item_mut(&mut self, id: OverlayId) -> Option<&mut OverlayItem> {
+        self.items.iter_mut().find(|item| item.id == id)
     }
 
     /// Adds an item to this overlay layer.
@@ -658,16 +692,27 @@ impl AudioClip {
 }
 
 /// Dedicated bottom audio/voiceover track (RF08, RF10).
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AudioTrack {
     clips: Vec<AudioClip>,
+    /// Whether this audio track is locked against edits.
+    pub locked: bool,
+}
+
+impl Default for AudioTrack {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl AudioTrack {
     /// Creates an empty dedicated audio track.
     #[must_use]
     pub const fn new() -> Self {
-        Self { clips: Vec::new() }
+        Self {
+            clips: Vec::new(),
+            locked: false,
+        }
     }
 
     /// Read-only slice of audio clips.
@@ -747,6 +792,20 @@ impl Timeline {
         &self.overlay_layers
     }
 
+    /// Returns mutable overlay layers in strict bottom-to-top rendering order (RF07).
+    pub fn overlay_layers_bottom_to_top_mut(&mut self) -> &mut [OverlayLayer] {
+        &mut self.overlay_layers
+    }
+
+    /// Returns `true` if the layer owning `overlay_id` is currently locked.
+    #[must_use]
+    pub fn is_overlay_locked(&self, overlay_id: OverlayId) -> bool {
+        self.overlay_layers
+            .iter()
+            .find(|layer| layer.items().iter().any(|item| item.id == overlay_id))
+            .is_some_and(|layer| layer.locked)
+    }
+
     /// Adds a new overlay item on a newly created top-most layer (RF06, RF07).
     pub fn add_overlay_on_new_layer(
         &mut self,
@@ -796,6 +855,27 @@ impl Timeline {
         let layer = self.overlay_layers.remove(from_index);
         self.overlay_layers.insert(to_index, layer);
         Ok(())
+    }
+
+    /// Finds an overlay item across all layers by ID, returning `(layer_name, &OverlayItem)`.
+    #[must_use]
+    pub fn overlay_item(&self, overlay_id: OverlayId) -> Option<(&str, &OverlayItem)> {
+        for layer in &self.overlay_layers {
+            if let Some(item) = layer.items().iter().find(|item| item.id == overlay_id) {
+                return Some((layer.name.as_str(), item));
+            }
+        }
+        None
+    }
+
+    /// Finds a mutable overlay item across all layers by ID.
+    pub fn overlay_item_mut(&mut self, overlay_id: OverlayId) -> Option<&mut OverlayItem> {
+        for layer in &mut self.overlay_layers {
+            if let Some(item) = layer.item_mut(overlay_id) {
+                return Some(item);
+            }
+        }
+        None
     }
 
     /// Removes an overlay item from whichever layer owns it, pruning empty layers automatically.
