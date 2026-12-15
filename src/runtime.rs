@@ -9,21 +9,25 @@
 use crossbeam_channel::{bounded, select, Receiver, Sender};
 use nitiscut_capture::{CpalAudioSource, FrameFanOut, NokhwaVideoSource};
 use nitiscut_domain::{
-    AudioClip, AudioSource, CaptureProfile, FrameAnalyzer, MediaExporter, MediaRecorder,
-    MotionConfig, MotionState, PixelFormat, ProjectSummary, ProjectWorkspace, TimecodeMs, Timeline,
-    VideoClip, VideoSource, VoiceoverRecorder,
+    AudioClip, AudioSource, CaptureProfile, DomainEvent, FrameAnalyzer, MediaExporter,
+    MediaRecorder, MotionConfig, MotionState, OverlayContent, OverlayItem, OverlayPosition,
+    PixelFormat, ProjectSummary, ProjectWorkspace, TimecodeMs, Timeline, VideoClip, VideoSource,
+    VoiceoverRecorder,
 };
 use nitiscut_editor::EditorSession;
 use nitiscut_media_io::{CpalVoiceoverRecorder, FfmpegExporter, FfmpegRecorder};
 use nitiscut_motion::MotionDetector;
 use nitiscut_ui::export_vm::{ExportCommand, ExportViewModel};
 use nitiscut_ui::record_vm::{RecordCommand, RecordViewModel};
-use nitiscut_ui::{sync_editor_ui, CameraProfileItem, MainWindow, ProjectCardItem};
+use nitiscut_ui::{
+    register_clip_filmstrip, register_pip_frame, sync_editor_ui, update_pip_viewport_frame,
+    CameraProfileItem, MainWindow, ProjectCardItem,
+};
 use slint::{Image, ModelRc, Rgb8Pixel, SharedPixelBuffer, SharedString, VecModel, Weak};
 use std::cell::RefCell;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -33,6 +37,11 @@ use std::time::{Duration, Instant};
 const EDITOR_PREVIEW_W: u32 = 960;
 const EDITOR_PREVIEW_H: u32 = 540;
 const EDITOR_PLAYBACK_FPS: u64 = 24;
+const PIP_PREVIEW_W: u32 = 320;
+const PIP_PREVIEW_H: u32 = 180;
+const FILMSTRIP_TILE_W: u32 = 112;
+const FILMSTRIP_TILE_H: u32 = 64;
+const FILMSTRIP_TILES: u32 = 5;
 const PROJECT_THUMB_W: u32 = 480;
 const PROJECT_THUMB_H: u32 = 270;
 
@@ -62,6 +71,7 @@ pub enum BackendUiEvent {
     TakeRecorded {
         output_path: PathBuf,
         duration_ms: u64,
+        filmstrip: Option<SharedPixelBuffer<Rgb8Pixel>>,
     },
     /// Informational or warning status message displayed in the Record controls bar.
     RecordingNotice { message: String, is_ok: bool },
@@ -69,11 +79,20 @@ pub enum BackendUiEvent {
     VideoImported {
         output_path: PathBuf,
         duration_ms: u64,
+        filmstrip: Option<SharedPixelBuffer<Rgb8Pixel>>,
+    },
+    /// User picked an image file for an upper overlay layer (RF05, RF06).
+    ImageOverlayPicked { source_path: PathBuf },
+    /// User picked a secondary video file for a PiP overlay layer (RF05, RF06).
+    PipOverlayPicked {
+        source_path: PathBuf,
+        duration_ms: u64,
+        initial_frame: Option<SharedPixelBuffer<Rgb8Pixel>>,
     },
     /// A folder-based project was created or opened; load all its takes and switch to `target_mode`.
     ProjectLoaded {
         project: ProjectWorkspace,
-        takes: Vec<(PathBuf, u64)>,
+        takes: Vec<(PathBuf, u64, Option<SharedPixelBuffer<Rgb8Pixel>>)>,
         target_mode: i32,
     },
     /// Updated list of saved projects (paired with their original index in cache) for the Projects Hub.
@@ -183,6 +202,7 @@ impl AppRuntime {
 
         // 3. Editor Real-Time Playback & Scrubbing Player Thread
         let (player_tx, player_rx) = bounded::<PlayerCmd>(8);
+        let player_rx_evict = player_rx.clone();
         let editor_playing = Arc::new(AtomicBool::new(false));
         {
             let weak = window_weak.clone();
@@ -211,6 +231,7 @@ impl AppRuntime {
                         backend_event_tx,
                         rec_tx,
                         player_tx,
+                        player_rx_evict,
                         editor_playing,
                     );
                 })?;
@@ -610,6 +631,105 @@ fn extract_video_preview_frame_at(
     ))
 }
 
+fn extract_clip_filmstrip(path: &Path, duration_ms: u64) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
+    let first = extract_video_preview_frame_at(path, 0, FILMSTRIP_TILE_W, FILMSTRIP_TILE_H)?;
+    let mut tiles: Vec<SharedPixelBuffer<Rgb8Pixel>> = Vec::with_capacity(FILMSTRIP_TILES as usize);
+    tiles.push(first.clone());
+    for i in 1..FILMSTRIP_TILES {
+        let ts = (duration_ms.saturating_mul(u64::from(i))) / u64::from(FILMSTRIP_TILES);
+        let tile = extract_video_preview_frame_at(path, ts, FILMSTRIP_TILE_W, FILMSTRIP_TILE_H)
+            .unwrap_or_else(|| first.clone());
+        tiles.push(tile);
+    }
+
+    let total_w = FILMSTRIP_TILE_W * FILMSTRIP_TILES;
+    let total_h = FILMSTRIP_TILE_H;
+    let tile_row_bytes = (FILMSTRIP_TILE_W as usize) * 3;
+    let mut stitched = vec![0_u8; (total_w as usize) * (total_h as usize) * 3];
+
+    for (tile_idx, tile) in tiles.iter().enumerate() {
+        let src = tile.as_bytes();
+        for row in 0..(total_h as usize) {
+            let src_start = row * tile_row_bytes;
+            let dst_start = row * (total_w as usize) * 3 + tile_idx * tile_row_bytes;
+            stitched[dst_start..dst_start + tile_row_bytes]
+                .copy_from_slice(&src[src_start..src_start + tile_row_bytes]);
+        }
+    }
+
+    Some(SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
+        &stitched, total_w, total_h,
+    ))
+}
+
+fn active_pip_overlays_at(timeline: &Timeline, timeline_ms: u64) -> Vec<(i32, PathBuf, u64)> {
+    let mut result = Vec::new();
+    let mut ui_index: i32 = 0;
+    for layer in timeline.overlay_layers_bottom_to_top().iter().rev() {
+        for item in layer.items() {
+            if layer.visible && timeline_ms >= item.start_ms && timeline_ms <= item.end_ms() {
+                if let OverlayContent::PipVideo {
+                    source_path,
+                    in_ms,
+                    out_ms,
+                    ..
+                } = &item.content
+                {
+                    let offset = timeline_ms
+                        .saturating_sub(item.start_ms)
+                        .min(out_ms.saturating_sub(*in_ms));
+                    result.push((ui_index, source_path.clone(), in_ms.saturating_add(offset)));
+                }
+            }
+            ui_index += 1;
+        }
+    }
+    result
+}
+
+struct ActivePipStream {
+    ui_index: i32,
+    path: PathBuf,
+    child: Child,
+    stdout: ChildStdout,
+    raw: Vec<u8>,
+}
+
+impl ActivePipStream {
+    fn spawn(ui_index: i32, path: PathBuf, source_ms: u64) -> Option<Self> {
+        let seek_secs = format!("{:.3}", source_ms as f64 / 1000.0);
+        let vf = format!(
+            "scale={PIP_PREVIEW_W}:{PIP_PREVIEW_H}:force_original_aspect_ratio=increase,\
+             crop={PIP_PREVIEW_W}:{PIP_PREVIEW_H},\
+             fps={EDITOR_PLAYBACK_FPS}"
+        );
+        let mut child = Command::new("ffmpeg")
+            .args(["-v", "error", "-ss", &seek_secs, "-i"])
+            .arg(&path)
+            .args([
+                "-an", "-sn", "-dn", "-vf", &vf, "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let stdout = child.stdout.take()?;
+        let raw = vec![0_u8; (PIP_PREVIEW_W as usize) * (PIP_PREVIEW_H as usize) * 3];
+        Some(Self {
+            ui_index,
+            path,
+            child,
+            stdout,
+            raw,
+        })
+    }
+
+    fn stop(mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 fn resolve_clip_at(
     timeline: &Timeline,
     timeline_ms: u64,
@@ -634,6 +754,23 @@ fn resolve_clip_at(
         }
     }
     None
+}
+
+fn send_latest_player_cmd(
+    tx: &Sender<PlayerCmd>,
+    rx_evict: &Receiver<PlayerCmd>,
+    mut cmd: PlayerCmd,
+) {
+    loop {
+        match tx.try_send(cmd) {
+            Ok(()) => break,
+            Err(crossbeam_channel::TrySendError::Full(returned)) => {
+                cmd = returned;
+                let _ = rx_evict.try_recv();
+            }
+            Err(crossbeam_channel::TrySendError::Disconnected(_)) => break,
+        }
+    }
 }
 
 fn run_editor_player(
@@ -679,8 +816,37 @@ fn run_editor_player(
                         });
                     }
                 }
+                for (ui_index, pip_path, pip_source_ms) in
+                    active_pip_overlays_at(&timeline, position_ms)
+                {
+                    if let Some(pip_buf) = extract_video_preview_frame_at(
+                        &pip_path,
+                        pip_source_ms,
+                        PIP_PREVIEW_W,
+                        PIP_PREVIEW_H,
+                    ) {
+                        let weak_ui = weak.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(win) = weak_ui.upgrade() {
+                                let img = Image::from_rgb8(pip_buf);
+                                register_pip_frame(pip_path, img.clone());
+                                update_pip_viewport_frame(&win, ui_index, img);
+                            }
+                        });
+                    }
+                }
             }
             PlayerCmd::Play { timeline, start_ms } => {
+                if !playing_flag.load(Ordering::Acquire) {
+                    let weak_ui = weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = weak_ui.upgrade() {
+                            win.set_is_playing(false);
+                        }
+                    });
+                    continue;
+                }
+
                 let total_ms = timeline.total_duration_ms();
                 if total_ms == 0 {
                     playing_flag.store(false, Ordering::Release);
@@ -697,10 +863,18 @@ fn run_editor_player(
                     });
                 }
 
+                let mut interrupted_by_cmd = false;
+                let mut active_pip: Option<ActivePipStream> = None;
+
                 while !stop.load(Ordering::Relaxed)
                     && playing_flag.load(Ordering::Acquire)
                     && cursor_ms < total_ms
                 {
+                    if !rx.is_empty() {
+                        interrupted_by_cmd = true;
+                        break;
+                    }
+
                     let Some((_, path, source_ms, speed, clip_end_ms)) =
                         resolve_clip_at(&timeline, cursor_ms)
                     else {
@@ -743,14 +917,70 @@ fn run_editor_player(
                     let clip_start_cursor = cursor_ms;
 
                     while !stop.load(Ordering::Relaxed) && playing_flag.load(Ordering::Acquire) {
+                        if !rx.is_empty() {
+                            interrupted_by_cmd = true;
+                            break;
+                        }
+
                         let tick_start = Instant::now();
                         if stdout.read_exact(&mut raw).is_err() {
+                            break;
+                        }
+
+                        if !rx.is_empty() {
+                            interrupted_by_cmd = true;
                             break;
                         }
 
                         cursor_ms = clip_start_cursor
                             .saturating_add(clip_started_at.elapsed().as_millis() as u64)
                             .min(clip_end_ms);
+
+                        // Synchronize top-most visible PiP video stream if present at cursor_ms
+                        let pip_frame_update: Option<(i32, PathBuf, SharedPixelBuffer<Rgb8Pixel>)> =
+                            match active_pip_overlays_at(&timeline, cursor_ms)
+                                .into_iter()
+                                .next()
+                            {
+                                Some((ui_idx, pip_path, pip_src_ms)) => {
+                                    let needs_spawn = active_pip
+                                        .as_ref()
+                                        .is_none_or(|p| p.ui_index != ui_idx || p.path != pip_path);
+                                    if needs_spawn {
+                                        if let Some(old) = active_pip.take() {
+                                            old.stop();
+                                        }
+                                        active_pip = ActivePipStream::spawn(
+                                            ui_idx,
+                                            pip_path.clone(),
+                                            pip_src_ms,
+                                        );
+                                    }
+                                    if let Some(pip) = active_pip.as_mut() {
+                                        if pip.stdout.read_exact(&mut pip.raw).is_ok() {
+                                            Some((
+                                                pip.ui_index,
+                                                pip.path.clone(),
+                                                SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
+                                                    &pip.raw,
+                                                    PIP_PREVIEW_W,
+                                                    PIP_PREVIEW_H,
+                                                ),
+                                            ))
+                                        } else {
+                                            None
+                                        }
+                                    } else {
+                                        None
+                                    }
+                                }
+                                None => {
+                                    if let Some(old) = active_pip.take() {
+                                        old.stop();
+                                    }
+                                    None
+                                }
+                            };
 
                         if !ui_in_flight.swap(true, Ordering::AcqRel) {
                             let buf = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
@@ -768,9 +998,19 @@ fn run_editor_player(
                                     win.set_has_editor_frame(true);
                                     win.set_playhead_fraction(frac);
                                     win.set_timecode(SharedString::from(tc));
+                                    if let Some((pip_idx, pip_path, pip_buf)) = pip_frame_update {
+                                        let img = Image::from_rgb8(pip_buf);
+                                        register_pip_frame(pip_path, img.clone());
+                                        update_pip_viewport_frame(&win, pip_idx, img);
+                                    }
                                 }
                                 done.store(false, Ordering::Release);
                             });
+                        }
+
+                        if !rx.is_empty() {
+                            interrupted_by_cmd = true;
+                            break;
                         }
 
                         if let Some(sleep_dur) = frame_interval.checked_sub(tick_start.elapsed()) {
@@ -780,16 +1020,25 @@ fn run_editor_player(
 
                     let _ = child.kill();
                     let _ = child.wait();
+                    if interrupted_by_cmd {
+                        break;
+                    }
                     cursor_ms = clip_end_ms;
                 }
 
-                playing_flag.store(false, Ordering::Release);
-                let weak_ui = weak.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(win) = weak_ui.upgrade() {
-                        win.set_is_playing(false);
-                    }
-                });
+                if let Some(old) = active_pip.take() {
+                    old.stop();
+                }
+
+                if !interrupted_by_cmd || !playing_flag.load(Ordering::Acquire) {
+                    playing_flag.store(false, Ordering::Release);
+                    let weak_ui = weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = weak_ui.upgrade() {
+                            win.set_is_playing(false);
+                        }
+                    });
+                }
             }
         }
     }
@@ -812,9 +1061,11 @@ fn finalize_take_into_project(
                         .map(|t| (t.elapsed().as_millis() as u64).max(500))
                 })
                 .unwrap_or(1_000);
+            let filmstrip = extract_clip_filmstrip(&path, dur);
             let _ = ui_tx.try_send(BackendUiEvent::TakeRecorded {
                 output_path: path,
                 duration_ms: dur,
+                filmstrip,
             });
         }
         Err(err) => {
@@ -1167,13 +1418,15 @@ fn load_project_and_notify(
         return;
     }
 
-    let takes: Vec<(PathBuf, u64)> = list_project_takes(&project)
-        .into_iter()
-        .map(|p| {
-            let dur = probe_video_duration_ms(&p).unwrap_or(5_000);
-            (p, dur)
-        })
-        .collect();
+    let takes: Vec<(PathBuf, u64, Option<SharedPixelBuffer<Rgb8Pixel>>)> =
+        list_project_takes(&project)
+            .into_iter()
+            .map(|p| {
+                let dur = probe_video_duration_ms(&p).unwrap_or(5_000);
+                let strip = extract_clip_filmstrip(&p, dur);
+                (p, dur, strip)
+            })
+            .collect();
 
     let _ = rec_tx.try_send(RecordCommand::SetActiveProject(project.clone()));
     let _ = rec_tx.try_send(RecordCommand::SetCameraActive(target_mode == 1));
@@ -1184,6 +1437,7 @@ fn load_project_and_notify(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_project_export_and_voiceover_worker(
     weak: Weak<MainWindow>,
     stop: Arc<AtomicBool>,
@@ -1191,6 +1445,7 @@ fn run_project_export_and_voiceover_worker(
     ui_tx: Sender<BackendUiEvent>,
     rec_tx: Sender<RecordCommand>,
     player_tx: Sender<PlayerCmd>,
+    player_rx_evict: Receiver<PlayerCmd>,
     editor_playing: Arc<AtomicBool>,
 ) {
     let projects_root = default_projects_root();
@@ -1443,18 +1698,36 @@ fn run_project_export_and_voiceover_worker(
                     editor_playing.store(false, Ordering::Release);
                 } else {
                     editor_playing.store(true, Ordering::Release);
-                    let _ = player_tx.try_send(PlayerCmd::Play { timeline, start_ms });
+                    send_latest_player_cmd(
+                        &player_tx,
+                        &player_rx_evict,
+                        PlayerCmd::Play { timeline, start_ms },
+                    );
                 }
             }
             Ok(ExportCommand::SeekPreview {
                 timeline,
                 position_ms,
             }) => {
-                editor_playing.store(false, Ordering::Release);
-                let _ = player_tx.try_send(PlayerCmd::Seek {
-                    timeline,
-                    position_ms,
-                });
+                if editor_playing.load(Ordering::Acquire) {
+                    send_latest_player_cmd(
+                        &player_tx,
+                        &player_rx_evict,
+                        PlayerCmd::Play {
+                            timeline,
+                            start_ms: position_ms,
+                        },
+                    );
+                } else {
+                    send_latest_player_cmd(
+                        &player_tx,
+                        &player_rx_evict,
+                        PlayerCmd::Seek {
+                            timeline,
+                            position_ms,
+                        },
+                    );
+                }
             }
             Ok(ExportCommand::StartVoiceover { start_ms }) => {
                 active_vo_start_ms = start_ms;
@@ -1506,9 +1779,37 @@ fn run_project_export_and_voiceover_worker(
                             }
                         });
                     }
+                    let filmstrip = extract_clip_filmstrip(&path, duration_ms);
                     let _ = ui_tx.try_send(BackendUiEvent::VideoImported {
                         output_path: path,
                         duration_ms,
+                        filmstrip,
+                    });
+                }
+            }
+            Ok(ExportCommand::PickImageOverlay) => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("Selecionar Imagem para Camada Superior")
+                    .add_filter("Imagens", &["png", "jpg", "jpeg", "webp", "bmp"])
+                    .pick_file()
+                {
+                    let _ =
+                        ui_tx.try_send(BackendUiEvent::ImageOverlayPicked { source_path: path });
+                }
+            }
+            Ok(ExportCommand::PickPipOverlay) => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("Selecionar Vídeo Secundário (PiP)")
+                    .add_filter("Vídeos", &["mp4", "mov", "mkv", "avi"])
+                    .pick_file()
+                {
+                    let duration_ms = probe_video_duration_ms(&path).unwrap_or(4_000).max(500);
+                    let initial_frame =
+                        extract_video_preview_frame_at(&path, 0, PIP_PREVIEW_W, PIP_PREVIEW_H);
+                    let _ = ui_tx.try_send(BackendUiEvent::PipOverlayPicked {
+                        source_path: path,
+                        duration_ms,
+                        initial_frame,
                     });
                 }
             }
@@ -1564,6 +1865,7 @@ pub fn drain_backend_events(
             BackendUiEvent::TakeRecorded {
                 output_path,
                 duration_ms,
+                filmstrip,
             } => {
                 let file_name = output_path
                     .file_name()
@@ -1573,6 +1875,10 @@ pub fn drain_backend_events(
                     "✓ Salvo: takes/{file_name}"
                 )));
                 window.set_last_saved_is_ok(true);
+
+                if let Some(buf) = filmstrip {
+                    register_clip_filmstrip(output_path.clone(), Image::from_rgb8(buf));
+                }
 
                 // Append recorded take to project timeline WITHOUT forcing mode switch!
                 if let Ok(clip) = VideoClip::new(output_path, 0, duration_ms) {
@@ -1588,10 +1894,63 @@ pub fn drain_backend_events(
             BackendUiEvent::VideoImported {
                 output_path,
                 duration_ms,
+                filmstrip,
             } => {
+                if let Some(buf) = filmstrip {
+                    register_clip_filmstrip(output_path.clone(), Image::from_rgb8(buf));
+                }
                 if let Ok(clip) = VideoClip::new(output_path, 0, duration_ms) {
                     let mut ed = session.borrow_mut();
                     ed.append_video_clip(clip);
+                    sync_editor_ui(window, &ed, &export_vm);
+                }
+            }
+            BackendUiEvent::ImageOverlayPicked { source_path } => {
+                let mut ed = session.borrow_mut();
+                let start = ed.playhead().as_u64();
+                if let Ok(item) = OverlayItem::new(
+                    start,
+                    3_000,
+                    OverlayPosition::centered(),
+                    OverlayContent::Image { source_path },
+                ) {
+                    let layer_num = ed.overlay_layer_ids().len() + 1;
+                    let ev = ed.add_overlay_on_new_layer(format!("Imagem {layer_num}"), item);
+                    if let DomainEvent::OverlayAdded { overlay_id, .. } = ev {
+                        let _ = ed.select_overlay(overlay_id);
+                    }
+                    window.set_inspector_open(true);
+                    sync_editor_ui(window, &ed, &export_vm);
+                }
+            }
+            BackendUiEvent::PipOverlayPicked {
+                source_path,
+                duration_ms,
+                initial_frame,
+            } => {
+                if let Some(buf) = initial_frame {
+                    register_pip_frame(source_path.clone(), Image::from_rgb8(buf));
+                }
+                let mut ed = session.borrow_mut();
+                let start = ed.playhead().as_u64();
+                let pip_dur = duration_ms.clamp(1_000, 10_000);
+                if let Ok(item) = OverlayItem::new(
+                    start,
+                    pip_dur,
+                    OverlayPosition::centered(),
+                    OverlayContent::PipVideo {
+                        source_path,
+                        in_ms: 0,
+                        out_ms: pip_dur,
+                        muted: true,
+                    },
+                ) {
+                    let layer_num = ed.overlay_layer_ids().len() + 1;
+                    let ev = ed.add_overlay_on_new_layer(format!("PiP {layer_num}"), item);
+                    if let DomainEvent::OverlayAdded { overlay_id, .. } = ev {
+                        let _ = ed.select_overlay(overlay_id);
+                    }
+                    window.set_inspector_open(true);
                     sync_editor_ui(window, &ed, &export_vm);
                 }
             }
@@ -1601,7 +1960,10 @@ pub fn drain_backend_events(
                 target_mode,
             } => {
                 let mut new_timeline = Timeline::new();
-                for (path, dur) in takes {
+                for (path, dur, strip) in takes {
+                    if let Some(buf) = strip {
+                        register_clip_filmstrip(path.clone(), Image::from_rgb8(buf));
+                    }
                     if let Ok(clip) = VideoClip::new(path, 0, dur) {
                         new_timeline.base_track.append_clip(clip);
                     }
