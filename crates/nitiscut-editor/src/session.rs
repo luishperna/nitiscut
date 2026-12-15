@@ -4,8 +4,9 @@
 use crate::error::EditorError;
 use crate::selection::SelectionState;
 use nitiscut_domain::{
-    AudioClip, AudioClipId, ClipId, CropFrame, DomainError, DomainEvent, LayerId, OverlayId,
-    OverlayItem, PlaybackSpeed, TimecodeMs, Timeline, VideoClip, VolumeLevel,
+    AudioClip, AudioClipId, ClipId, CropFrame, DomainError, DomainEvent, LayerId, OverlayContent,
+    OverlayId, OverlayItem, OverlayPosition, PlaybackSpeed, TimecodeMs, Timeline, VideoClip,
+    VolumeLevel,
 };
 use std::collections::HashSet;
 
@@ -15,6 +16,7 @@ const DEFAULT_MAX_HISTORY: usize = 100;
 struct EditorSnapshot {
     timeline: Timeline,
     selection: SelectionState,
+    selected_overlay: Option<OverlayId>,
     playhead: TimecodeMs,
 }
 
@@ -25,6 +27,7 @@ struct EditorSnapshot {
 pub struct EditorSession {
     timeline: Timeline,
     selection: SelectionState,
+    selected_overlay: Option<OverlayId>,
     playhead: TimecodeMs,
     undo_stack: Vec<EditorSnapshot>,
     redo_stack: Vec<EditorSnapshot>,
@@ -44,6 +47,7 @@ impl EditorSession {
         Self {
             timeline,
             selection: SelectionState::new(),
+            selected_overlay: None,
             playhead: TimecodeMs::ZERO,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -98,9 +102,13 @@ impl EditorSession {
 
     /// Selects a single clip for contextual inspection (RF03).
     pub fn select_clip(&mut self, id: ClipId) -> Result<(), EditorError> {
+        if self.timeline.base_track.locked {
+            return Ok(());
+        }
         if self.timeline.base_track.clip(id).is_none() {
             return Err(EditorError::Domain(DomainError::ClipNotFound(id)));
         }
+        self.selected_overlay = None;
         self.selection.select_single(id);
         Ok(())
     }
@@ -110,12 +118,16 @@ impl EditorSession {
         if self.timeline.base_track.clip(id).is_none() {
             return Err(EditorError::Domain(DomainError::ClipNotFound(id)));
         }
+        self.selected_overlay = None;
         self.selection.toggle(id);
         Ok(())
     }
 
     /// Selects all clips on the magnetic base track simultaneously (`Ctrl+A`, RF04).
     pub fn select_all_clips(&mut self) -> usize {
+        if self.timeline.base_track.locked {
+            return 0;
+        }
         let all_ids: Vec<ClipId> = self
             .timeline
             .base_track
@@ -124,17 +136,199 @@ impl EditorSession {
             .map(|c| c.id)
             .collect();
         let count = all_ids.len();
+        self.selected_overlay = None;
         self.selection.select_all(all_ids);
         count
     }
 
-    /// Clears the current clip selection.
+    /// Clears the current clip and overlay selection.
     pub fn clear_selection(&mut self) {
         self.selection.clear();
+        self.selected_overlay = None;
+    }
+
+    /// Returns the currently selected overlay ID, if any.
+    #[must_use]
+    pub const fn selected_overlay_id(&self) -> Option<OverlayId> {
+        self.selected_overlay
+    }
+
+    /// Returns `(layer_name, &OverlayItem)` for the currently selected overlay, if any.
+    #[must_use]
+    pub fn selected_overlay(&self) -> Option<(&str, &OverlayItem)> {
+        self.selected_overlay
+            .and_then(|id| self.timeline.overlay_item(id))
+    }
+
+    /// Selects an overlay item for contextual inspection and clears base clip selection.
+    pub fn select_overlay(&mut self, id: OverlayId) -> Result<(), EditorError> {
+        if self.timeline.is_overlay_locked(id) {
+            return Ok(());
+        }
+        if self.timeline.overlay_item(id).is_none() {
+            return Err(EditorError::Domain(DomainError::OverlayNotFound(id)));
+        }
+        self.selection.clear();
+        self.selected_overlay = Some(id);
+        Ok(())
+    }
+
+    /// Toggles visibility of the base video track in preview.
+    pub fn toggle_base_track_visible(&mut self) {
+        self.timeline.base_track.visible = !self.timeline.base_track.visible;
+    }
+
+    /// Toggles lock state of the base video track (prevents selecting/editing/splitting/deleting).
+    pub fn toggle_base_track_locked(&mut self) {
+        self.timeline.base_track.locked = !self.timeline.base_track.locked;
+        if self.timeline.base_track.locked {
+            self.selection.clear();
+        }
+    }
+
+    /// Toggles visibility of an overlay layer by its top-to-bottom UI index.
+    pub fn toggle_overlay_layer_visible(&mut self, ui_index: usize) {
+        let Some(id) = self.overlay_id_at_ui_index(ui_index) else {
+            return;
+        };
+        for layer in self.timeline.overlay_layers_bottom_to_top_mut() {
+            if layer.items().iter().any(|item| item.id == id) {
+                layer.visible = !layer.visible;
+                break;
+            }
+        }
+    }
+
+    /// Toggles lock state of an overlay layer by its top-to-bottom UI index.
+    pub fn toggle_overlay_layer_locked(&mut self, ui_index: usize) {
+        let Some(id) = self.overlay_id_at_ui_index(ui_index) else {
+            return;
+        };
+        for layer in self.timeline.overlay_layers_bottom_to_top_mut() {
+            if layer.items().iter().any(|item| item.id == id) {
+                layer.locked = !layer.locked;
+                if layer.locked && self.selected_overlay == Some(id) {
+                    self.selected_overlay = None;
+                }
+                break;
+            }
+        }
+    }
+
+    /// Toggles lock state of the dedicated bottom audio track.
+    pub fn toggle_audio_track_locked(&mut self) {
+        self.timeline.audio_track.locked = !self.timeline.audio_track.locked;
+    }
+
+    /// Resolves an overlay ID from its top-to-bottom UI display index (matching `TimelineSnapshot::overlay_tracks`).
+    #[must_use]
+    pub fn overlay_id_at_ui_index(&self, ui_index: usize) -> Option<OverlayId> {
+        self.timeline
+            .overlay_layers_bottom_to_top()
+            .iter()
+            .rev()
+            .flat_map(|layer| layer.items().iter())
+            .nth(ui_index)
+            .map(|item| item.id)
+    }
+
+    /// Moves an overlay item's start timestamp on the timeline (used for drag-and-drop).
+    pub fn move_overlay(&mut self, id: OverlayId, start_ms: u64) -> Result<(), EditorError> {
+        if self.timeline.is_overlay_locked(id) {
+            return Ok(());
+        }
+        let Some(item) = self.timeline.overlay_item_mut(id) else {
+            return Err(EditorError::Domain(DomainError::OverlayNotFound(id)));
+        };
+        item.start_ms = start_ms;
+        Ok(())
+    }
+
+    /// Updates the duration (ms) of the currently selected overlay.
+    pub fn set_selected_overlay_duration(&mut self, duration_ms: u64) -> Result<(), EditorError> {
+        let id = self.selected_overlay.ok_or(EditorError::NoClipsSelected)?;
+        if self.timeline.is_overlay_locked(id) {
+            return Ok(());
+        }
+        if self.timeline.overlay_item(id).is_none() {
+            return Err(EditorError::Domain(DomainError::OverlayNotFound(id)));
+        }
+        self.push_undo_snapshot();
+        if let Some(item) = self.timeline.overlay_item_mut(id) {
+            item.set_duration_ms(duration_ms)?;
+        }
+        Ok(())
+    }
+
+    /// Updates the text string of the currently selected Text overlay.
+    pub fn set_selected_overlay_text(&mut self, text: String) -> Result<(), EditorError> {
+        let id = self.selected_overlay.ok_or(EditorError::NoClipsSelected)?;
+        if self.timeline.is_overlay_locked(id) {
+            return Ok(());
+        }
+        let Some(item) = self.timeline.overlay_item_mut(id) else {
+            return Err(EditorError::Domain(DomainError::OverlayNotFound(id)));
+        };
+        if let OverlayContent::Text { text: current, .. } = &mut item.content {
+            *current = text;
+        }
+        Ok(())
+    }
+
+    /// Updates the font size (px) of the currently selected Text overlay.
+    pub fn set_selected_overlay_font_size(&mut self, font_size_px: u32) -> Result<(), EditorError> {
+        let id = self.selected_overlay.ok_or(EditorError::NoClipsSelected)?;
+        if self.timeline.is_overlay_locked(id) {
+            return Ok(());
+        }
+        if self.timeline.overlay_item(id).is_none() {
+            return Err(EditorError::Domain(DomainError::OverlayNotFound(id)));
+        }
+        self.push_undo_snapshot();
+        if let Some(item) = self.timeline.overlay_item_mut(id) {
+            if let OverlayContent::Text {
+                font_size_px: current,
+                ..
+            } = &mut item.content
+            {
+                *current = font_size_px.clamp(12, 160);
+            }
+        }
+        Ok(())
+    }
+
+    /// Updates the normalized position and scale of the currently selected overlay.
+    pub fn set_selected_overlay_position(
+        &mut self,
+        position: OverlayPosition,
+    ) -> Result<(), EditorError> {
+        let id = self.selected_overlay.ok_or(EditorError::NoClipsSelected)?;
+        if self.timeline.is_overlay_locked(id) {
+            return Ok(());
+        }
+        let Some(item) = self.timeline.overlay_item_mut(id) else {
+            return Err(EditorError::Domain(DomainError::OverlayNotFound(id)));
+        };
+        item.position = position;
+        Ok(())
+    }
+
+    /// Removes the currently selected overlay item (and prunes its empty layer).
+    pub fn remove_selected_overlay(&mut self) -> Result<OverlayItem, EditorError> {
+        let id = self.selected_overlay.ok_or(EditorError::NoClipsSelected)?;
+        if self.timeline.is_overlay_locked(id) {
+            return Err(EditorError::NoClipsSelected);
+        }
+        let removed = self.remove_overlay(id)?;
+        self.selected_overlay = None;
+        Ok(removed)
     }
 
     /// Splits the clip under the current playhead without creating gaps (RF01, RF05).
     pub fn split_at_playhead(&mut self) -> Result<DomainEvent, EditorError> {
+        if self.timeline.base_track.locked {
+            return Err(EditorError::NoClipsSelected);
+        }
         let mut candidate = self.timeline.clone();
         let (original_id, left_id, right_id) = candidate
             .base_track
@@ -154,7 +348,7 @@ impl EditorSession {
 
     /// Deletes all currently selected clips and closes gaps magnetically (RF01, RF03, RF04, RF05).
     pub fn delete_selected_clips(&mut self) -> Result<DomainEvent, EditorError> {
-        if self.selection.is_empty() {
+        if self.timeline.base_track.locked || self.selection.is_empty() {
             return Err(EditorError::NoClipsSelected);
         }
 
@@ -358,6 +552,7 @@ impl EditorSession {
         EditorSnapshot {
             timeline: self.timeline.clone(),
             selection: self.selection.clone(),
+            selected_overlay: self.selected_overlay,
             playhead: self.playhead,
         }
     }
@@ -365,6 +560,9 @@ impl EditorSession {
     fn restore_snapshot(&mut self, snapshot: EditorSnapshot) {
         self.timeline = snapshot.timeline;
         self.selection = snapshot.selection;
+        self.selected_overlay = snapshot
+            .selected_overlay
+            .filter(|id| self.timeline.overlay_item(*id).is_some());
         self.playhead = snapshot.playhead;
         let valid_ids: HashSet<ClipId> = self
             .timeline

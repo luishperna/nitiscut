@@ -152,3 +152,64 @@ fn overlay_stacking_order_and_dedicated_voiceover_track_rf06_rf07_rf08_rf10() {
         Err(EditorError::NoClipsSelected)
     );
 }
+
+#[test]
+fn overlay_selection_movement_text_edit_and_delete() {
+    let mut editor = EditorSession::default();
+    editor.append_video_clip(make_clip(20_000));
+
+    let text = OverlayItem::new(
+        1_000,
+        3_000,
+        OverlayPosition::centered(),
+        OverlayContent::Text {
+            text: "Novo Texto".to_owned(),
+            font_size_px: 48,
+        },
+    )
+    .unwrap();
+    let ev = editor.add_overlay_on_new_layer("Texto 1", text);
+    let DomainEvent::OverlayAdded { overlay_id, .. } = ev else {
+        panic!("expected OverlayAdded event");
+    };
+
+    // Selecting overlay clears base clip selection and resolves via UI index 0
+    assert_eq!(editor.overlay_id_at_ui_index(0), Some(overlay_id));
+    editor.select_overlay(overlay_id).unwrap();
+    assert!(editor.selection().is_empty());
+    assert_eq!(editor.selected_overlay_id(), Some(overlay_id));
+
+    // Move horizontally, edit text, font size, duration, and viewport position
+    editor.move_overlay(overlay_id, 5_000).unwrap();
+    editor
+        .set_selected_overlay_text("Miniatura Final".to_owned())
+        .unwrap();
+    editor.set_selected_overlay_font_size(64).unwrap();
+    editor.set_selected_overlay_duration(4_500).unwrap();
+    editor
+        .set_selected_overlay_position(OverlayPosition::new(0.25, 0.75, 1.3).unwrap())
+        .unwrap();
+
+    let (layer_name, item) = editor.selected_overlay().unwrap();
+    assert_eq!(layer_name, "Texto 1");
+    assert_eq!(item.start_ms, 5_000);
+    assert_eq!(item.duration_ms(), 4_500);
+    assert_eq!(
+        item.content,
+        OverlayContent::Text {
+            text: "Miniatura Final".to_owned(),
+            font_size_px: 64,
+        }
+    );
+    assert!((item.position.x_norm() - 0.25).abs() < 1e-4);
+    assert!((item.position.scale() - 1.3).abs() < 1e-4);
+
+    // Deleting selected overlay prunes its empty layer and clears selection
+    editor.remove_selected_overlay().unwrap();
+    assert!(editor.selected_overlay().is_none());
+    assert!(editor.overlay_layer_ids().is_empty());
+
+    // Undo restores the deleted overlay layer
+    editor.undo().unwrap();
+    assert_eq!(editor.overlay_layer_ids().len(), 1);
+}
