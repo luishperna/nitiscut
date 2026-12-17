@@ -9,14 +9,14 @@ Este arquivo define as **regras inegociáveis** de arquitetura, design system, r
 
 ---
 
-## 1. Fluxo de Trabalho Spec-Driven & Modo Mentoria Técnica (OBRIGATÓRIO)
+## 1. Fluxo de Trabalho Spec-Driven & Resumo de Entregas (OBRIGATÓRIO)
 
 1. **Planejamento Antes de Codar:** Nunca implemente features ou refatorações amplas sem que estejam rastreadas no `ROADMAP.md` ou em uma especificação aprovada pelo mantenedor. Respeite estritamente o escopo da `TASK-XX` ativa.
-2. **Modo Mentoria Técnica (Obrigatório ao final de cada etapa/task concluída):**
-   Sempre que concluir uma etapa ou tarefa relevante, entregue obrigatoriamente um **Resumo Técnico Didático** contendo:
-   - **O que foi implementado e por quê:** decisões arquiteturais, padrões DDD aplicados e trade-offs de memória, latência ou concorrência em Rust.
-   - **Como os módulos se comunicam:** fluxo de dados, ownership/borrowing, canais ou traits envolvidos na entrega.
-   - **Pontos de atenção e conceitos aprofundados:** conceitos específicos de Rust, Slint, FFmpeg ou concorrência utilizados ali para aprofundar o domínio técnico do mantenedor.
+2. **Resumo Claro e Objetivo (Obrigatório ao final de cada implementação ou correção):**
+   Sempre que concluir uma implementação ou correção, entregue um **resumo curto e em linguagem simples** explicando:
+   - **O que mudou e por quê:** o comportamento novo ou o problema corrigido, de forma direta e fácil de entender.
+   - **O que observar na prática:** como o app se comporta agora para o usuário.
+   - **Regra de clareza:** evite jargão excessivo, nomes internos de variáveis/funções e caminhos de arquivos ou números de linha; só aprofunde em detalhes de código se o mantenedor pedir explicitamente.
 3. **Sem Overengineering & Zero Formato Proprietário:**
    - Trabalhe diretamente com arquivos `.mp4` padrão (H.264/HEVC + AAC) na gravação e na exportação.
    - Não invente containers binários proprietários para o projeto ou mídia.
