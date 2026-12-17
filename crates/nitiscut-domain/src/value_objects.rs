@@ -5,8 +5,8 @@ use std::fmt;
 
 /// Minimum allowed clip playback speed (`0.5x`, RF05).
 pub const MIN_PLAYBACK_SPEED: f32 = 0.5;
-/// Maximum allowed clip playback speed (`4.0x`, RF05).
-pub const MAX_PLAYBACK_SPEED: f32 = 4.0;
+/// Maximum allowed clip playback speed (`16.0x`, RF05).
+pub const MAX_PLAYBACK_SPEED: f32 = 16.0;
 /// Maximum supported capture width (4K UHD).
 pub const MAX_CAPTURE_WIDTH: u32 = 3840;
 /// Maximum supported capture height (4K UHD).
@@ -69,7 +69,7 @@ impl fmt::Display for TimecodeMs {
     }
 }
 
-/// Validated playback speed multiplier in the range `0.5x..=4.0x` (RF05).
+/// Validated playback speed multiplier in the range `0.5x..=16.0x` (RF05).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PlaybackSpeed(f32);
 

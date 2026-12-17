@@ -5,8 +5,8 @@ use crate::timeline::{AudioClipId, ClipId, LayerId, OverlayId};
 /// Typed errors representing violated domain invariants or port failures.
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum DomainError {
-    /// Playback speed fell outside the supported `0.5x`–`4.0x` range (RF05).
-    #[error("invalid playback speed {0}x: expected range 0.5x..=4.0x")]
+    /// Playback speed fell outside the supported `0.5x`–`16.0x` range (RF05).
+    #[error("invalid playback speed {0}x: expected range 0.5x..=16.0x")]
     InvalidSpeed(f32),
 
     /// Volume multiplier fell outside `0.0`–`2.0`.

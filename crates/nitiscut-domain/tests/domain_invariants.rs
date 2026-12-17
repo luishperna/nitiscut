@@ -28,12 +28,13 @@ fn timecode_formats_smpte_at_30_and_60_fps() {
 fn playback_speed_enforces_rf05_bounds_and_computes_duration() {
     assert!(PlaybackSpeed::new(0.5).is_ok());
     assert!(PlaybackSpeed::new(4.0).is_ok());
+    assert!(PlaybackSpeed::new(16.0).is_ok());
     assert!(matches!(
         PlaybackSpeed::new(0.49),
         Err(DomainError::InvalidSpeed(_))
     ));
     assert!(matches!(
-        PlaybackSpeed::new(4.01),
+        PlaybackSpeed::new(16.01),
         Err(DomainError::InvalidSpeed(_))
     ));
     assert!(matches!(
@@ -43,6 +44,9 @@ fn playback_speed_enforces_rf05_bounds_and_computes_duration() {
 
     let fast = PlaybackSpeed::new(2.0).unwrap();
     assert_eq!(fast.effective_duration_ms(10_000), 5_000);
+
+    let timelapse = PlaybackSpeed::new(16.0).unwrap();
+    assert_eq!(timelapse.effective_duration_ms(16_000), 1_000);
 
     let slow = PlaybackSpeed::new(0.5).unwrap();
     assert_eq!(slow.effective_duration_ms(10_000), 20_000);
