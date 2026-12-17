@@ -297,10 +297,67 @@ export component TitleBar inherits Rectangle {
             }
         }
 
-        // Right: Window Controls
+        // Right: Primary Export CTA (when inside a project) + Window Controls
         HorizontalLayout {
-            spacing: Theme.spacing-xs;
+            spacing: Theme.spacing-sm;
             alignment: end;
+
+            if root.active-mode != 0 : VerticalLayout {
+                alignment: center;
+
+                export-btn := Rectangle {
+                    height: 26px;
+                    border-radius: Theme.radius-sm;
+                    background: export-touch.has-hover ? Theme.accent-hover : Theme.accent;
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 12px;
+                        spacing: 6px;
+                        alignment: center;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                width: 13px;
+                                height: 13px;
+                                source: @image-url("../icons/upload.svg");
+                                image-fit: contain;
+                                colorize: Theme.accent-ink;
+                            }
+                        }
+
+                        Text {
+                            text: "Exportar";
+                            color: Theme.accent-ink;
+                            font-size: 11px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    export-touch := TouchArea {
+                        mouse-cursor: pointer;
+
+                        changed has-hover => {
+                            if (self.has-hover) {
+                                TooltipState.text = "Exportar Vídeo Completo (.mp4)";
+                                TooltipState.anchor-x = export-btn.absolute-position.x + export-btn.width / 2;
+                                TooltipState.anchor-y = export-btn.absolute-position.y + export-btn.height + 8px;
+                                TooltipState.below = true;
+                                TooltipState.visible = true;
+                            } else if (TooltipState.text == "Exportar Vídeo Completo (.mp4)") {
+                                TooltipState.visible = false;
+                            }
+                        }
+
+                        clicked => {
+                            TooltipState.visible = false;
+                            root.request-export();
+                        }
+                    }
+                }
+            }
 
             VerticalLayout {
                 alignment: center;

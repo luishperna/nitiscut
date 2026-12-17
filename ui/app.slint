@@ -84,6 +84,7 @@ export component MainWindow inherits Window {
     in-out property <string> total-duration-label: "00:00:00:00";
     in-out property <int> selected-count: 0;
     in-out property <string> clip-speed-label: "1.0x";
+    in-out property <float> clip-speed-value: 1.0;
     in-out property <string> clip-zoom-label: "1.00x";
     in-out property <bool> clip-aspect-vertical: false;
     in-out property <bool> clip-muted: false;
@@ -388,6 +389,7 @@ export component MainWindow inherits Window {
 
                     selected-count: root.selected-count;
                     clip-speed-label: root.clip-speed-label;
+                    clip-speed-value: root.clip-speed-value;
                     clip-zoom-label: root.clip-zoom-label;
                     clip-aspect-vertical: root.clip-aspect-vertical;
                     clip-muted: root.clip-muted;

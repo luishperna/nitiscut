@@ -255,6 +255,7 @@ pub fn sync_editor_ui(window: &MainWindow, session: &EditorSession, export_vm: &
     let insp = build_inspector_state(session);
     window.set_selected_count(insp.selected_count);
     window.set_clip_speed_label(SharedString::from(insp.speed_label));
+    window.set_clip_speed_value(insp.speed_value);
     window.set_clip_zoom_label(SharedString::from(insp.zoom_label));
     window.set_clip_aspect_vertical(insp.aspect_is_vertical);
     window.set_clip_muted(insp.clip_muted);

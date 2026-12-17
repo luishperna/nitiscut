@@ -32,6 +32,7 @@ component SpeedChip inherits Rectangle {
 export component ClipInspectorContent inherits VerticalLayout {
     in property <int> selected-count: 0;
     in property <string> speed-label: "1.0x";
+    in property <float> speed-value: 1.0;
     in property <string> zoom-label: "1.00x";
     in property <bool> aspect-is-vertical: false;
     in property <bool> clip-muted: false;
@@ -413,6 +414,102 @@ export component ClipInspectorContent inherits VerticalLayout {
                     SpeedChip { label: "1.5x"; selected: root.speed-label == "1.5x"; clicked => { root.set-speed(1.5); } }
                     SpeedChip { label: "2.0x"; selected: root.speed-label == "2.0x"; clicked => { root.set-speed(2.0); } }
                     SpeedChip { label: "4.0x"; selected: root.speed-label == "4.0x"; clicked => { root.set-speed(4.0); } }
+                }
+
+                HorizontalLayout {
+                    spacing: 4px;
+                    SpeedChip { label: "6.0x"; selected: root.speed-label == "6.0x"; clicked => { root.set-speed(6.0); } }
+                    SpeedChip { label: "8.0x"; selected: root.speed-label == "8.0x"; clicked => { root.set-speed(8.0); } }
+                    SpeedChip { label: "10.0x"; selected: root.speed-label == "10.0x"; clicked => { root.set-speed(10.0); } }
+                    SpeedChip { label: "12.0x"; selected: root.speed-label == "12.0x"; clicked => { root.set-speed(12.0); } }
+                    SpeedChip { label: "16.0x"; selected: root.speed-label == "16.0x"; clicked => { root.set-speed(16.0); } }
+                }
+
+                // Interactive speed slider + fine step selector (0.5x .. 16.0x)
+                HorizontalLayout {
+                    spacing: Theme.spacing-xs;
+                    alignment: stretch;
+
+                    Rectangle {
+                        width: 24px;
+                        height: 24px;
+                        border-radius: Theme.radius-sm;
+                        background: sp-dec.has-hover ? Theme.surface-hover : Theme.surface-active;
+                        border-width: Theme.border-width;
+                        border-color: Theme.border-strong;
+                        Image { width: 12px; height: 12px; source: @image-url("../icons/minus.svg"); image-fit: contain; colorize: Theme.ink; }
+                        sp-dec := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.set-speed(max(0.5, round((root.speed-value - 0.5) * 2.0) / 2.0));
+                            }
+                        }
+                    }
+
+                    speed-track := Rectangle {
+                        horizontal-stretch: 1;
+                        height: 24px;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.code-bg;
+                        border-width: Theme.border-width;
+                        border-color: speed-slider-ta.has-hover ? Theme.border-strong : Theme.border-subtle;
+                        clip: true;
+
+                        Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            height: parent.height;
+                            width: parent.width * clamp((root.speed-value - 0.5) / 15.5, 0.0, 1.0);
+                            background: Theme.timeline-focus;
+                            opacity: 0.28;
+                        }
+
+                        Rectangle {
+                            x: clamp(
+                                parent.width * clamp((root.speed-value - 0.5) / 15.5, 0.0, 1.0) - 2px,
+                                0px,
+                                parent.width - 4px
+                            );
+                            y: 2px;
+                            width: 4px;
+                            height: parent.height - 4px;
+                            border-radius: 2px;
+                            background: Theme.timeline-focus;
+                        }
+
+                        speed-slider-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            pointer-event(ev) => {
+                                if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
+                                    if (speed-track.width > 1px) {
+                                        root.set-speed(
+                                            clamp(
+                                                round((0.5 + clamp(self.mouse-x / speed-track.width, 0.0, 1.0) * 15.5) * 2.0) / 2.0,
+                                                0.5,
+                                                16.0
+                                            )
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        width: 24px;
+                        height: 24px;
+                        border-radius: Theme.radius-sm;
+                        background: sp-inc.has-hover ? Theme.surface-hover : Theme.surface-active;
+                        border-width: Theme.border-width;
+                        border-color: Theme.border-strong;
+                        Image { width: 12px; height: 12px; source: @image-url("../icons/plus.svg"); image-fit: contain; colorize: Theme.ink; }
+                        sp-inc := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.set-speed(min(16.0, round((root.speed-value + 0.5) * 2.0) / 2.0));
+                            }
+                        }
+                    }
                 }
             }
         }

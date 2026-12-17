@@ -20,6 +20,7 @@ export component InspectorShell inherits Rectangle {
     // Edit mode contextual/batch inspector bindings (TASK-11)
     in property <int> selected-count: 0;
     in property <string> clip-speed-label: "1.0x";
+    in property <float> clip-speed-value: 1.0;
     in property <string> clip-zoom-label: "1.00x";
     in property <bool> clip-aspect-vertical: false;
     in property <bool> clip-muted: false;
@@ -164,6 +165,7 @@ export component InspectorShell inherits Rectangle {
             if root.active-mode == 2 : ClipInspectorContent {
                 selected-count: root.selected-count;
                 speed-label: root.clip-speed-label;
+                speed-value: root.clip-speed-value;
                 zoom-label: root.clip-zoom-label;
                 aspect-is-vertical: root.clip-aspect-vertical;
                 clip-muted: root.clip-muted;

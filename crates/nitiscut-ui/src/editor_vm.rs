@@ -10,6 +10,8 @@ pub struct ClipInspectorState {
     pub selected_count: i32,
     /// Formatted playback speed of the primary selected clip (e.g., `"1.0x"`).
     pub speed_label: String,
+    /// Current playback speed multiplier (`0.5..=16.0`).
+    pub speed_value: f32,
     /// Formatted zoom scale (e.g., `"1.00x"`).
     pub zoom_label: String,
     /// Current zoom float value for stepping.
@@ -49,6 +51,7 @@ impl Default for ClipInspectorState {
         Self {
             selected_count: 0,
             speed_label: "1.0x".to_owned(),
+            speed_value: 1.0,
             zoom_label: "1.00x".to_owned(),
             zoom_value: 1.0,
             aspect_is_vertical: false,
@@ -127,6 +130,7 @@ pub fn build_inspector_state(session: &EditorSession) -> ClipInspectorState {
         let vol = clip.volume.value();
         state.selected_count = selected_count;
         state.speed_label = format!("{:.1}x", clip.speed.value());
+        state.speed_value = clip.speed.value();
         state.zoom_label = format!("{zoom:.2}x");
         state.zoom_value = zoom;
         state.aspect_is_vertical = clip.crop.aspect_ratio() == AspectRatio::Vertical9x16;

@@ -88,12 +88,12 @@ export component EditToolbar inherits Rectangle {
 
                         changed has-hover => {
                             if (self.has-hover) {
-                                TooltipState.text = "Importar Vídeo (.mp4)";
+                                TooltipState.text = "Importar Vídeos (.mp4)";
                                 TooltipState.anchor-x = add-btn.absolute-position.x + add-btn.width / 2;
                                 TooltipState.anchor-y = add-btn.absolute-position.y - 6px;
                                 TooltipState.below = false;
                                 TooltipState.visible = true;
-                            } else if (TooltipState.text == "Importar Vídeo (.mp4)") {
+                            } else if (TooltipState.text == "Importar Vídeos (.mp4)") {
                                 TooltipState.visible = false;
                             }
                         }
