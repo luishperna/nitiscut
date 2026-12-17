@@ -118,6 +118,9 @@ Presets nativos de exportação MP4 (H.264/HEVC + AAC): **YouTube (16:9 4K/1080p
    - `cargo fmt --all -- --check`
    - `cargo clippy --workspace --all-targets -- -D warnings`
    - `cargo test --workspace`
+4. **Builds de Release e Instaladores Apenas Sob Demanda (OBRIGATÓRIO):**
+   - **NUNCA** execute builds de release (`cargo build --release`) nem scripts de empacotamento/instalador (`packaging/windows/build-windows.ps1`, Inno Setup, etc.) automaticamente após alterações de código.
+   - Gere o build de release / instalador **somente quando o usuário pedir explicitamente**.
 
 ---
 
