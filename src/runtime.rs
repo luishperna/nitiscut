@@ -13,10 +13,10 @@ use nitiscut_capture::{
     list_audio_input_devices, list_camera_devices, CpalAudioSource, FrameFanOut, NokhwaVideoSource,
 };
 use nitiscut_domain::{
-    AspectRatio, AudioClip, AudioSource, CaptureProfile, CropFrame, DomainEvent, FrameAnalyzer,
-    MediaRecorder, MotionConfig, MotionState, OverlayContent, OverlayItem, OverlayPosition,
-    PixelFormat, ProjectSummary, ProjectWorkspace, TimecodeMs, Timeline, VideoClip, VideoSource,
-    VoiceoverRecorder,
+    AspectRatio, AudioClip, AudioSource, CaptureProfile, ClipId, CropFrame, DomainEvent,
+    ExportPreset, FrameAnalyzer, MediaRecorder, MotionConfig, MotionState, OverlayContent,
+    OverlayItem, OverlayPosition, PixelFormat, ProjectSummary, ProjectWorkspace, TimecodeMs,
+    Timeline, VideoClip, VideoSource, VoiceoverRecorder,
 };
 use nitiscut_editor::EditorSession;
 use nitiscut_media_io::{
@@ -64,6 +64,7 @@ pub(crate) struct ScannedProject {
     summary: ProjectSummary,
     updated_label: String,
     resolution_label: String,
+    is_vertical: bool,
     clips_label: String,
     thumbnail: Option<SharedPixelBuffer<Rgb8Pixel>>,
 }
@@ -94,6 +95,16 @@ pub enum BackendUiEvent {
     VideosImported {
         clips: Vec<(PathBuf, u64, Option<SharedPixelBuffer<Rgb8Pixel>>)>,
     },
+    /// User imported one or more external audio files into the dedicated audio track (RF08).
+    AudiosImported { clips: Vec<(PathBuf, u64)> },
+    /// Two or more selected clips finished concatenating into a single standard `.mp4` take.
+    ClipsMerged {
+        replaced_ids: Vec<ClipId>,
+        merged_clip: VideoClip,
+        filmstrip: Option<SharedPixelBuffer<Rgb8Pixel>>,
+    },
+    /// Background clip merge failed; re-enable merge button on the UI.
+    ClipsMergeFailed,
     /// User picked an image file for an upper overlay layer (RF05, RF06).
     ImageOverlayPicked { source_path: PathBuf },
     /// User picked a secondary video file for a PiP overlay layer (RF05, RF06).
@@ -549,6 +560,7 @@ fn scan_saved_projects_fast(
             let ws = ProjectWorkspace::from_existing_dir(path);
             let takes = list_project_takes(&ws);
             let take_count = takes.len();
+            let is_vertical = detect_project_is_vertical(&ws);
 
             // Compute fast clip count + total duration label from MP4 headers (<1ms per file)
             let clips_label = if take_count == 0 {
@@ -581,10 +593,14 @@ fn scan_saved_projects_fast(
                 }
             };
 
-            // 1. Reuse in-memory cached thumbnail & resolution when take count matches
+            // 1. Reuse in-memory cached thumbnail & resolution when take count and orientation match
             let mem_cached = existing
                 .iter()
-                .find(|p| p.summary.root_dir == ws.root_dir && p.summary.take_count == take_count)
+                .find(|p| {
+                    p.summary.root_dir == ws.root_dir
+                        && p.summary.take_count == take_count
+                        && p.is_vertical == is_vertical
+                })
                 .filter(|prev| prev.thumbnail.is_some() || take_count == 0)
                 .map(|prev| (prev.thumbnail.clone(), prev.resolution_label.clone()));
 
@@ -593,10 +609,14 @@ fn scan_saved_projects_fast(
                 (thumb, res, None)
             } else if let Some(first_take) = takes.first() {
                 // 2. Fast-path (<1ms): read resolution from MP4 header & thumbnail from disk cache
-                let fast_res = probe_mp4_metadata_fast(first_take)
-                    .and_then(|m| m.resolution)
-                    .map(|(w, h)| format!("{w} × {h}"))
-                    .unwrap_or_default();
+                let fast_res = if is_vertical {
+                    "1080 × 1920".to_owned()
+                } else {
+                    probe_mp4_metadata_fast(first_take)
+                        .and_then(|m| m.resolution)
+                        .map(|(w, h)| format!("{w} × {h}"))
+                        .unwrap_or_default()
+                };
                 let disk_thumb = load_cached_rgb_buffer(
                     first_take,
                     "project_thumb",
@@ -642,6 +662,7 @@ fn scan_saved_projects_fast(
                     },
                     updated_label: format_relative_time(modified),
                     resolution_label,
+                    is_vertical,
                     clips_label,
                     thumbnail,
                 },
@@ -980,30 +1001,17 @@ impl ActivePipStream {
     }
 }
 
-fn build_preview_crop_vf(crop: CropFrame) -> (u32, u32, String) {
-    let is_vertical = crop.aspect_ratio() == AspectRatio::Vertical9x16;
-    let (w, h) = if is_vertical {
+fn build_preview_source_vf(path: &Path) -> (u32, u32, String) {
+    let source_is_portrait = probe_mp4_metadata_fast(path)
+        .and_then(|m| m.resolution)
+        .is_some_and(|(w, h)| h > w);
+    let (w, h) = if source_is_portrait {
         (EDITOR_REELS_W, EDITOR_REELS_H)
     } else {
         (EDITOR_PREVIEW_W, EDITOR_PREVIEW_H)
     };
-    let zoom = crop.zoom().max(1.0);
-
-    if !is_vertical && zoom <= 1.001 {
-        let vf = format!(
-            "scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black"
-        );
-        return (w, h, vf);
-    }
-
-    let scaled_w = ((w as f32 * zoom).round() as u32).max(w);
-    let scaled_h = ((h as f32 * zoom).round() as u32).max(h);
-    let pan_x = crop.pan_x().clamp(-1.0, 1.0);
-    let pan_y = crop.pan_y().clamp(-1.0, 1.0);
     let vf = format!(
-        "scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=increase,\
-         crop={w}:{h}:max(0\\,min(iw-{w}\\,(iw-{w})/2+(iw-{w})/2*{pan_x:.3})):\
-         max(0\\,min(ih-{h}\\,(ih-{h})/2+(ih-{h})/2*{pan_y:.3}))"
+        "scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black"
     );
     (w, h, vf)
 }
@@ -1139,7 +1147,7 @@ fn spawn_clip_video_decoder(
 )> {
     let seek_secs = format!("{:.3}", resolved.source_ms as f64 / 1000.0);
     let dur_secs = format!("{:.3}", remaining_ms.max(40) as f64 / 1000.0);
-    let (frame_w, frame_h, crop_vf) = build_preview_crop_vf(resolved.crop);
+    let (frame_w, frame_h, crop_vf) = build_preview_source_vf(&resolved.path);
     let is_vertical = resolved.crop.aspect_ratio() == AspectRatio::Vertical9x16;
     let vf = format!(
         "setpts=(PTS-STARTPTS)/{:.3},{crop_vf},fps={EDITOR_PLAYBACK_FPS}",
@@ -1203,7 +1211,7 @@ fn run_editor_player(
             } => {
                 playback_cursor_ms.store(position_ms, Ordering::Release);
                 if let Some(resolved) = resolve_clip_at(&timeline, position_ms) {
-                    let (w, h, vf) = build_preview_crop_vf(resolved.crop);
+                    let (w, h, vf) = build_preview_source_vf(&resolved.path);
                     let is_vertical = resolved.crop.aspect_ratio() == AspectRatio::Vertical9x16;
                     if let Some(buf) = extract_video_preview_frame_with_vf(
                         &resolved.path,
@@ -2203,6 +2211,20 @@ fn load_project_timeline(project: &ProjectWorkspace) -> Option<Timeline> {
     Some(timeline)
 }
 
+fn detect_project_is_vertical(project: &ProjectWorkspace) -> bool {
+    let Ok(bytes) = std::fs::read(project.project_file_path()) else {
+        return false;
+    };
+    let Ok(timeline) = serde_json::from_slice::<Timeline>(&bytes) else {
+        return false;
+    };
+    timeline
+        .base_track
+        .clips()
+        .first()
+        .is_some_and(|c| c.crop.aspect_ratio() == AspectRatio::Vertical9x16)
+}
+
 fn load_project_and_notify(
     project: ProjectWorkspace,
     target_mode: i32,
@@ -2464,6 +2486,7 @@ fn run_project_export_and_voiceover_worker(
                         },
                         updated_label: "agora mesmo".to_owned(),
                         resolution_label: String::new(),
+                        is_vertical: false,
                         clips_label: String::new(),
                         thumbnail: None,
                     };
@@ -2642,6 +2665,93 @@ fn run_project_export_and_voiceover_worker(
                     ui_tx.clone(),
                 );
             }
+            Ok(ExportCommand::MergeClips { clips, clip_ids }) => {
+                if clips.len() < 2 {
+                    let _ = ui_tx.send(BackendUiEvent::ClipsMergeFailed);
+                    continue;
+                }
+                let out_dir = active_project
+                    .as_ref()
+                    .map(|ws| ws.takes_dir())
+                    .or_else(|| {
+                        clips
+                            .first()
+                            .and_then(|c| c.source_path.parent().map(Path::to_path_buf))
+                    })
+                    .unwrap_or_else(|| projects_root.clone());
+                let ui_tx_merge = ui_tx.clone();
+                let _ = thread::Builder::new()
+                    .name("nitiscut-merge-clips".to_owned())
+                    .spawn(move || {
+                        let _ = std::fs::create_dir_all(&out_dir);
+                        let ts = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis())
+                            .unwrap_or(0);
+                        let out_path = out_dir.join(format!("take_merged_{ts}.mp4"));
+
+                        let first_aspect = clips
+                            .first()
+                            .map(|c| c.crop.aspect_ratio())
+                            .unwrap_or(AspectRatio::Landscape16x9);
+                        let is_4k = clips.first().is_some_and(|c| {
+                            probe_mp4_metadata_fast(&c.source_path)
+                                .and_then(|m| m.resolution)
+                                .is_some_and(|(w, h)| w >= 3840 || h >= 2160)
+                        });
+                        let preset = match (first_aspect, is_4k) {
+                            (AspectRatio::Vertical9x16, _) => ExportPreset::reels_vertical_60(),
+                            (AspectRatio::Landscape16x9, true) => ExportPreset::youtube_4k_60(),
+                            (AspectRatio::Landscape16x9, false) => ExportPreset::youtube_1080p_60(),
+                        };
+
+                        let mut mini_tl = Timeline::new();
+                        let fallback_dur: u64 = clips
+                            .iter()
+                            .map(VideoClip::effective_duration_ms)
+                            .sum::<u64>()
+                            .max(1_000);
+                        for c in clips {
+                            mini_tl.base_track.append_clip(c);
+                        }
+
+                        let exporter = FfmpegExporter::default();
+                        let cancel_flag = Arc::new(AtomicBool::new(false));
+                        match exporter.export_with_progress(
+                            &mini_tl,
+                            &preset,
+                            &out_path,
+                            &cancel_flag,
+                            |_| {},
+                        ) {
+                            Ok(_) => {
+                                let duration_ms = probe_mp4_metadata_fast(&out_path)
+                                    .and_then(|m| m.duration_ms)
+                                    .filter(|&d| d > 0)
+                                    .unwrap_or(fallback_dur);
+                                if let Ok(mut merged_clip) =
+                                    VideoClip::new(out_path.clone(), 0, duration_ms)
+                                {
+                                    if let Ok(crop) = CropFrame::new(1.0, 0.0, 0.0, first_aspect) {
+                                        merged_clip.crop = crop;
+                                    }
+                                    let filmstrip = extract_clip_filmstrip(&out_path, duration_ms);
+                                    let _ = ui_tx_merge.send(BackendUiEvent::ClipsMerged {
+                                        replaced_ids: clip_ids,
+                                        merged_clip,
+                                        filmstrip,
+                                    });
+                                } else {
+                                    let _ = ui_tx_merge.send(BackendUiEvent::ClipsMergeFailed);
+                                }
+                            }
+                            Err(err) => {
+                                tracing::error!(error = %err, "failed to merge selected clips");
+                                let _ = ui_tx_merge.send(BackendUiEvent::ClipsMergeFailed);
+                            }
+                        }
+                    });
+            }
             Ok(ExportCommand::StopPlayback) => {
                 editor_playing.store(false, Ordering::Release);
                 let weak_ui = weak.clone();
@@ -2794,6 +2904,43 @@ fn run_project_export_and_voiceover_worker(
                         }
                     });
                 }
+            }
+            Ok(ExportCommand::ImportAudio) => {
+                let gen_id = project_load_gen.load(Ordering::Acquire);
+                let current_gen = Arc::clone(&project_load_gen);
+                let stop_flag = Arc::clone(&stop);
+                let ui_tx_bg = ui_tx.clone();
+
+                let _ = thread::Builder::new()
+                    .name("nitiscut-import-audio".to_owned())
+                    .spawn(move || {
+                        let Some(paths) = rfd::FileDialog::new()
+                            .set_title("Importar Áudio — NitisCut")
+                            .add_filter("Áudio", &["mp3", "wav", "aac", "m4a", "ogg", "flac"])
+                            .pick_files()
+                        else {
+                            return;
+                        };
+                        if paths.is_empty() {
+                            return;
+                        }
+                        let mut clips = Vec::with_capacity(paths.len());
+                        for path in paths {
+                            if stop_flag.load(Ordering::Relaxed)
+                                || current_gen.load(Ordering::Acquire) != gen_id
+                            {
+                                return;
+                            }
+                            let duration_ms = probe_video_duration_ms(&path).unwrap_or(10_000);
+                            clips.push((path, duration_ms.max(250)));
+                        }
+                        if !clips.is_empty()
+                            && !stop_flag.load(Ordering::Relaxed)
+                            && current_gen.load(Ordering::Acquire) == gen_id
+                        {
+                            let _ = ui_tx_bg.send(BackendUiEvent::AudiosImported { clips });
+                        }
+                    });
             }
             Ok(ExportCommand::ImportVideo) => {
                 let gen_id = project_load_gen.load(Ordering::Acquire);
@@ -3098,6 +3245,25 @@ pub fn drain_backend_events(
                 window.set_last_saved_label(SharedString::from(message));
                 window.set_last_saved_is_ok(is_ok);
             }
+            BackendUiEvent::AudiosImported { clips } => {
+                let mut ed = session.borrow_mut();
+                let mut cursor_ms = ed.playhead().as_u64();
+                let mut added_any = false;
+                for (source_path, duration_ms) in clips {
+                    if let Ok(audio_clip) =
+                        AudioClip::new(source_path, cursor_ms, duration_ms, false)
+                    {
+                        ed.attach_audio_clip(audio_clip);
+                        cursor_ms = cursor_ms.saturating_add(duration_ms);
+                        added_any = true;
+                    }
+                }
+                if added_any {
+                    let last_idx = ed.timeline().audio_track.clips().len().saturating_sub(1);
+                    let _ = ed.select_audio_clip_at(last_idx);
+                    sync_editor_ui(window, &ed, &export_vm);
+                }
+            }
             BackendUiEvent::VideosImported { clips } => {
                 let mut ed = session.borrow_mut();
                 let mut added_any = false;
@@ -3256,6 +3422,7 @@ pub fn drain_backend_events(
                             name: SharedString::from(p.name.as_str()),
                             path_label: SharedString::from(folder_name),
                             resolution_label: SharedString::from(scanned.resolution_label.as_str()),
+                            is_vertical: scanned.is_vertical,
                             clips_label: SharedString::from(scanned.clips_label.as_str()),
                             updated_label: SharedString::from(scanned.updated_label.as_str()),
                             has_takes: p.take_count > 0,
@@ -3281,7 +3448,7 @@ pub fn drain_backend_events(
                                     item.thumbnail = Image::from_rgb8(buf);
                                     item.has_thumbnail = true;
                                 }
-                                if !resolution_label.is_empty() {
+                                if !item.is_vertical && !resolution_label.is_empty() {
                                     item.resolution_label =
                                         SharedString::from(resolution_label.as_str());
                                 }
@@ -3291,6 +3458,30 @@ pub fn drain_backend_events(
                         }
                     }
                 }
+            }
+            BackendUiEvent::ClipsMerged {
+                replaced_ids,
+                merged_clip,
+                filmstrip,
+            } => {
+                window.set_is_merging(false);
+                if let Some(buf) = filmstrip {
+                    register_clip_filmstrip(merged_clip.source_path.clone(), Image::from_rgb8(buf));
+                }
+                let mut ed = session.borrow_mut();
+                if ed
+                    .replace_clips_with_merged(&replaced_ids, merged_clip)
+                    .is_ok()
+                {
+                    sync_editor_ui(window, &ed, &export_vm);
+                    let _ = export_tx.try_send(ExportCommand::SeekPreview {
+                        timeline: ed.timeline().clone(),
+                        position_ms: ed.playhead().as_u64(),
+                    });
+                }
+            }
+            BackendUiEvent::ClipsMergeFailed => {
+                window.set_is_merging(false);
             }
             BackendUiEvent::ClipFilmstripReady { path, filmstrip } => {
                 register_clip_filmstrip(path.clone(), Image::from_rgb8(filmstrip));

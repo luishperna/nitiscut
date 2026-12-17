@@ -181,6 +181,8 @@ fn main() -> anyhow::Result<()> {
         let rec_tx = record_cmd_tx;
         let exp_tx = export_cmd_tx.clone();
         let session_for_mode = Rc::clone(&editor_session);
+        let project_for_mode = Rc::clone(&active_project);
+        let saved_for_mode = Rc::clone(&last_saved_timeline);
         let weak_mode = window.as_weak();
         window.on_mode_changed(move |mode| {
             let mode_name = match mode {
@@ -203,6 +205,13 @@ fn main() -> anyhow::Result<()> {
             }
 
             if mode == 0 {
+                if let Some(ws) = project_for_mode.borrow().as_ref() {
+                    let current_tl = session_for_mode.borrow().timeline().clone();
+                    if saved_for_mode.borrow().as_ref() != Some(&current_tl) {
+                        save_project_timeline(ws, &current_tl);
+                        *saved_for_mode.borrow_mut() = Some(current_tl);
+                    }
+                }
                 let _ = exp_tx.try_send(ExportCommand::RefreshProjects);
             } else if mode == 2 {
                 let ed = session_for_mode.borrow();
