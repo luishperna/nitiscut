@@ -396,3 +396,53 @@ fn merge_contiguous_split_takes_in_memory_and_replace_different_files_with_undo(
     editor.undo().unwrap();
     assert_eq!(editor.timeline().base_track.len(), 3);
 }
+
+#[test]
+fn audio_move_trim_and_overlay_split_at_playhead_with_undo() {
+    let mut editor = EditorSession::default();
+    editor.append_video_clip(make_clip(12_000));
+
+    // Add audio clip [1000..7000) -> move to 2000, trim left +500 -> [2500..8000, src=500], trim right -1000 -> dur 4500
+    let audio = AudioClip::new(PathBuf::from("bgm.mp3"), 1_000, 6_000, false).unwrap();
+    editor.attach_audio_clip(audio);
+    editor.move_audio_clip(0, 2_000).unwrap();
+    assert_eq!(editor.timeline().audio_track.clips()[0].start_ms, 2_000);
+
+    editor.trim_audio_clip_start(0, 500).unwrap();
+    let trimmed = &editor.timeline().audio_track.clips()[0];
+    assert_eq!(trimmed.start_ms, 2_500);
+    assert_eq!(trimmed.source_start_ms, 500);
+    assert_eq!(trimmed.duration_ms(), 5_500);
+
+    editor.trim_audio_clip_end(0, -1_000).unwrap();
+    assert_eq!(
+        editor.timeline().audio_track.clips()[0].duration_ms(),
+        4_500
+    );
+
+    // Add text overlay [1000..5000) and split at playhead 3000 -> [1000..3000) + [3000..5000)
+    let ov = OverlayItem::new(
+        1_000,
+        4_000,
+        OverlayPosition::centered(),
+        OverlayContent::Text {
+            text: "Intro".to_owned(),
+            font_size_px: 42,
+        },
+    )
+    .unwrap();
+    let ev = editor.add_overlay_on_new_layer("Texto 1", ov);
+    if let DomainEvent::OverlayAdded { overlay_id, .. } = ev {
+        editor.select_overlay(overlay_id).unwrap();
+    }
+    editor.seek(TimecodeMs::new(3_000));
+    let (left_id, right_id) = editor.split_selected_overlay_at_playhead().unwrap();
+    assert_ne!(left_id, right_id);
+    assert_eq!(editor.timeline().overlay_layers_bottom_to_top().len(), 2);
+    assert_eq!(editor.selected_overlay().unwrap().1.start_ms, 3_000);
+    assert_eq!(editor.selected_overlay().unwrap().1.duration_ms(), 2_000);
+
+    // Undo restores single unsplit overlay
+    editor.undo().unwrap();
+    assert_eq!(editor.timeline().overlay_layers_bottom_to_top().len(), 1);
+}

@@ -349,6 +349,55 @@ impl EditorSession {
         Ok(id)
     }
 
+    /// Moves an audio clip on the dedicated audio track to a new timeline start timestamp.
+    pub fn move_audio_clip(&mut self, index: usize, new_start_ms: u64) -> Result<(), EditorError> {
+        if self.timeline.audio_track.locked {
+            return Err(EditorError::TrackLocked);
+        }
+        let Some(id) = self.timeline.audio_track.clips().get(index).map(|c| c.id) else {
+            return Err(EditorError::NoClipsSelected);
+        };
+        self.push_undo_snapshot();
+        if let Some(clip) = self.timeline.audio_track.clip_mut(id) {
+            clip.start_ms = new_start_ms;
+        }
+        Ok(())
+    }
+
+    /// Trims or extends the left edge of an audio clip by `delta_ms`.
+    pub fn trim_audio_clip_start(
+        &mut self,
+        index: usize,
+        delta_ms: i64,
+    ) -> Result<(), EditorError> {
+        if self.timeline.audio_track.locked {
+            return Err(EditorError::TrackLocked);
+        }
+        let Some(id) = self.timeline.audio_track.clips().get(index).map(|c| c.id) else {
+            return Err(EditorError::NoClipsSelected);
+        };
+        self.push_undo_snapshot();
+        if let Some(clip) = self.timeline.audio_track.clip_mut(id) {
+            clip.trim_start_by_delta(delta_ms);
+        }
+        Ok(())
+    }
+
+    /// Trims or extends the right edge of an audio clip by `delta_ms`.
+    pub fn trim_audio_clip_end(&mut self, index: usize, delta_ms: i64) -> Result<(), EditorError> {
+        if self.timeline.audio_track.locked {
+            return Err(EditorError::TrackLocked);
+        }
+        let Some(id) = self.timeline.audio_track.clips().get(index).map(|c| c.id) else {
+            return Err(EditorError::NoClipsSelected);
+        };
+        self.push_undo_snapshot();
+        if let Some(clip) = self.timeline.audio_track.clip_mut(id) {
+            clip.trim_end_by_delta(delta_ms);
+        }
+        Ok(())
+    }
+
     /// Splits the currently selected audio clip at the playhead position.
     pub fn split_selected_audio_at_playhead(
         &mut self,
@@ -640,6 +689,37 @@ impl EditorSession {
             item.position = position;
         }
         Ok(())
+    }
+
+    /// Splits the currently selected overlay item at the playhead position,
+    /// placing the right-hand half on a new layer and selecting it.
+    pub fn split_selected_overlay_at_playhead(
+        &mut self,
+    ) -> Result<(OverlayId, OverlayId), EditorError> {
+        let Some(id) = self.selected_overlay else {
+            return Err(EditorError::NoClipsSelected);
+        };
+        if self.timeline.is_overlay_locked(id) {
+            return Err(EditorError::TrackLocked);
+        }
+        let split_ms = self.playhead.as_u64();
+        let Some((layer_name, item)) = self.timeline.overlay_item(id) else {
+            return Err(EditorError::Domain(DomainError::OverlayNotFound(id)));
+        };
+        let layer_name_owned = layer_name.to_owned();
+        let (left, right) = item.split_at(split_ms)?;
+        let left_id = left.id;
+        let right_id = right.id;
+
+        self.push_undo_snapshot();
+        if let Some(existing) = self.timeline.overlay_item_mut(id) {
+            *existing = left;
+        }
+        let _ = self
+            .timeline
+            .add_overlay_on_new_layer(format!("{layer_name_owned} (2)"), right);
+        self.selected_overlay = Some(right_id);
+        Ok((left_id, right_id))
     }
 
     /// Removes the currently selected overlay item (and prunes its empty layer).
