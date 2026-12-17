@@ -1213,6 +1213,9 @@ fn run_editor_player(
                 if let Some(resolved) = resolve_clip_at(&timeline, position_ms) {
                     let (w, h, vf) = build_preview_source_vf(&resolved.path);
                     let is_vertical = resolved.crop.aspect_ratio() == AspectRatio::Vertical9x16;
+                    let clip_zoom = resolved.crop.zoom();
+                    let clip_pan_x = resolved.crop.pan_x();
+                    let clip_pan_y = resolved.crop.pan_y();
                     if let Some(buf) = extract_video_preview_frame_with_vf(
                         &resolved.path,
                         resolved.source_ms,
@@ -1224,6 +1227,9 @@ fn run_editor_player(
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(win) = weak_ui.upgrade() {
                                 win.set_editor_aspect_vertical(is_vertical);
+                                win.set_clip_zoom_value(clip_zoom);
+                                win.set_clip_pan_x(clip_pan_x);
+                                win.set_clip_pan_y(clip_pan_y);
                                 win.set_editor_frame(Image::from_rgb8(buf));
                                 win.set_has_editor_frame(true);
                             }
@@ -1490,11 +1496,17 @@ fn run_editor_player(
                             let (display_ms, _) = timeline.ruler_scale_ms();
                             let frac = (cursor_ms as f64 / display_ms.max(1) as f64) as f32;
                             let tc = TimecodeMs::new(cursor_ms).format_smpte(30);
+                            let clip_zoom = resolved.crop.zoom();
+                            let clip_pan_x = resolved.crop.pan_x();
+                            let clip_pan_y = resolved.crop.pan_y();
                             let weak_ui = weak.clone();
                             let done = Arc::clone(&ui_in_flight);
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(win) = weak_ui.upgrade() {
                                     win.set_editor_aspect_vertical(is_vertical);
+                                    win.set_clip_zoom_value(clip_zoom);
+                                    win.set_clip_pan_x(clip_pan_x);
+                                    win.set_clip_pan_y(clip_pan_y);
                                     win.set_editor_frame(Image::from_rgb8(buf));
                                     win.set_has_editor_frame(true);
                                     win.set_playhead_fraction(frac);
