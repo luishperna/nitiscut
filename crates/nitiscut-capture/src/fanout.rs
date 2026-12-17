@@ -10,8 +10,8 @@ use std::sync::Arc;
 pub const DEFAULT_PREVIEW_CAPACITY: usize = 2;
 /// Default bounded capacity for motion analysis consumer.
 pub const DEFAULT_MOTION_CAPACITY: usize = 4;
-/// Default bounded capacity for recorder consumer (2 seconds headroom at 60fps).
-pub const DEFAULT_RECORDER_CAPACITY: usize = 120;
+/// Default bounded capacity for recorder consumer (kept modest so 4K RGB24 frames stay under ~400 MB).
+pub const DEFAULT_RECORDER_CAPACITY: usize = 16;
 
 /// Atomic counters tracking fan-out throughput and backpressure drops.
 #[derive(Debug, Default)]

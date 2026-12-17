@@ -5,12 +5,12 @@ pub mod audio;
 pub mod fanout;
 pub mod video;
 
-pub use audio::{CpalAudioSource, DEFAULT_AUDIO_CHANNEL_CAPACITY};
+pub use audio::{list_audio_input_devices, CpalAudioSource, DEFAULT_AUDIO_CHANNEL_CAPACITY};
 pub use fanout::{
     FanOutMetrics, FanOutReceivers, FanOutSnapshot, FrameFanOut, DEFAULT_MOTION_CAPACITY,
     DEFAULT_PREVIEW_CAPACITY, DEFAULT_RECORDER_CAPACITY,
 };
-pub use video::NokhwaVideoSource;
+pub use video::{list_camera_devices, NokhwaVideoSource};
 
 /// Errors emitted by the capture subsystem.
 #[derive(Debug, thiserror::Error)]

@@ -11,13 +11,34 @@ use nitiscut_domain::{
 };
 use nokhwa::pixel_format::RgbFormat;
 use nokhwa::utils::{
-    CameraFormat, CameraIndex, FrameFormat, RequestedFormat, RequestedFormatType, Resolution,
+    ApiBackend, CameraFormat, CameraIndex, FrameFormat, RequestedFormat, RequestedFormatType,
+    Resolution,
 };
 use nokhwa::Camera;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// Enumerates human-readable names of available system camera devices.
+#[must_use]
+pub fn list_camera_devices() -> Vec<String> {
+    match nokhwa::query(ApiBackend::Auto) {
+        Ok(infos) if !infos.is_empty() => infos
+            .into_iter()
+            .enumerate()
+            .map(|(i, info)| {
+                let name = info.human_name();
+                if name.trim().is_empty() {
+                    format!("Câmera {}", i + 1)
+                } else {
+                    name
+                }
+            })
+            .collect(),
+        _ => vec!["Câmera padrão (0)".to_owned()],
+    }
+}
 
 /// Native camera source backed by `nokhwa` (Media Foundation / V4L2 / AVFoundation).
 pub struct NokhwaVideoSource {
@@ -46,6 +67,11 @@ impl NokhwaVideoSource {
             running: Arc::new(AtomicBool::new(false)),
             worker: None,
         }
+    }
+
+    /// Switches the target camera device index (takes effect on next [`VideoSource::start`]).
+    pub fn set_camera_index(&mut self, index: u32) {
+        self.camera_index = CameraIndex::Index(index);
     }
 }
 
@@ -174,9 +200,11 @@ impl VideoSource for NokhwaVideoSource {
                     "camera capture thread started"
                 );
 
+                let mut consecutive_errors: u32 = 0;
                 while running.load(Ordering::Relaxed) {
                     match camera.frame() {
                         Ok(buffer) => {
+                            consecutive_errors = 0;
                             let res = buffer.resolution();
                             match buffer.decode_image::<RgbFormat>() {
                                 Ok(rgb) => {
@@ -197,7 +225,17 @@ impl VideoSource for NokhwaVideoSource {
                             }
                         }
                         Err(err) => {
-                            tracing::warn!(error = %err, "failed to grab frame from camera");
+                            consecutive_errors = consecutive_errors.saturating_add(1);
+                            if consecutive_errors == 1 || consecutive_errors.is_multiple_of(20) {
+                                tracing::warn!(
+                                    error = %err,
+                                    consecutive_errors,
+                                    "failed to grab frame from camera (backing off)"
+                                );
+                            }
+                            let backoff_ms =
+                                (25_u64 * u64::from(consecutive_errors.min(10))).min(250);
+                            thread::sleep(Duration::from_millis(backoff_ms));
                         }
                     }
                 }
