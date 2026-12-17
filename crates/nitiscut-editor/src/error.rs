@@ -18,4 +18,8 @@ pub enum EditorError {
     /// Redo was requested when the redo stack is empty.
     #[error("nothing to redo")]
     NothingToRedo,
+
+    /// An edit operation targeted a locked track or layer.
+    #[error("track is locked")]
+    TrackLocked,
 }

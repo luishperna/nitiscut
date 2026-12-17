@@ -32,6 +32,9 @@ pub struct EditorSession {
     undo_stack: Vec<EditorSnapshot>,
     redo_stack: Vec<EditorSnapshot>,
     max_history: usize,
+    undo_batch_active: bool,
+    undo_batch_pushed: bool,
+    last_undo_tag: Option<String>,
 }
 
 impl Default for EditorSession {
@@ -52,7 +55,23 @@ impl EditorSession {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             max_history: DEFAULT_MAX_HISTORY,
+            undo_batch_active: false,
+            undo_batch_pushed: false,
+            last_undo_tag: None,
         }
+    }
+
+    /// Starts a grouped edit gesture (e.g. mouse drag or slider scrub) so all intermediate
+    /// mutations produce a single Undo snapshot instead of flooding the history.
+    pub fn begin_undo_batch(&mut self) {
+        self.undo_batch_active = true;
+        self.undo_batch_pushed = false;
+    }
+
+    /// Ends a grouped edit gesture started with [`Self::begin_undo_batch`].
+    pub fn end_undo_batch(&mut self) {
+        self.undo_batch_active = false;
+        self.undo_batch_pushed = false;
     }
 
     /// Read-only access to the current [`Timeline`].
@@ -95,7 +114,9 @@ impl EditorSession {
     pub fn append_video_clip(&mut self, clip: VideoClip) -> ClipId {
         self.push_undo_snapshot();
         let id = self.timeline.base_track.append_clip(clip);
-        self.selection.select_single(id);
+        if !self.timeline.base_track.locked {
+            self.selection.select_single(id);
+        }
         tracing::debug!(?id, "appended video clip to magnetic base track");
         id
     }
@@ -115,6 +136,9 @@ impl EditorSession {
 
     /// Toggles selection state for a clip.
     pub fn toggle_clip_selection(&mut self, id: ClipId) -> Result<(), EditorError> {
+        if self.timeline.base_track.locked {
+            return Ok(());
+        }
         if self.timeline.base_track.clip(id).is_none() {
             return Err(EditorError::Domain(DomainError::ClipNotFound(id)));
         }
@@ -237,10 +261,65 @@ impl EditorSession {
         if self.timeline.is_overlay_locked(id) {
             return Ok(());
         }
-        let Some(item) = self.timeline.overlay_item_mut(id) else {
+        if self.timeline.overlay_item(id).is_none() {
+            return Err(EditorError::Domain(DomainError::OverlayNotFound(id)));
+        }
+        self.push_undo_snapshot();
+        if let Some(item) = self.timeline.overlay_item_mut(id) {
+            item.start_ms = start_ms;
+        }
+        Ok(())
+    }
+
+    /// Trims or extends the left edge (`start_ms` + `duration_ms`) of an overlay on the timeline.
+    pub fn trim_overlay_start(&mut self, id: OverlayId, delta_ms: i64) -> Result<(), EditorError> {
+        if self.timeline.is_overlay_locked(id) || delta_ms == 0 {
+            return Ok(());
+        }
+        let Some((_, current)) = self.timeline.overlay_item(id) else {
             return Err(EditorError::Domain(DomainError::OverlayNotFound(id)));
         };
-        item.start_ms = start_ms;
+        let end_ms = current.end_ms();
+        let new_start = if delta_ms >= 0 {
+            current.start_ms.saturating_add(delta_ms as u64)
+        } else {
+            current.start_ms.saturating_sub(delta_ms.unsigned_abs())
+        };
+        let clamped_start = new_start.min(end_ms.saturating_sub(250));
+        let new_dur = end_ms.saturating_sub(clamped_start).max(250);
+        if clamped_start == current.start_ms && new_dur == current.duration_ms() {
+            return Ok(());
+        }
+        self.push_undo_snapshot();
+        if let Some(item) = self.timeline.overlay_item_mut(id) {
+            item.start_ms = clamped_start;
+            let _ = item.set_duration_ms(new_dur);
+        }
+        Ok(())
+    }
+
+    /// Trims or extends the right edge (`duration_ms`) of an overlay on the timeline.
+    pub fn trim_overlay_end(&mut self, id: OverlayId, delta_ms: i64) -> Result<(), EditorError> {
+        if self.timeline.is_overlay_locked(id) || delta_ms == 0 {
+            return Ok(());
+        }
+        let Some((_, current)) = self.timeline.overlay_item(id) else {
+            return Err(EditorError::Domain(DomainError::OverlayNotFound(id)));
+        };
+        let cur_dur = current.duration_ms();
+        let new_dur = if delta_ms >= 0 {
+            cur_dur.saturating_add(delta_ms as u64)
+        } else {
+            cur_dur.saturating_sub(delta_ms.unsigned_abs())
+        }
+        .max(250);
+        if new_dur == cur_dur {
+            return Ok(());
+        }
+        self.push_undo_snapshot();
+        if let Some(item) = self.timeline.overlay_item_mut(id) {
+            let _ = item.set_duration_ms(new_dur);
+        }
         Ok(())
     }
 
@@ -266,11 +345,14 @@ impl EditorSession {
         if self.timeline.is_overlay_locked(id) {
             return Ok(());
         }
-        let Some(item) = self.timeline.overlay_item_mut(id) else {
+        if self.timeline.overlay_item(id).is_none() {
             return Err(EditorError::Domain(DomainError::OverlayNotFound(id)));
-        };
-        if let OverlayContent::Text { text: current, .. } = &mut item.content {
-            *current = text;
+        }
+        self.push_coalesced_undo_snapshot(&format!("overlay_text:{id:?}"));
+        if let Some(item) = self.timeline.overlay_item_mut(id) {
+            if let OverlayContent::Text { text: current, .. } = &mut item.content {
+                *current = text;
+            }
         }
         Ok(())
     }
@@ -306,10 +388,13 @@ impl EditorSession {
         if self.timeline.is_overlay_locked(id) {
             return Ok(());
         }
-        let Some(item) = self.timeline.overlay_item_mut(id) else {
+        if self.timeline.overlay_item(id).is_none() {
             return Err(EditorError::Domain(DomainError::OverlayNotFound(id)));
-        };
-        item.position = position;
+        }
+        self.push_undo_snapshot();
+        if let Some(item) = self.timeline.overlay_item_mut(id) {
+            item.position = position;
+        }
         Ok(())
     }
 
@@ -382,10 +467,13 @@ impl EditorSession {
         if self.timeline.base_track.locked || delta_eff_ms == 0 {
             return Ok(());
         }
-        let Some(clip) = self.timeline.base_track.clips_mut().get_mut(index) else {
+        if self.timeline.base_track.clips().get(index).is_none() {
             return Ok(());
-        };
-        clip.trim_in_by_effective_delta(delta_eff_ms);
+        }
+        self.push_undo_snapshot();
+        if let Some(clip) = self.timeline.base_track.clips_mut().get_mut(index) {
+            clip.trim_in_by_effective_delta(delta_eff_ms);
+        }
         self.clamp_playhead();
         Ok(())
     }
@@ -395,10 +483,13 @@ impl EditorSession {
         if self.timeline.base_track.locked || delta_eff_ms == 0 {
             return Ok(());
         }
-        let Some(clip) = self.timeline.base_track.clips_mut().get_mut(index) else {
+        if self.timeline.base_track.clips().get(index).is_none() {
             return Ok(());
-        };
-        clip.trim_out_by_effective_delta(delta_eff_ms);
+        }
+        self.push_undo_snapshot();
+        if let Some(clip) = self.timeline.base_track.clips_mut().get_mut(index) {
+            clip.trim_out_by_effective_delta(delta_eff_ms);
+        }
         self.clamp_playhead();
         Ok(())
     }
@@ -445,6 +536,12 @@ impl EditorSession {
         from_index: usize,
         to_index: usize,
     ) -> Result<(), EditorError> {
+        let layers = self.timeline.overlay_layers_bottom_to_top();
+        if layers.get(from_index).is_some_and(|l| l.locked)
+            || layers.get(to_index).is_some_and(|l| l.locked)
+        {
+            return Err(EditorError::TrackLocked);
+        }
         let mut candidate = self.timeline.clone();
         candidate.move_overlay_layer(from_index, to_index)?;
         self.push_undo_snapshot();
@@ -454,6 +551,9 @@ impl EditorSession {
 
     /// Removes an overlay item by ID (pruning empty layers automatically).
     pub fn remove_overlay(&mut self, overlay_id: OverlayId) -> Result<OverlayItem, EditorError> {
+        if self.timeline.is_overlay_locked(overlay_id) {
+            return Err(EditorError::TrackLocked);
+        }
         let mut candidate = self.timeline.clone();
         let removed = candidate.remove_overlay(overlay_id)?;
         self.push_undo_snapshot();
@@ -486,6 +586,9 @@ impl EditorSession {
 
     /// Removes an audio clip from the dedicated bottom audio track (RF08).
     pub fn remove_audio_clip(&mut self, id: AudioClipId) -> Result<AudioClip, EditorError> {
+        if self.timeline.audio_track.locked {
+            return Err(EditorError::TrackLocked);
+        }
         let mut candidate = self.timeline.clone();
         let removed = candidate.audio_track.remove_clip(id)?;
         self.push_undo_snapshot();
@@ -500,6 +603,9 @@ impl EditorSession {
         id: AudioClipId,
         muted: bool,
     ) -> Result<(), EditorError> {
+        if self.timeline.audio_track.locked {
+            return Err(EditorError::TrackLocked);
+        }
         if self.timeline.audio_track.clip_mut(id).is_none() {
             return Err(EditorError::Domain(DomainError::AudioClipNotFound(id)));
         }
@@ -516,6 +622,9 @@ impl EditorSession {
         id: AudioClipId,
         volume: VolumeLevel,
     ) -> Result<(), EditorError> {
+        if self.timeline.audio_track.locked {
+            return Err(EditorError::TrackLocked);
+        }
         if self.timeline.audio_track.clip_mut(id).is_none() {
             return Err(EditorError::Domain(DomainError::AudioClipNotFound(id)));
         }
@@ -529,6 +638,9 @@ impl EditorSession {
     /// Reverts the last editing action.
     pub fn undo(&mut self) -> Result<(), EditorError> {
         let prev = self.undo_stack.pop().ok_or(EditorError::NothingToUndo)?;
+        self.last_undo_tag = None;
+        self.undo_batch_active = false;
+        self.undo_batch_pushed = false;
         let current = self.capture_snapshot();
         self.redo_stack.push(current);
         self.restore_snapshot(prev);
@@ -538,6 +650,9 @@ impl EditorSession {
     /// Reapplies the last undone editing action.
     pub fn redo(&mut self) -> Result<(), EditorError> {
         let next = self.redo_stack.pop().ok_or(EditorError::NothingToRedo)?;
+        self.last_undo_tag = None;
+        self.undo_batch_active = false;
+        self.undo_batch_pushed = false;
         let current = self.capture_snapshot();
         self.undo_stack.push(current);
         self.restore_snapshot(next);
@@ -558,6 +673,9 @@ impl EditorSession {
         &mut self,
         mut apply: impl FnMut(&mut VideoClip),
     ) -> Result<usize, EditorError> {
+        if self.timeline.base_track.locked {
+            return Err(EditorError::TrackLocked);
+        }
         if self.selection.is_empty() {
             return Err(EditorError::NoClipsSelected);
         }
@@ -589,28 +707,56 @@ impl EditorSession {
     fn restore_snapshot(&mut self, snapshot: EditorSnapshot) {
         self.timeline = snapshot.timeline;
         self.selection = snapshot.selection;
-        self.selected_overlay = snapshot
-            .selected_overlay
-            .filter(|id| self.timeline.overlay_item(*id).is_some());
+        self.selected_overlay = snapshot.selected_overlay.filter(|id| {
+            self.timeline.overlay_item(*id).is_some() && !self.timeline.is_overlay_locked(*id)
+        });
         self.playhead = snapshot.playhead;
-        let valid_ids: HashSet<ClipId> = self
-            .timeline
-            .base_track
-            .clips()
-            .iter()
-            .map(|c| c.id)
-            .collect();
-        self.selection.retain_valid(&valid_ids);
+        if self.timeline.base_track.locked {
+            self.selection.clear();
+        } else {
+            let valid_ids: HashSet<ClipId> = self
+                .timeline
+                .base_track
+                .clips()
+                .iter()
+                .map(|c| c.id)
+                .collect();
+            self.selection.retain_valid(&valid_ids);
+        }
         self.clamp_playhead();
     }
 
     fn push_undo_snapshot(&mut self) {
+        if self.undo_batch_active {
+            if self.undo_batch_pushed {
+                return;
+            }
+            self.undo_batch_pushed = true;
+        }
+        self.last_undo_tag = None;
         let snap = self.capture_snapshot();
         if self.undo_stack.len() >= self.max_history {
             self.undo_stack.remove(0);
         }
         self.undo_stack.push(snap);
         self.redo_stack.clear();
+    }
+
+    fn push_coalesced_undo_snapshot(&mut self, tag: &str) {
+        if self.undo_batch_active {
+            self.push_undo_snapshot();
+            return;
+        }
+        if self.last_undo_tag.as_deref() == Some(tag) {
+            return;
+        }
+        let snap = self.capture_snapshot();
+        if self.undo_stack.len() >= self.max_history {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(snap);
+        self.redo_stack.clear();
+        self.last_undo_tag = Some(tag.to_owned());
     }
 
     fn clamp_playhead(&mut self) {
@@ -634,9 +780,7 @@ impl EditorSession {
     /// Toggles mute on an audio/voiceover clip by its 0-based index on the dedicated audio track.
     pub fn toggle_audio_clip_muted_at(&mut self, index: usize) -> Result<bool, EditorError> {
         if self.timeline.audio_track.locked {
-            return Err(EditorError::Domain(DomainError::PortFailure(
-                "audio track is locked".to_owned(),
-            )));
+            return Err(EditorError::TrackLocked);
         }
         let Some(clip_id) = self.timeline.audio_track.clips().get(index).map(|c| c.id) else {
             return Err(EditorError::NoClipsSelected);
@@ -658,9 +802,7 @@ impl EditorSession {
     /// Removes an audio/voiceover clip by its 0-based index on the dedicated audio track.
     pub fn remove_audio_clip_at(&mut self, index: usize) -> Result<(), EditorError> {
         if self.timeline.audio_track.locked {
-            return Err(EditorError::Domain(DomainError::PortFailure(
-                "audio track is locked".to_owned(),
-            )));
+            return Err(EditorError::TrackLocked);
         }
         let Some(clip_id) = self.timeline.audio_track.clips().get(index).map(|c| c.id) else {
             return Err(EditorError::NoClipsSelected);
