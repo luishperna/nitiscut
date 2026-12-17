@@ -244,6 +244,78 @@ impl EditorSession {
         self.selected_audio_clip = None;
     }
 
+    /// Returns the currently selected base-track video clips in timeline order.
+    #[must_use]
+    pub fn selected_clips_in_order(&self) -> Vec<VideoClip> {
+        self.timeline
+            .base_track
+            .clips()
+            .iter()
+            .filter(|c| self.selection.is_selected(c.id))
+            .cloned()
+            .collect()
+    }
+
+    /// Attempts an instant lossless in-memory merge when 2+ selected clips are contiguous on
+    /// the timeline and belong to the exact same source `.mp4` with matching clip settings.
+    ///
+    /// Returns `Ok(Some(merged_id))` when merged immediately, or `Ok(None)` when the selected
+    /// clips come from different files / non-contiguous segments and require FFmpeg concatenation.
+    pub fn try_merge_selected_clips_in_memory(&mut self) -> Result<Option<ClipId>, EditorError> {
+        if self.timeline.base_track.locked {
+            return Err(EditorError::TrackLocked);
+        }
+        let clips = self.timeline.base_track.clips();
+        let selected_indices: Vec<usize> = clips
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| self.selection.is_selected(c.id).then_some(i))
+            .collect();
+        if selected_indices.len() < 2 {
+            return Err(EditorError::NoClipsSelected);
+        }
+        let contiguous_on_timeline = selected_indices.windows(2).all(|w| w[0] + 1 == w[1]);
+        if !contiguous_on_timeline {
+            return Ok(None);
+        }
+        let refs: Vec<&VideoClip> = selected_indices.iter().map(|&i| &clips[i]).collect();
+        let Some(merged) = VideoClip::try_merge_contiguous(&refs) else {
+            return Ok(None);
+        };
+        let ids: Vec<ClipId> = refs.iter().map(|c| c.id).collect();
+        let new_id = self.replace_clips_with_merged(&ids, merged)?;
+        Ok(Some(new_id))
+    }
+
+    /// Atomically replaces `replaced_ids` with a single `merged_clip` (with Undo/Redo support)
+    /// and selects the resulting merged clip.
+    pub fn replace_clips_with_merged(
+        &mut self,
+        replaced_ids: &[ClipId],
+        merged_clip: VideoClip,
+    ) -> Result<ClipId, EditorError> {
+        if self.timeline.base_track.locked {
+            return Err(EditorError::TrackLocked);
+        }
+        if replaced_ids.len() < 2 {
+            return Err(EditorError::NoClipsSelected);
+        }
+        self.push_undo_snapshot();
+        let new_id = self
+            .timeline
+            .base_track
+            .replace_clips_with(replaced_ids, merged_clip)?;
+        self.selected_overlay = None;
+        self.selected_audio_clip = None;
+        self.selection.select_single(new_id);
+        self.selection_anchor = Some(new_id);
+        let max_ms = self.timeline.total_duration_ms();
+        if self.playhead.as_u64() > max_ms {
+            self.playhead = TimecodeMs::new(max_ms);
+        }
+        Ok(new_id)
+    }
+
     /// Returns the currently selected audio clip ID, if any.
     #[must_use]
     pub const fn selected_audio_clip_id(&self) -> Option<AudioClipId> {

@@ -342,3 +342,57 @@ fn seek_next_and_previous_take_navigates_clip_boundaries() {
     editor.seek(TimecodeMs::new(7_250));
     assert_eq!(editor.seek_next_take().as_u64(), 10_000);
 }
+
+#[test]
+fn merge_contiguous_split_takes_in_memory_and_replace_different_files_with_undo() {
+    let mut editor = EditorSession::default();
+    editor.append_video_clip(make_clip(10_000));
+
+    // Split into 2 contiguous takes from the same source file
+    editor.seek(TimecodeMs::new(4_000));
+    editor.split_at_playhead().unwrap();
+    assert_eq!(editor.timeline().base_track.len(), 2);
+
+    // Select both and merge instantaneously in memory
+    editor.select_all_clips();
+    let merged_id = editor
+        .try_merge_selected_clips_in_memory()
+        .unwrap()
+        .expect("contiguous split takes should merge in memory");
+    assert_eq!(editor.timeline().base_track.len(), 1);
+    assert_eq!(editor.timeline().total_duration_ms(), 10_000);
+    assert!(editor.selection().is_selected(merged_id));
+
+    // Undo restores the 2 split takes
+    editor.undo().unwrap();
+    assert_eq!(editor.timeline().base_track.len(), 2);
+
+    // Different source files require FFmpeg concat (returns Ok(None)), then replace_clips_with_merged applies result
+    let other = VideoClip::new(PathBuf::from("take_002.mp4"), 0, 5_000).unwrap();
+    let other_id = editor.append_video_clip(other);
+    editor.select_all_clips();
+    assert!(editor
+        .try_merge_selected_clips_in_memory()
+        .unwrap()
+        .is_none());
+
+    let all_ids: Vec<_> = editor
+        .timeline()
+        .base_track
+        .clips()
+        .iter()
+        .map(|c| c.id)
+        .collect();
+    assert!(all_ids.contains(&other_id));
+    let combined = VideoClip::new(PathBuf::from("take_merged_001.mp4"), 0, 15_000).unwrap();
+    let combined_id = editor
+        .replace_clips_with_merged(&all_ids, combined)
+        .unwrap();
+    assert_eq!(editor.timeline().base_track.len(), 1);
+    assert_eq!(editor.timeline().total_duration_ms(), 15_000);
+    assert!(editor.selection().is_selected(combined_id));
+
+    // Undo restores all 3 original clips
+    editor.undo().unwrap();
+    assert_eq!(editor.timeline().base_track.len(), 3);
+}
