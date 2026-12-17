@@ -9,6 +9,7 @@ export struct ProjectCardItem {
     name: string,
     path-label: string,
     resolution-label: string,
+    clips-label: string,
     updated-label: string,
     has-takes: bool,
     has-thumbnail: bool,
@@ -103,6 +104,7 @@ component MenuOptionRow inherits Rectangle {
 export component ProjectsView inherits Rectangle {
     in property <[ProjectCardItem]> projects;
     in-out property <string> search-query: "";
+    in-out property <int> sort-mode: 0; // 0 = Recentes, 1 = Nome A-Z
 
     property <bool> menu-open: false;
     property <int> menu-project-index: -1;
@@ -121,6 +123,8 @@ export component ProjectsView inherits Rectangle {
     callback delete-project(int);
     callback open-folder-clicked();
     callback search-changed(string);
+    callback sort-mode-changed(int);
+    callback refresh-projects();
     callback open-external-url(string);
     callback open-settings();
 
@@ -270,25 +274,95 @@ export component ProjectsView inherits Rectangle {
                 padding: 28px;
                 spacing: 18px;
 
-                // Clean Header (Title + Subtle Count)
+                // Clean Header (Title + Count + Sort & Refresh Controls)
                 HorizontalLayout {
                     spacing: 10px;
-                    alignment: start;
+                    alignment: space-between;
 
-                    Text {
-                        text: "Projetos";
-                        color: Theme.ink;
-                        font-size: 20px;
-                        font-weight: 700;
-                        vertical-alignment: center;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: start;
+
+                        Text {
+                            text: "Projetos";
+                            color: Theme.ink;
+                            font-size: 20px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+
+                        if root.projects.length > 0 : Text {
+                            text: root.projects.length == 1 ? "1 projeto" : root.projects.length + " projetos";
+                            color: Theme.ink-subtle;
+                            font-size: 12px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                        }
                     }
 
-                    if root.projects.length > 0 : Text {
-                        text: root.projects.length == 1 ? "1 projeto" : root.projects.length + " projetos";
-                        color: Theme.ink-subtle;
-                        font-size: 12px;
-                        font-weight: 500;
-                        vertical-alignment: center;
+                    HorizontalLayout {
+                        spacing: Theme.spacing-xs;
+                        alignment: end;
+
+                        // Sort toggle pill (Recentes / Nome A-Z)
+                        Rectangle {
+                            height: 28px;
+                            border-radius: Theme.radius-sm;
+                            background: sort-touch.has-hover ? Theme.surface-hover : Theme.code-bg;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-subtle;
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 6px;
+                                alignment: center;
+
+                                Text {
+                                    text: root.sort-mode == 0 ? "Ordenar: Recentes" : "Ordenar: Nome A–Z";
+                                    color: sort-touch.has-hover ? Theme.ink : Theme.ink-muted;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            sort-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.sort-mode = root.sort-mode == 0 ? 1 : 0;
+                                    root.sort-mode-changed(root.sort-mode);
+                                }
+                            }
+                        }
+
+                        // Refresh projects list button
+                        Rectangle {
+                            height: 28px;
+                            border-radius: Theme.radius-sm;
+                            background: refresh-touch.has-hover ? Theme.surface-hover : Theme.code-bg;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-subtle;
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                alignment: center;
+
+                                Text {
+                                    text: "Atualizar";
+                                    color: refresh-touch.has-hover ? Theme.ink : Theme.ink-muted;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            refresh-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.refresh-projects(); }
+                            }
+                        }
                     }
                 }
 
@@ -376,7 +450,7 @@ export component ProjectsView inherits Rectangle {
 
                     VerticalLayout {
                         alignment: center;
-                        spacing: 6px;
+                        spacing: 10px;
 
                         Text {
                             text: root.search-query != "" ? "Nenhum projeto encontrado" : "Nenhum projeto ainda";
@@ -384,6 +458,39 @@ export component ProjectsView inherits Rectangle {
                             font-size: 14px;
                             font-weight: 500;
                             horizontal-alignment: center;
+                        }
+
+                        if root.search-query != "" : HorizontalLayout {
+                            alignment: center;
+                            Rectangle {
+                                height: 30px;
+                                border-radius: Theme.radius-sm;
+                                background: empty-clear-touch.has-hover ? Theme.surface-hover : Theme.surface-elevated;
+                                border-width: Theme.border-width;
+                                border-color: Theme.border-strong;
+
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    alignment: center;
+                                    Text {
+                                        text: "Limpar busca";
+                                        color: Theme.ink;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                empty-clear-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.search-query = "";
+                                        root.search-changed("");
+                                        search-input.focus();
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -394,12 +501,12 @@ export component ProjectsView inherits Rectangle {
                     horizontal-stretch: 1;
                     min-height: 220px;
 
-                    property <length> card-width: 268px;
-                    property <length> thumb-height: 152px;
-                    property <length> card-height: 206px;
                     property <length> gap-x: 20px;
                     property <length> gap-y: 24px;
-                    property <int> cols: Math.max(1, Math.floor((self.width + self.gap-x) / (self.card-width + self.gap-x)));
+                    property <int> cols: Math.max(1, Math.floor((self.width + self.gap-x) / (260px + self.gap-x)));
+                    property <length> card-width: Math.max(220px, (self.width - (self.cols - 1) * self.gap-x) / self.cols);
+                    property <length> thumb-height: Math.max(124px, self.card-width * 9.0 / 16.0);
+                    property <length> card-height: self.thumb-height + 54px;
                     property <int> rows: Math.ceil(root.projects.length / self.cols);
 
                     content-width: self.width;
@@ -443,6 +550,31 @@ export component ProjectsView inherits Rectangle {
                                     source: @image-url("../icons/film.svg");
                                     image-fit: contain;
                                     colorize: card-touch.has-hover ? Theme.ink-muted : Theme.ink-subtle;
+                                }
+
+                                // Subtle clips & duration badge in bottom-right corner
+                                if proj.clips-label != "" : Rectangle {
+                                    x: parent.width - self.width - 8px;
+                                    y: parent.height - self.height - 8px;
+                                    height: 20px;
+                                    border-radius: Theme.radius-sm;
+                                    background: Theme.canvas;
+                                    opacity: 0.88;
+                                    border-width: Theme.border-width;
+                                    border-color: Theme.border-subtle;
+
+                                    HorizontalLayout {
+                                        padding-left: 7px;
+                                        padding-right: 7px;
+                                        alignment: center;
+                                        Text {
+                                            text: proj.clips-label;
+                                            color: Theme.ink;
+                                            font-size: 10px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
                                 }
                             }
 

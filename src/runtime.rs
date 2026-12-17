@@ -64,6 +64,7 @@ pub(crate) struct ScannedProject {
     summary: ProjectSummary,
     updated_label: String,
     resolution_label: String,
+    clips_label: String,
     thumbnail: Option<SharedPixelBuffer<Rgb8Pixel>>,
 }
 
@@ -501,6 +502,37 @@ fn scan_saved_projects_fast(
             let takes = list_project_takes(&ws);
             let take_count = takes.len();
 
+            // Compute fast clip count + total duration label from MP4 headers (<1ms per file)
+            let clips_label = if take_count == 0 {
+                String::new()
+            } else {
+                let total_ms: u64 = takes
+                    .iter()
+                    .filter_map(|p| probe_mp4_metadata_fast(p).and_then(|m| m.duration_ms))
+                    .sum();
+                let count_txt = if take_count == 1 {
+                    "1 clipe".to_owned()
+                } else {
+                    format!("{take_count} clipes")
+                };
+                if total_ms > 0 {
+                    let secs = total_ms / 1_000;
+                    let dur_txt = if secs >= 3600 {
+                        format!(
+                            "{:02}:{:02}:{:02}",
+                            secs / 3600,
+                            (secs % 3600) / 60,
+                            secs % 60
+                        )
+                    } else {
+                        format!("{:02}:{:02}", secs / 60, secs % 60)
+                    };
+                    format!("{count_txt} · {dur_txt}")
+                } else {
+                    count_txt
+                }
+            };
+
             // 1. Reuse in-memory cached thumbnail & resolution when take count matches
             let mem_cached = existing
                 .iter()
@@ -562,6 +594,7 @@ fn scan_saved_projects_fast(
                     },
                     updated_label: format_relative_time(modified),
                     resolution_label,
+                    clips_label,
                     thumbnail,
                 },
                 needs_probe,
@@ -2215,17 +2248,19 @@ fn run_project_export_and_voiceover_worker(
     let project_load_gen = Arc::new(AtomicU64::new(0));
     let export_cancel = Arc::new(AtomicBool::new(false));
     let mut active_search_query = String::new();
+    let mut active_sort_mode: i32 = 0; // 0 = Most recent, 1 = Name A-Z
     let mut active_project: Option<ProjectWorkspace> = None;
     let mut next_vo_index: usize = 1;
 
     let emit_filtered = |projects: &[ScannedProject],
                          thumbs: &SharedProjectThumbCache,
                          query: &str,
+                         sort_mode: i32,
                          root: &Path,
                          tx: &Sender<BackendUiEvent>| {
         let q = query.trim().to_lowercase();
         let thumb_guard = thumbs.lock().ok();
-        let filtered: Vec<(usize, ScannedProject)> = projects
+        let mut filtered: Vec<(usize, ScannedProject)> = projects
             .iter()
             .enumerate()
             .filter(|(_, p)| q.is_empty() || p.summary.name.to_lowercase().contains(&q))
@@ -2244,6 +2279,14 @@ fn run_project_export_and_voiceover_worker(
                 (idx, cloned)
             })
             .collect();
+        if sort_mode == 1 {
+            filtered.sort_by(|a, b| {
+                a.1.summary
+                    .name
+                    .to_lowercase()
+                    .cmp(&b.1.summary.name.to_lowercase())
+            });
+        }
         let _ = tx.try_send(BackendUiEvent::ProjectsRefreshed {
             root_dir: root.to_path_buf(),
             projects: filtered,
@@ -2265,6 +2308,7 @@ fn run_project_export_and_voiceover_worker(
                     &cached_projects,
                     &shared_thumbs,
                     &active_search_query,
+                    active_sort_mode,
                     &projects_root,
                     &ui_tx,
                 );
@@ -2286,6 +2330,18 @@ fn run_project_export_and_voiceover_worker(
                     &cached_projects,
                     &shared_thumbs,
                     &active_search_query,
+                    active_sort_mode,
+                    &projects_root,
+                    &ui_tx,
+                );
+            }
+            Ok(ExportCommand::SetProjectSortMode { sort_mode }) => {
+                active_sort_mode = sort_mode;
+                emit_filtered(
+                    &cached_projects,
+                    &shared_thumbs,
+                    &active_search_query,
+                    active_sort_mode,
                     &projects_root,
                     &ui_tx,
                 );
@@ -2334,6 +2390,7 @@ fn run_project_export_and_voiceover_worker(
                                     &cached_projects,
                                     &shared_thumbs,
                                     &active_search_query,
+                                    active_sort_mode,
                                     &projects_root,
                                     &ui_tx,
                                 );
@@ -2358,6 +2415,7 @@ fn run_project_export_and_voiceover_worker(
                         },
                         updated_label: "agora mesmo".to_owned(),
                         resolution_label: String::new(),
+                        clips_label: String::new(),
                         thumbnail: None,
                     };
                     load_project_and_notify(ws, 1, &rec_tx, &ui_tx, &project_load_gen, &stop);
@@ -2366,6 +2424,7 @@ fn run_project_export_and_voiceover_worker(
                         &cached_projects,
                         &shared_thumbs,
                         &active_search_query,
+                        active_sort_mode,
                         &projects_root,
                         &ui_tx,
                     );
@@ -2423,6 +2482,7 @@ fn run_project_export_and_voiceover_worker(
                                     &cached_projects,
                                     &shared_thumbs,
                                     &active_search_query,
+                                    active_sort_mode,
                                     &projects_root,
                                     &ui_tx,
                                 );
@@ -2447,6 +2507,7 @@ fn run_project_export_and_voiceover_worker(
                             &cached_projects,
                             &shared_thumbs,
                             &active_search_query,
+                            active_sort_mode,
                             &projects_root,
                             &ui_tx,
                         );
@@ -3104,6 +3165,7 @@ pub fn drain_backend_events(
                             name: SharedString::from(p.name.as_str()),
                             path_label: SharedString::from(folder_name),
                             resolution_label: SharedString::from(scanned.resolution_label.as_str()),
+                            clips_label: SharedString::from(scanned.clips_label.as_str()),
                             updated_label: SharedString::from(scanned.updated_label.as_str()),
                             has_takes: p.take_count > 0,
                             has_thumbnail,

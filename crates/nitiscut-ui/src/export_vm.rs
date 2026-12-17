@@ -98,6 +98,11 @@ pub enum ExportCommand {
         /// Case-insensitive substring query.
         query: String,
     },
+    /// Change Projects Hub sort order (`0` = Most recent, `1` = Name A-Z).
+    SetProjectSortMode {
+        /// Sort mode index.
+        sort_mode: i32,
+    },
     /// Rename the currently open project folder on disk.
     RenameActiveProject {
         /// New display name entered inline in the TitleBar.
