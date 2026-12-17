@@ -660,6 +660,57 @@ impl OverlayItem {
         Ok(())
     }
 
+    /// Splits this overlay item at timeline timestamp `split_ms` into two contiguous items.
+    pub fn split_at(&self, split_ms: u64) -> Result<(Self, Self), DomainError> {
+        let end = self.end_ms();
+        if split_ms <= self.start_ms || split_ms >= end {
+            return Err(DomainError::SplitOutOfBounds {
+                at_ms: split_ms,
+                duration_ms: self.duration_ms,
+            });
+        }
+        let left_dur = split_ms - self.start_ms;
+        let right_dur = end - split_ms;
+        let right_content = match &self.content {
+            OverlayContent::Text { text, font_size_px } => OverlayContent::Text {
+                text: text.clone(),
+                font_size_px: *font_size_px,
+            },
+            OverlayContent::Image { source_path } => OverlayContent::Image {
+                source_path: source_path.clone(),
+            },
+            OverlayContent::PipVideo {
+                source_path,
+                in_ms,
+                out_ms,
+                muted,
+            } => {
+                let next_in = in_ms.saturating_add(left_dur).min(out_ms.saturating_sub(1));
+                OverlayContent::PipVideo {
+                    source_path: source_path.clone(),
+                    in_ms: next_in,
+                    out_ms: *out_ms,
+                    muted: *muted,
+                }
+            }
+        };
+        let left = Self {
+            id: self.id,
+            start_ms: self.start_ms,
+            duration_ms: left_dur,
+            position: self.position,
+            content: self.content.clone(),
+        };
+        let right = Self {
+            id: OverlayId::new(),
+            start_ms: split_ms,
+            duration_ms: right_dur,
+            position: self.position,
+            content: right_content,
+        };
+        Ok((left, right))
+    }
+
     /// Overlay end timestamp on the timeline (`start_ms + duration_ms`).
     #[must_use]
     pub const fn end_ms(&self) -> u64 {
@@ -785,6 +836,35 @@ impl AudioClip {
     #[must_use]
     pub const fn end_ms(&self) -> u64 {
         self.start_ms.saturating_add(self.duration_ms)
+    }
+
+    /// Trims or extends the left edge of this audio clip by `delta_ms`.
+    ///
+    /// Positive `delta_ms` shortens from the left (advancing `start_ms` and `source_start_ms`);
+    /// negative `delta_ms` extends back toward `0` when source headroom allows.
+    pub fn trim_start_by_delta(&mut self, delta_ms: i64) {
+        const MIN_AUDIO_MS: u64 = 250;
+        if delta_ms > 0 {
+            let max_shrink = self.duration_ms.saturating_sub(MIN_AUDIO_MS);
+            let shrink = (delta_ms as u64).min(max_shrink);
+            self.start_ms = self.start_ms.saturating_add(shrink);
+            self.source_start_ms = self.source_start_ms.saturating_add(shrink);
+            self.duration_ms = self.duration_ms.saturating_sub(shrink);
+        } else if delta_ms < 0 {
+            let want_extend = delta_ms.unsigned_abs();
+            let max_extend = self.start_ms.min(self.source_start_ms);
+            let extend = want_extend.min(max_extend);
+            self.start_ms = self.start_ms.saturating_sub(extend);
+            self.source_start_ms = self.source_start_ms.saturating_sub(extend);
+            self.duration_ms = self.duration_ms.saturating_add(extend);
+        }
+    }
+
+    /// Trims or extends the right edge (duration) of this audio clip by `delta_ms`.
+    pub fn trim_end_by_delta(&mut self, delta_ms: i64) {
+        const MIN_AUDIO_MS: u64 = 250;
+        let next = (self.duration_ms as i64 + delta_ms).max(MIN_AUDIO_MS as i64) as u64;
+        self.duration_ms = next;
     }
 
     /// Splits this audio clip at a timeline timestamp `split_ms` into two contiguous clips,
