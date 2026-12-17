@@ -3,11 +3,12 @@
 
 use crate::error::DomainError;
 use crate::value_objects::{AspectRatio, CropFrame, ExportPreset, PlaybackSpeed, VolumeLevel};
-use std::path::PathBuf;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 /// Strongly-typed identifier for a [`VideoClip`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ClipId(Uuid);
 
 impl ClipId {
@@ -25,7 +26,7 @@ impl Default for ClipId {
 }
 
 /// Strongly-typed identifier for an [`OverlayItem`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct OverlayId(Uuid);
 
 impl OverlayId {
@@ -43,7 +44,7 @@ impl Default for OverlayId {
 }
 
 /// Strongly-typed identifier for an [`OverlayLayer`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct LayerId(Uuid);
 
 impl LayerId {
@@ -61,7 +62,7 @@ impl Default for LayerId {
 }
 
 /// Strongly-typed identifier for an [`AudioClip`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AudioClipId(Uuid);
 
 impl AudioClipId {
@@ -79,7 +80,7 @@ impl Default for AudioClipId {
 }
 
 /// A video segment referencing a standard `.mp4` source file (zero proprietary containers).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VideoClip {
     /// Unique clip identifier.
     pub id: ClipId,
@@ -260,7 +261,7 @@ impl ClipPlacement {
 ///
 /// Gaps cannot exist by construction: every clip's start timestamp is computed
 /// strictly as the cumulative sum of preceding clips' effective durations.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MagneticTrack {
     clips: Vec<VideoClip>,
     /// Whether the base video track is visible in preview.
@@ -449,7 +450,7 @@ impl MagneticTrack {
 }
 
 /// Normalized position and scale for an overlay element (aspect-ratio independent).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct OverlayPosition {
     /// Horizontal anchor in `0.0..=1.0` (`0.5` = center).
     x_norm: f32,
@@ -520,7 +521,7 @@ impl Default for OverlayPosition {
 }
 
 /// Supported overlay content types (RF05, RF06).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OverlayContent {
     /// Text caption / title overlay.
     Text {
@@ -548,7 +549,7 @@ pub enum OverlayContent {
 }
 
 /// An overlay element placed on an [`OverlayLayer`] above the base video track (RF06, RF07).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OverlayItem {
     /// Unique overlay item identifier.
     pub id: OverlayId,
@@ -613,7 +614,7 @@ impl OverlayItem {
 }
 
 /// A visual overlay layer stacked above the base [`MagneticTrack`] (RF06, RF07).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OverlayLayer {
     /// Unique layer identifier.
     pub id: LayerId,
@@ -676,7 +677,7 @@ impl OverlayLayer {
 }
 
 /// An external audio or synchronized voiceover clip on the dedicated [`AudioTrack`] (RF08, RF10).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AudioClip {
     /// Unique audio clip identifier.
     pub id: AudioClipId,
@@ -730,7 +731,7 @@ impl AudioClip {
 }
 
 /// Dedicated bottom audio/voiceover track (RF08, RF10).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AudioTrack {
     clips: Vec<AudioClip>,
     /// Whether this audio track is locked against edits.
@@ -801,7 +802,7 @@ impl AudioTrack {
 /// - **RF07:** `overlay_layers` are ordered strictly bottom-to-top (`index 0` is right above base,
 ///   `index len - 1` renders on top of all lower layers).
 /// - **RF08:** `audio_track` is a dedicated track positioned at the bottom of the timeline.
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Timeline {
     /// Base visual magnetic track (RF01, RF06).
     pub base_track: MagneticTrack,
@@ -987,5 +988,45 @@ impl Timeline {
             .clips()
             .iter()
             .all(|clip| !clip.requires_reencode(preset.aspect_ratio))
+    }
+
+    /// Rewrites any media path inside `old_root` so it points to the equivalent path under `new_root`
+    /// (used when renaming an active project folder on disk).
+    pub fn rebase_paths(&mut self, old_root: &Path, new_root: &Path) {
+        let remap = |path: &mut PathBuf| {
+            if let Ok(rel) = path.strip_prefix(old_root) {
+                *path = new_root.join(rel);
+            }
+        };
+
+        for clip in &mut self.base_track.clips {
+            remap(&mut clip.source_path);
+        }
+        for layer in &mut self.overlay_layers {
+            for item in &mut layer.items {
+                match &mut item.content {
+                    OverlayContent::Image { source_path }
+                    | OverlayContent::PipVideo { source_path, .. } => remap(source_path),
+                    OverlayContent::Text { .. } => {}
+                }
+            }
+        }
+        for clip in &mut self.audio_track.clips {
+            remap(&mut clip.source_path);
+        }
+    }
+
+    /// Removes clips referencing files that no longer exist on disk (e.g. after external deletion).
+    pub fn retain_existing_media(&mut self) {
+        self.base_track.clips.retain(|c| c.source_path.is_file());
+        for layer in &mut self.overlay_layers {
+            layer.items.retain(|item| match &item.content {
+                OverlayContent::Image { source_path }
+                | OverlayContent::PipVideo { source_path, .. } => source_path.is_file(),
+                OverlayContent::Text { .. } => true,
+            });
+        }
+        self.overlay_layers.retain(|l| !l.items.is_empty());
+        self.audio_track.clips.retain(|c| c.source_path.is_file());
     }
 }

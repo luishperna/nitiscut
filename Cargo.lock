@@ -3215,6 +3215,7 @@ dependencies = [
  "nitiscut-motion",
  "nitiscut-ui",
  "rfd",
+ "serde_json",
  "slint",
  "tracing",
  "tracing-subscriber",
@@ -3236,6 +3237,7 @@ dependencies = [
 name = "nitiscut-domain"
 version = "0.1.0-alpha"
 dependencies = [
+ "serde",
  "thiserror 2.0.21",
  "uuid",
 ]

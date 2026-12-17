@@ -11,5 +11,6 @@ description = "Pure DDD core for NitisCut: entities, value objects, domain event
 workspace = true
 
 [dependencies]
+serde.workspace = true
 thiserror.workspace = true
 uuid.workspace = true

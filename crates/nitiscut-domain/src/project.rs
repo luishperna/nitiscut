@@ -92,6 +92,12 @@ impl ProjectWorkspace {
         let slug = sanitize_folder_name(&self.name);
         self.exports_dir().join(format!("{slug}_export.mp4"))
     }
+
+    /// Standard JSON manifest storing non-destructive timeline edits (`project.json`).
+    #[must_use]
+    pub fn project_file_path(&self) -> PathBuf {
+        self.root_dir.join("project.json")
+    }
 }
 
 /// Converts an arbitrary project title into a cross-platform safe folder name.

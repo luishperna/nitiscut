@@ -1,6 +1,7 @@
 //! Immutable Value Objects for NitisCut domain modeling.
 
 use crate::error::DomainError;
+use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// Minimum allowed clip playback speed (`0.5x`, RF05).
@@ -15,7 +16,9 @@ pub const MAX_CAPTURE_HEIGHT: u32 = 2160;
 pub const MAX_CAPTURE_FPS: u32 = 60;
 
 /// Non-negative timestamp or duration in milliseconds.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 pub struct TimecodeMs(pub u64);
 
 impl TimecodeMs {
@@ -70,7 +73,7 @@ impl fmt::Display for TimecodeMs {
 }
 
 /// Validated playback speed multiplier in the range `0.5x..=16.0x` (RF05).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct PlaybackSpeed(f32);
 
 impl PlaybackSpeed {
@@ -115,7 +118,7 @@ impl Default for PlaybackSpeed {
 }
 
 /// Validated audio volume multiplier (`0.0` = silence, `1.0` = unity, `2.0` = +6dB boost).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct VolumeLevel(f32);
 
 impl VolumeLevel {
@@ -153,7 +156,7 @@ impl Default for VolumeLevel {
 }
 
 /// Target framing aspect ratio for editing and platform export (RF05).
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AspectRatio {
     /// Widescreen 16:9 (YouTube 4K / 1080p).
     #[default]
@@ -163,7 +166,7 @@ pub enum AspectRatio {
 }
 
 /// Per-clip zoom and framing parameters (RF03, RF04, RF05).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CropFrame {
     /// Scale factor (`1.0` = original framing, up to `5.0` = 5x zoom).
     zoom: f32,
