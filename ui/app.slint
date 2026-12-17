@@ -32,6 +32,8 @@ export component MainWindow inherits Window {
 
     // Window State
     in-out property <bool> is-maximized: false;
+    property <bool> ctrl-held: false;
+    property <bool> shift-held: false;
 
     // Navigation & Shell State: 0 = Projetos (camera OFF), 1 = Gravar (camera ON), 2 = Editar (camera OFF)
     in-out property <int> active-mode: 0;
@@ -160,7 +162,7 @@ export component MainWindow inherits Window {
     callback import-video-clicked();
     callback toggle-playback();
     callback seek-fraction(float);
-    callback clip-clicked(int);
+    callback clip-clicked(int, bool, bool);
     callback resolve-drop-index(int, float) -> int;
     callback clip-reordered(int, int);
     callback clip-trim-start(int, float);
@@ -211,7 +213,20 @@ export component MainWindow inherits Window {
 
     // Keyboard shortcuts in Edit mode (active-mode == 2) & global Escape
     FocusScope {
+        changed has-focus => {
+            if (!self.has-focus) {
+                root.ctrl-held = false;
+                root.shift-held = false;
+            }
+        }
+        key-released(event) => {
+            root.ctrl-held = event.modifiers.control && event.text != Key.Control;
+            root.shift-held = event.modifiers.shift && event.text != Key.Shift;
+            reject
+        }
         key-pressed(event) => {
+            root.ctrl-held = event.modifiers.control || event.text == Key.Control;
+            root.shift-held = event.modifiers.shift || event.text == Key.Shift;
             if (event.text == Key.Escape) {
                 if (root.export-modal-open && !root.is-exporting) {
                     root.export-modal-open = false;
@@ -252,7 +267,7 @@ export component MainWindow inherits Window {
                     }
                     return accept;
                 }
-                if (event.text == " ") {
+                if (event.text == " " && !event.repeat) {
                     root.toggle-playback();
                     return accept;
                 }
@@ -480,7 +495,7 @@ export component MainWindow inherits Window {
                             external-zoom-seq: root.timeline-zoom-seq;
 
                             seek-fraction(frac) => { root.seek-fraction(frac); }
-                            clip-clicked(idx) => { root.clip-clicked(idx); }
+                            clip-clicked(idx) => { root.clip-clicked(idx, root.ctrl-held, root.shift-held); }
                             resolve-drop-index(from, frac) => { root.resolve-drop-index(from, frac) }
                             clip-reordered(from, to) => { root.clip-reordered(from, to); }
                             clip-trim-start(idx, delta) => { root.clip-trim-start(idx, delta); }

@@ -505,21 +505,30 @@ pub fn wire_editor_and_export_controls(
         });
     }
 
-    // Select clip by index (RF03)
+    // Select clip by index with optional Ctrl (toggle) or Shift (range) multi-selection (RF03, RF04)
     {
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
-        window.on_clip_clicked(move |idx| {
+        window.on_clip_clicked(move |idx, ctrl, shift| {
+            if idx < 0 {
+                return;
+            }
             let mut ed = session.borrow_mut();
-            if let Some(clip_id) = ed
-                .timeline()
-                .base_track
-                .clips()
-                .get(idx as usize)
-                .map(|c| c.id)
+            let index = idx as usize;
+            let changed = if shift {
+                ed.select_clip_range(index).is_ok()
+            } else if let Some(clip_id) = ed.timeline().base_track.clips().get(index).map(|c| c.id)
             {
-                let _ = ed.select_clip(clip_id);
+                if ctrl {
+                    ed.toggle_clip_selection(clip_id).is_ok()
+                } else {
+                    ed.select_clip(clip_id).is_ok()
+                }
+            } else {
+                false
+            };
+            if changed {
                 if let Some(win) = weak.upgrade() {
                     sync_editor_ui(&win, &ed, &export_vm.borrow());
                 }
