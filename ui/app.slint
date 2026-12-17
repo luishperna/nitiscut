@@ -45,6 +45,7 @@ export component MainWindow inherits Window {
     in-out property <bool> has-camera-frame: false;
     in-out property <image> camera-frame;
     in-out property <bool> has-editor-frame: false;
+    in-out property <bool> editor-aspect-vertical: false;
     in-out property <image> editor-frame;
     in-out property <string> editor-clip-label: "";
 
@@ -144,7 +145,8 @@ export component MainWindow inherits Window {
     callback toggle-playback();
     callback seek-fraction(float);
     callback clip-clicked(int);
-    callback clip-dragged(int, float);
+    callback resolve-drop-index(int, float) -> int;
+    callback clip-reordered(int, int);
     callback clip-trim-start(int, float);
     callback clip-trim-end(int, float);
     callback overlay-clicked(int);
@@ -265,6 +267,7 @@ export component MainWindow inherits Window {
                             camera-frame: root.camera-frame;
                             has-editor-frame: root.has-editor-frame;
                             base-track-visible: root.base-track-visible;
+                            editor-aspect-vertical: root.editor-aspect-vertical;
                             editor-frame: root.editor-frame;
                             editor-clip-label: root.editor-clip-label;
                             playhead-fraction: root.playhead-fraction;
@@ -358,7 +361,8 @@ export component MainWindow inherits Window {
 
                             seek-fraction(frac) => { root.seek-fraction(frac); }
                             clip-clicked(idx) => { root.clip-clicked(idx); }
-                            clip-dragged(idx, frac) => { root.clip-dragged(idx, frac); }
+                            resolve-drop-index(from, frac) => { root.resolve-drop-index(from, frac) }
+                            clip-reordered(from, to) => { root.clip-reordered(from, to); }
                             clip-trim-start(idx, delta) => { root.clip-trim-start(idx, delta); }
                             clip-trim-end(idx, delta) => { root.clip-trim-end(idx, delta); }
                             split-clicked => { root.split-clicked(); }

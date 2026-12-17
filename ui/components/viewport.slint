@@ -36,6 +36,7 @@ export component Viewport inherits Rectangle {
     // Loaded/recorded video frame (Edit mode only)
     in property <bool> has-editor-frame: false;
     in property <bool> base-track-visible: true;
+    in property <bool> editor-aspect-vertical: false;
     in property <image> editor-frame;
     in property <string> editor-clip-label: "";
     in property <float> playhead-fraction: 0.0;
@@ -126,128 +127,149 @@ export component Viewport inherits Rectangle {
                 }
             }
 
-            // EDIT MODE (2): Recorded or imported video preview ONLY (never live camera)
-            if root.active-mode == 2 && root.has-editor-frame && root.base-track-visible : Image {
-                width: 100%;
-                height: 100%;
-                source: root.editor-frame;
-                image-fit: contain;
-            }
+            // EDIT MODE (2): Aspect-accurate Preview Canvas (16:9 YouTube vs 9:16 Reels/TikTok/Kwai)
+            preview-canvas := Rectangle {
+                property <float> target-aspect: root.editor-aspect-vertical ? (9.0 / 16.0) : (16.0 / 9.0);
+                property <length> fitted-w: Math.min(stage.width, stage.height * self.target-aspect);
+                property <length> fitted-h: self.fitted-w / self.target-aspect;
 
-            // EDIT MODE (2): Live Bottom-to-Top Overlay Preview Layers (RF06, RF07)
-            for ov in root.viewport-overlays : Rectangle {
-                property <length> grab-x: 0px;
-                property <length> grab-y: 0px;
+                visible: root.active-mode == 2 && (root.has-editor-frame || root.viewport-overlays.length > 0);
+                x: (stage.width - self.width) / 2;
+                y: (stage.height - self.height) / 2;
+                width: self.fitted-w;
+                height: self.fitted-h;
+                background: Theme.canvas;
+                border-width: root.editor-aspect-vertical ? Theme.border-width : 0px;
+                border-color: Theme.border-strong;
+                clip: true;
 
-                visible: root.active-mode == 2
-                    && ov.visible
-                    && root.playhead-fraction >= ov.start-fraction - 0.0005
-                    && root.playhead-fraction <= ov.end-fraction + 0.0005;
+                animate width, height {
+                    duration: 180ms;
+                    easing: cubic-bezier(0.22, 1.0, 0.36, 1.0);
+                }
 
-                x: stage.width * ov.x-norm - self.width / 2;
-                y: stage.height * ov.y-norm - self.height / 2;
-                width: ov.kind == 0 ? txt-box.preferred-width : (ov.kind == 1 ? (180px * ov.scale) : (260px * ov.scale));
-                height: ov.kind == 0 ? txt-box.preferred-height : (ov.kind == 1 ? (180px * ov.scale) : (146px * ov.scale));
-                border-radius: Theme.radius-sm;
-                background: ov.kind == 2 ? Theme.code-bg : transparent;
-                border-width: ov.selected ? 2px : (ov.kind == 2 ? Theme.border-width : 0px);
-                border-color: ov.selected ? Theme.timeline-focus : Theme.border-strong;
-                clip: ov.kind == 2;
+                // Recorded or imported video preview ONLY (never live camera)
+                if root.has-editor-frame && root.base-track-visible : Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.editor-frame;
+                    image-fit: cover;
+                }
 
-                // Kind 0: Text overlay
-                txt-box := Rectangle {
-                    visible: ov.kind == 0;
-                    background: transparent;
+                // Live Bottom-to-Top Overlay Preview Layers scoped to the active aspect canvas (RF06, RF07)
+                for ov in root.viewport-overlays : Rectangle {
+                    property <length> grab-x: 0px;
+                    property <length> grab-y: 0px;
 
-                    HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        padding-top: 4px;
-                        padding-bottom: 4px;
+                    visible: ov.visible
+                        && root.playhead-fraction >= ov.start-fraction - 0.0005
+                        && root.playhead-fraction <= ov.end-fraction + 0.0005;
+
+                    x: preview-canvas.width * ov.x-norm - self.width / 2;
+                    y: preview-canvas.height * ov.y-norm - self.height / 2;
+                    width: ov.kind == 0 ? txt-box.preferred-width : (ov.kind == 1 ? (180px * ov.scale) : (260px * ov.scale));
+                    height: ov.kind == 0 ? txt-box.preferred-height : (ov.kind == 1 ? (180px * ov.scale) : (146px * ov.scale));
+                    border-radius: Theme.radius-sm;
+                    background: ov.kind == 2 ? Theme.code-bg : transparent;
+                    border-width: ov.selected ? 2px : (ov.kind == 2 ? Theme.border-width : 0px);
+                    border-color: ov.selected ? Theme.timeline-focus : Theme.border-strong;
+                    clip: ov.kind == 2;
+
+                    // Kind 0: Text overlay
+                    txt-box := Rectangle {
+                        visible: ov.kind == 0;
+                        background: transparent;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            padding-top: 4px;
+                            padding-bottom: 4px;
+
+                            Text {
+                                text: ov.text;
+                                color: Theme.ink;
+                                font-size: Math.clamp(ov.font-size * ov.scale * 0.65, 10.0, 120.0) * 1px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    // Kind 1: Image overlay
+                    if ov.kind == 1 && ov.has-image : Image {
+                        width: 100%;
+                        height: 100%;
+                        source: ov.image;
+                        image-fit: contain;
+                    }
+
+                    if ov.kind == 1 && !ov.has-image : Rectangle {
+                        width: 100%;
+                        height: 100%;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.surface-elevated;
+                        border-width: Theme.border-width;
+                        border-color: Theme.border-strong;
 
                         Text {
-                            text: ov.text;
-                            color: Theme.ink;
-                            font-size: Math.clamp(ov.font-size * ov.scale * 0.65, 10.0, 120.0) * 1px;
-                            font-weight: 700;
+                            text: "IMG: " + ov.text;
+                            color: Theme.ink-muted;
+                            font-size: 11px;
                             horizontal-alignment: center;
                             vertical-alignment: center;
                         }
                     }
-                }
 
-                // Kind 1: Image overlay
-                if ov.kind == 1 && ov.has-image : Image {
-                    width: 100%;
-                    height: 100%;
-                    source: ov.image;
-                    image-fit: contain;
-                }
-
-                if ov.kind == 1 && !ov.has-image : Rectangle {
-                    width: 100%;
-                    height: 100%;
-                    border-radius: Theme.radius-sm;
-                    background: Theme.surface-elevated;
-                    border-width: Theme.border-width;
-                    border-color: Theme.border-strong;
-
-                    Text {
-                        text: "IMG: " + ov.text;
-                        color: Theme.ink-muted;
-                        font-size: 11px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
-
-                // Kind 2: Secondary PiP Video overlay (real decoded video frame!)
-                if ov.kind == 2 && ov.has-image : Image {
-                    width: 100%;
-                    height: 100%;
-                    source: ov.image;
-                    image-fit: cover;
-                }
-
-                if ov.kind == 2 && !ov.has-image : VerticalLayout {
-                    alignment: center;
-                    spacing: 4px;
-                    padding: Theme.spacing-sm;
-
-                    Text {
-                        text: "PiP";
-                        color: Theme.timeline-focus;
-                        font-size: 11px;
-                        font-weight: 700;
-                        horizontal-alignment: center;
+                    // Kind 2: Secondary PiP Video overlay (real decoded video frame!)
+                    if ov.kind == 2 && ov.has-image : Image {
+                        width: 100%;
+                        height: 100%;
+                        source: ov.image;
+                        image-fit: cover;
                     }
 
-                    Text {
-                        text: ov.text;
-                        color: Theme.ink-muted;
-                        font-size: 10px;
-                        horizontal-alignment: center;
-                        overflow: elide;
-                    }
-                }
+                    if ov.kind == 2 && !ov.has-image : VerticalLayout {
+                        alignment: center;
+                        spacing: 4px;
+                        padding: Theme.spacing-sm;
 
-                TouchArea {
-                    mouse-cursor: ov.locked ? default : move;
-                    pointer-event(ev) => {
-                        if (ov.locked) {
-                            return;
+                        Text {
+                            text: "PiP";
+                            color: Theme.timeline-focus;
+                            font-size: 11px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
                         }
-                        if (ev.kind == PointerEventKind.down) {
-                            parent.grab-x = self.mouse-x;
-                            parent.grab-y = self.mouse-y;
-                            root.overlay-clicked(ov.ui-index);
-                        } else if (ev.kind == PointerEventKind.move && self.pressed) {
-                            if (stage.width > 1px && stage.height > 1px) {
-                                root.overlay-repositioned(
-                                    ov.ui-index,
-                                    Math.clamp((parent.x + parent.width / 2 + self.mouse-x - parent.grab-x) / stage.width, 0.05, 0.95),
-                                    Math.clamp((parent.y + parent.height / 2 + self.mouse-y - parent.grab-y) / stage.height, 0.05, 0.95)
-                                );
+
+                        Text {
+                            text: ov.text;
+                            color: Theme.ink-muted;
+                            font-size: 10px;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+
+                    TouchArea {
+                        mouse-cursor: ov.locked ? default : move;
+                        pointer-event(ev) => {
+                            if (ov.locked) {
+                                return;
+                            }
+                            if (ev.kind == PointerEventKind.down) {
+                                parent.grab-x = self.mouse-x;
+                                parent.grab-y = self.mouse-y;
+                                root.overlay-clicked(ov.ui-index);
+                            } else if (ev.kind == PointerEventKind.move && self.pressed) {
+                                if (preview-canvas.width > 1px && preview-canvas.height > 1px) {
+                                    root.overlay-repositioned(
+                                        ov.ui-index,
+                                        Math.clamp((parent.x + parent.width / 2 + self.mouse-x - parent.grab-x) / preview-canvas.width, 0.05, 0.95),
+                                        Math.clamp((parent.y + parent.height / 2 + self.mouse-y - parent.grab-y) / preview-canvas.height, 0.05, 0.95)
+                                    );
+                                }
                             }
                         }
                     }

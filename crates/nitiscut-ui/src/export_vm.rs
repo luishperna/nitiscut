@@ -17,11 +17,15 @@ pub enum ExportCommand {
     },
     /// Start live synchronized voiceover recording after the `3..2..1` countdown (RF10).
     StartVoiceover {
+        /// Immutable snapshot of the timeline to play in sync with narration.
+        timeline: Timeline,
         /// Timeline playhead position (ms) where narration starts.
         start_ms: u64,
     },
     /// Stop active voiceover recording and attach resulting clip to `AudioTrack` (RF08, RF10).
     StopVoiceover,
+    /// Stop any active Edit viewport playback idempotently.
+    StopPlayback,
     /// Open native file dialog to import an existing `.mp4` video into the Edit timeline.
     ImportVideo,
     /// Open native file dialog to pick an image (PNG/JPG/WebP) for an upper overlay layer (RF05, RF06).

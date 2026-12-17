@@ -74,7 +74,8 @@ export component MagneticTimeline inherits Rectangle {
 
     callback seek-fraction(float);
     callback clip-clicked(int);
-    callback clip-dragged(int, float);
+    callback resolve-drop-index(int, float) -> int;
+    callback clip-reordered(int, int);
     callback clip-trim-start(int, float);
     callback clip-trim-end(int, float);
     callback split-clicked();
@@ -87,6 +88,53 @@ export component MagneticTimeline inherits Rectangle {
     callback toggle-audio-locked();
 
     property <length> header-w: 144px;
+    property <length> base-clip-y: 27px + Theme.spacing-xs + root.overlay-tracks.length * (32px + Theme.spacing-xs) + 3px;
+    property <length> base-clip-h: 68px;
+
+    // Interactive NLE clip lift, free drag & magnetic drop animation state
+    property <bool> drag-pending: false;
+    property <bool> drag-active: false;
+    property <bool> drag-dropping: false;
+    property <int> drag-source-index: -1;
+    property <int> drag-target-index: -1;
+    property <length> drag-grab-x: 0px;
+    property <length> drag-grab-y: 0px;
+    property <length> drag-origin-x: 0px;
+    property <length> drag-slot-w: 80px;
+    property <length> drag-clip-w: 80px;
+    property <length> drag-float-x: 0px;
+    property <length> drag-float-y: 0px;
+    property <length> drag-drop-x: 0px;
+    property <length> drag-drop-y: 0px;
+    property <string> drag-clip-label: "";
+    property <string> drag-clip-duration: "";
+    property <string> drag-clip-speed: "1.0x";
+    property <bool> drag-clip-muted: false;
+    property <bool> drag-clip-has-thumb: false;
+    property <image> drag-clip-thumb;
+
+    property <length> drop-slot-x:
+        (root.drag-source-index < 0 || root.drag-target-index < 0 || root.drag-target-index >= root.base-clips.length)
+            ? root.drag-origin-x
+        : (root.drag-target-index == root.drag-source-index)
+            ? root.drag-origin-x
+        : (root.drag-target-index > root.drag-source-index)
+            ? (base-lane.width * (root.base-clips[root.drag-target-index].start-fraction + root.base-clips[root.drag-target-index].width-fraction) - root.drag-slot-w)
+        : (base-lane.width * root.base-clips[root.drag-target-index].start-fraction);
+
+    drop-timer := Timer {
+        interval: 165ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            if (root.drag-source-index >= 0 && root.drag-target-index >= 0 && root.drag-source-index != root.drag-target-index) {
+                root.clip-reordered(root.drag-source-index, root.drag-target-index);
+            }
+            root.drag-dropping = false;
+            root.drag-source-index = -1;
+            root.drag-target-index = -1;
+        }
+    }
 
     height: 224px;
     background: Theme.canvas;
@@ -385,20 +433,53 @@ export component MagneticTimeline inherits Rectangle {
                                 vertical-alignment: center;
                             }
 
+                            // Magnetic landing slot preview shown while a clip is lifted out of the track
+                            if root.drag-active || root.drag-dropping : Rectangle {
+                                x: root.drop-slot-x;
+                                y: 3px;
+                                width: root.drag-clip-w;
+                                height: parent.height - 6px;
+                                border-radius: Theme.radius-sm;
+                                background: Theme.accent-soft;
+                                border-width: 1px;
+                                border-color: Theme.timeline-focus;
+                                opacity: root.drag-active ? 0.85 : 0.25;
+
+                                animate x { duration: 150ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+                                animate opacity { duration: 150ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+
+                                // Crisp vertical magnetic snap indicator bar on the insertion edge
+                                Rectangle {
+                                    x: root.drag-target-index > root.drag-source-index ? parent.width - 2px : 0px;
+                                    y: 0px;
+                                    width: 2px;
+                                    height: parent.height;
+                                    background: Theme.timeline-focus;
+                                }
+                            }
+
                             for clip in root.base-clips : clip-block := Rectangle {
                                 property <length> trim-left-last-x: 0px;
                                 property <length> trim-right-grab-x: 0px;
+                                property <bool> is-drag-source: (root.drag-active || root.drag-dropping) && clip.index == root.drag-source-index;
+                                property <length> drag-shift-x:
+                                    !(root.drag-active || root.drag-dropping) || clip.index == root.drag-source-index ? 0px
+                                    : (root.drag-target-index > root.drag-source-index && clip.index > root.drag-source-index && clip.index <= root.drag-target-index) ? -root.drag-slot-w
+                                    : (root.drag-target-index < root.drag-source-index && clip.index >= root.drag-target-index && clip.index < root.drag-source-index) ? root.drag-slot-w
+                                    : 0px;
 
-                                x: base-lane.width * clip.start-fraction;
+                                x: base-lane.width * clip.start-fraction + self.drag-shift-x;
                                 y: 3px;
                                 width: Math.max(36px, base-lane.width * clip.width-fraction - 2px);
                                 height: parent.height - 6px;
                                 border-radius: Theme.radius-sm;
-                                opacity: root.base-track-visible ? 1.0 : 0.35;
+                                opacity: self.is-drag-source ? 0.0 : (root.base-track-visible ? 1.0 : 0.35);
                                 background: Theme.timeline-clip;
                                 border-width: clip.selected ? 2px : Theme.border-width;
                                 border-color: clip.selected ? Theme.timeline-focus : (root.base-track-locked ? Theme.standby : Theme.border-strong);
                                 clip: true;
+
+                                animate x { duration: 150ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
 
                                 VerticalLayout {
                                     spacing: 0px;
@@ -473,7 +554,7 @@ export component MagneticTimeline inherits Rectangle {
                                     }
                                 }
 
-                                // Center body TouchArea: click to select, drag horizontally to reorder take (RF01)
+                                // Center body TouchArea: click to select, hold & drag freely out of the track with magnetic drop (RF01)
                                 body-touch := TouchArea {
                                     x: 8px;
                                     y: 0px;
@@ -485,13 +566,58 @@ export component MagneticTimeline inherits Rectangle {
                                             return;
                                         }
                                         if (ev.kind == PointerEventKind.down) {
+                                            if (root.drag-dropping) {
+                                                drop-timer.running = false;
+                                                if (root.drag-source-index >= 0 && root.drag-target-index >= 0 && root.drag-source-index != root.drag-target-index) {
+                                                    root.clip-reordered(root.drag-source-index, root.drag-target-index);
+                                                }
+                                                root.drag-dropping = false;
+                                            }
                                             root.clip-clicked(clip.index);
-                                        } else if (ev.kind == PointerEventKind.move && self.pressed) {
-                                            if (base-lane.width > 1px) {
-                                                root.clip-dragged(
-                                                    clip.index,
-                                                    Math.clamp((clip-block.x + 8px + self.mouse-x) / base-lane.width, 0.0, 1.0)
-                                                );
+                                            root.drag-pending = true;
+                                            root.drag-active = false;
+                                            root.drag-source-index = clip.index;
+                                            root.drag-target-index = clip.index;
+                                            root.drag-grab-x = self.mouse-x;
+                                            root.drag-grab-y = self.mouse-y;
+                                            root.drag-origin-x = base-lane.width * clip.start-fraction;
+                                            root.drag-slot-w = base-lane.width * clip.width-fraction;
+                                            root.drag-clip-w = clip-block.width;
+                                            root.drag-float-x = root.header-w + root.drag-origin-x;
+                                            root.drag-float-y = root.base-clip-y;
+                                            root.drag-clip-label = clip.label;
+                                            root.drag-clip-duration = clip.duration-label;
+                                            root.drag-clip-speed = clip.speed-label;
+                                            root.drag-clip-muted = clip.muted;
+                                            root.drag-clip-has-thumb = clip.has-thumbnail;
+                                            root.drag-clip-thumb = clip.thumbnail;
+                                        } else if (ev.kind == PointerEventKind.move && self.pressed && root.drag-pending) {
+                                            if (!root.drag-active) {
+                                                if (Math.abs(self.mouse-x - root.drag-grab-x) >= 4px || Math.abs(self.mouse-y - root.drag-grab-y) >= 4px) {
+                                                    root.drag-active = true;
+                                                }
+                                            }
+                                            if (root.drag-active) {
+                                                root.drag-float-x = root.header-w + root.drag-origin-x + (self.mouse-x - root.drag-grab-x);
+                                                root.drag-float-y = root.base-clip-y + (self.mouse-y - root.drag-grab-y);
+                                                if (base-lane.width > 1px) {
+                                                    root.drag-target-index = root.resolve-drop-index(
+                                                        root.drag-source-index,
+                                                        Math.clamp((root.drag-origin-x + 8px + self.mouse-x) / base-lane.width, 0.0, 1.0)
+                                                    );
+                                                }
+                                            }
+                                        } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                            root.drag-pending = false;
+                                            if (root.drag-active) {
+                                                root.drag-drop-x = root.header-w + root.drop-slot-x;
+                                                root.drag-drop-y = root.base-clip-y;
+                                                root.drag-active = false;
+                                                root.drag-dropping = true;
+                                                drop-timer.running = true;
+                                            } else {
+                                                root.drag-source-index = -1;
+                                                root.drag-target-index = -1;
                                             }
                                         }
                                     }
@@ -718,6 +844,124 @@ export component MagneticTimeline inherits Rectangle {
             split-head-touch := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { root.split-clicked(); }
+            }
+        }
+    }
+
+    // Lifted Floating Clip Overlay (follows cursor freely above the timeline, then drops into the magnetic slot)
+    if root.drag-active || root.drag-dropping : floating-clip := Rectangle {
+        x: root.drag-float-x;
+        y: root.drag-float-y;
+        width: root.drag-clip-w;
+        height: root.base-clip-h;
+        border-radius: Theme.radius-sm;
+        background: Theme.timeline-clip;
+        border-width: 2px;
+        border-color: Theme.timeline-focus;
+        drop-shadow-color: Theme.canvas;
+        drop-shadow-blur: 0px;
+        drop-shadow-offset-y: 0px;
+        opacity: 1.0;
+
+        states [
+            dragging when root.drag-active : {
+                x: root.drag-float-x;
+                y: root.drag-float-y - 6px;
+                drop-shadow-blur: 22px;
+                drop-shadow-offset-y: 10px;
+                opacity: 0.95;
+            }
+            dropping when root.drag-dropping : {
+                x: root.drag-drop-x;
+                y: root.drag-drop-y;
+                drop-shadow-blur: 0px;
+                drop-shadow-offset-y: 0px;
+                opacity: 1.0;
+                in {
+                    animate x, y, drop-shadow-blur, drop-shadow-offset-y, opacity {
+                        duration: 160ms;
+                        easing: cubic-bezier(0.22, 1.0, 0.36, 1.0);
+                    }
+                }
+            }
+        ]
+
+        // Clipped inner content so the outer rectangle keeps its drop shadow unclipped
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            border-radius: Theme.radius-sm;
+            clip: true;
+
+            VerticalLayout {
+                spacing: 0px;
+
+                Rectangle {
+                    height: 18px;
+                    background: Theme.timeline-focus;
+
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 6px;
+                        alignment: space-between;
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.drag-clip-label;
+                            color: Theme.accent-ink;
+                            font-size: 10px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 4px;
+                            if root.drag-clip-speed != "1.0x" : Text {
+                                text: root.drag-clip-speed;
+                                color: Theme.accent-ink;
+                                font-size: 9px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                            if root.drag-clip-muted : Text {
+                                text: "MUDO";
+                                color: Theme.rec;
+                                font-size: 9px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: root.drag-clip-duration;
+                                color: Theme.accent-ink;
+                                font-size: 9px;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: Theme.code-bg;
+                    clip: true;
+
+                    if root.drag-clip-has-thumb : Image {
+                        width: 100%;
+                        height: 100%;
+                        source: root.drag-clip-thumb;
+                        image-fit: cover;
+                    }
+
+                    if !root.drag-clip-has-thumb : Text {
+                        text: root.drag-clip-duration;
+                        color: Theme.ink-subtle;
+                        font-size: 10px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
             }
         }
     }

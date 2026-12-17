@@ -279,18 +279,49 @@ pub fn sync_editor_ui(window: &MainWindow, session: &EditorSession, export_vm: &
         export_vm.strategy_hint(session.timeline()),
     ));
 
-    let clip_label = session
-        .timeline()
-        .base_track
-        .clips()
-        .first()
+    let playhead_ms = session.playhead().as_u64();
+    let active_clip = {
+        let clips = session.timeline().base_track.clips();
+        let placements = session.timeline().base_track.placements();
+        clips
+            .iter()
+            .zip(placements.iter())
+            .enumerate()
+            .find(|(idx, (_, p))| playhead_ms < p.end_ms || idx + 1 == clips.len())
+            .map(|(_, (c, _))| c)
+            .or_else(|| clips.first())
+    };
+    let clip_label = active_clip
         .and_then(|c| c.source_path.file_name())
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
+    let is_vertical =
+        active_clip.is_some_and(|c| c.crop.aspect_ratio() == AspectRatio::Vertical9x16);
     window.set_editor_clip_label(SharedString::from(clip_label));
+    window.set_editor_aspect_vertical(is_vertical);
     window.set_recorded_takes_count(session.timeline().base_track.len() as i32);
     if session.timeline().base_track.is_empty() {
         window.set_has_editor_frame(false);
+    }
+}
+
+fn notify_player_preview(
+    window: &MainWindow,
+    ed: &EditorSession,
+    tx: &Option<Sender<ExportCommand>>,
+) {
+    let Some(sender) = tx else {
+        return;
+    };
+    if ed.timeline().base_track.is_empty() {
+        window.set_has_editor_frame(false);
+        window.set_is_playing(false);
+        let _ = sender.try_send(ExportCommand::StopPlayback);
+    } else {
+        let _ = sender.try_send(ExportCommand::SeekPreview {
+            timeline: ed.timeline().clone(),
+            position_ms: ed.playhead().as_u64(),
+        });
     }
 }
 
@@ -473,34 +504,63 @@ pub fn wire_editor_and_export_controls(
         });
     }
 
-    // Drag clip horizontally to reorder takes magnetically (RF01)
+    // Resolve magnetic drop target slot during smooth clip drag (read-only, no model mutation)
     {
         let session = Rc::clone(&session);
-        let export_vm = Rc::clone(&export_vm);
-        let weak = window.as_weak();
-        window.on_clip_dragged(move |from_idx, frac| {
+        window.on_resolve_drop_index(move |from_idx, frac| {
             if from_idx < 0 {
-                return;
+                return from_idx;
             }
             let from = from_idx as usize;
-            let mut ed = session.borrow_mut();
+            let ed = session.borrow();
             let clip_count = ed.timeline().base_track.len();
             if clip_count < 2 || from >= clip_count {
-                return;
+                return from_idx;
             }
             let (display_ms, _) = ed.timeline().ruler_scale_ms();
             let target_ms = (display_ms as f64 * f64::from(frac.clamp(0.0, 1.0))).round() as u64;
             let placements = ed.timeline().base_track.placements();
-            let mut to = clip_count - 1;
+
             for (i, p) in placements.iter().enumerate() {
                 if target_ms < p.end_ms {
-                    to = i;
-                    break;
+                    let mid = p.start_ms + (p.end_ms.saturating_sub(p.start_ms)) / 2;
+                    let slot = if i > from {
+                        if target_ms >= mid {
+                            i
+                        } else {
+                            i.saturating_sub(1)
+                        }
+                    } else if i < from {
+                        if target_ms <= mid {
+                            i
+                        } else {
+                            (i + 1).min(clip_count - 1)
+                        }
+                    } else {
+                        from
+                    };
+                    return slot as i32;
                 }
             }
-            if to != from && ed.move_clip(from, to).is_ok() {
+            (clip_count - 1) as i32
+        });
+    }
+
+    // Commit magnetic clip reorder on drop (RF01 — single clean Undo/Redo entry)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        let tx = export_tx.clone();
+        window.on_clip_reordered(move |from_idx, to_idx| {
+            if from_idx < 0 || to_idx < 0 || from_idx == to_idx {
+                return;
+            }
+            let mut ed = session.borrow_mut();
+            if ed.move_clip(from_idx as usize, to_idx as usize).is_ok() {
                 if let Some(win) = weak.upgrade() {
                     sync_editor_ui(&win, &ed, &export_vm.borrow());
+                    notify_player_preview(&win, &ed, &tx);
                 }
             }
         });
@@ -511,6 +571,7 @@ pub fn wire_editor_and_export_controls(
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
+        let tx = export_tx.clone();
         window.on_clip_trim_start(move |idx, delta_frac| {
             if idx < 0 {
                 return;
@@ -521,6 +582,7 @@ pub fn wire_editor_and_export_controls(
             if delta_ms != 0 && ed.trim_clip_start(idx as usize, delta_ms).is_ok() {
                 if let Some(win) = weak.upgrade() {
                     sync_editor_ui(&win, &ed, &export_vm.borrow());
+                    notify_player_preview(&win, &ed, &tx);
                 }
             }
         });
@@ -531,6 +593,7 @@ pub fn wire_editor_and_export_controls(
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
+        let tx = export_tx.clone();
         window.on_clip_trim_end(move |idx, delta_frac| {
             if idx < 0 {
                 return;
@@ -541,6 +604,7 @@ pub fn wire_editor_and_export_controls(
             if delta_ms != 0 && ed.trim_clip_end(idx as usize, delta_ms).is_ok() {
                 if let Some(win) = weak.upgrade() {
                     sync_editor_ui(&win, &ed, &export_vm.borrow());
+                    notify_player_preview(&win, &ed, &tx);
                 }
             }
         });
@@ -565,11 +629,13 @@ pub fn wire_editor_and_export_controls(
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
+        let tx = export_tx.clone();
         window.on_split_clicked(move || {
             let mut ed = session.borrow_mut();
             if ed.split_at_playhead().is_ok() {
                 if let Some(win) = weak.upgrade() {
                     sync_editor_ui(&win, &ed, &export_vm.borrow());
+                    notify_player_preview(&win, &ed, &tx);
                 }
             }
         });
@@ -580,11 +646,13 @@ pub fn wire_editor_and_export_controls(
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
+        let tx = export_tx.clone();
         window.on_delete_selected_clips(move || {
             let mut ed = session.borrow_mut();
             if ed.delete_selected_clips().is_ok() {
                 if let Some(win) = weak.upgrade() {
                     sync_editor_ui(&win, &ed, &export_vm.borrow());
+                    notify_player_preview(&win, &ed, &tx);
                 }
             }
         });
@@ -595,12 +663,14 @@ pub fn wire_editor_and_export_controls(
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
+        let tx = export_tx.clone();
         window.on_set_clip_speed(move |speed_val| {
             if let Ok(speed) = PlaybackSpeed::new(speed_val) {
                 let mut ed = session.borrow_mut();
                 if ed.set_selected_speed(speed).is_ok() {
                     if let Some(win) = weak.upgrade() {
                         sync_editor_ui(&win, &ed, &export_vm.borrow());
+                        notify_player_preview(&win, &ed, &tx);
                     }
                 }
             }
@@ -612,6 +682,7 @@ pub fn wire_editor_and_export_controls(
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
+        let tx = export_tx.clone();
         window.on_set_clip_aspect_vertical(move |vertical| {
             let mut ed = session.borrow_mut();
             let current = build_inspector_state(&ed);
@@ -624,6 +695,7 @@ pub fn wire_editor_and_export_controls(
                 if ed.set_selected_crop(crop).is_ok() {
                     if let Some(win) = weak.upgrade() {
                         sync_editor_ui(&win, &ed, &export_vm.borrow());
+                        notify_player_preview(&win, &ed, &tx);
                     }
                 }
             }
@@ -635,6 +707,7 @@ pub fn wire_editor_and_export_controls(
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
+        let tx = export_tx.clone();
         window.on_adjust_clip_zoom(move |delta| {
             let mut ed = session.borrow_mut();
             let current = build_inspector_state(&ed);
@@ -648,6 +721,7 @@ pub fn wire_editor_and_export_controls(
                 if ed.set_selected_crop(crop).is_ok() {
                     if let Some(win) = weak.upgrade() {
                         sync_editor_ui(&win, &ed, &export_vm.borrow());
+                        notify_player_preview(&win, &ed, &tx);
                     }
                 }
             }
@@ -659,12 +733,14 @@ pub fn wire_editor_and_export_controls(
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
+        let tx = export_tx.clone();
         window.on_toggle_clip_muted(move || {
             let mut ed = session.borrow_mut();
             let next = !build_inspector_state(&ed).clip_muted;
             if ed.set_selected_muted(next).is_ok() {
                 if let Some(win) = weak.upgrade() {
                     sync_editor_ui(&win, &ed, &export_vm.borrow());
+                    notify_player_preview(&win, &ed, &tx);
                 }
             }
         });
@@ -675,6 +751,7 @@ pub fn wire_editor_and_export_controls(
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
+        let tx = export_tx.clone();
         window.on_adjust_clip_volume(move |delta| {
             let mut ed = session.borrow_mut();
             let current = build_inspector_state(&ed);
@@ -683,6 +760,7 @@ pub fn wire_editor_and_export_controls(
                 if ed.set_selected_volume(vol).is_ok() {
                     if let Some(win) = weak.upgrade() {
                         sync_editor_ui(&win, &ed, &export_vm.borrow());
+                        notify_player_preview(&win, &ed, &tx);
                     }
                 }
             }
@@ -814,6 +892,7 @@ pub fn wire_editor_and_export_controls(
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
+        let tx = export_tx.clone();
         window.on_overlay_moved(move |idx, frac| {
             if idx < 0 {
                 return;
@@ -826,6 +905,7 @@ pub fn wire_editor_and_export_controls(
                 if ed.move_overlay(id, target_ms).is_ok() {
                     if let Some(win) = weak.upgrade() {
                         sync_editor_ui(&win, &ed, &export_vm.borrow());
+                        notify_player_preview(&win, &ed, &tx);
                     }
                 }
             }
@@ -948,11 +1028,13 @@ pub fn wire_editor_and_export_controls(
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
+        let tx = export_tx.clone();
         window.on_delete_selected_overlay(move || {
             let mut ed = session.borrow_mut();
             if ed.remove_selected_overlay().is_ok() {
                 if let Some(win) = weak.upgrade() {
                     sync_editor_ui(&win, &ed, &export_vm.borrow());
+                    notify_player_preview(&win, &ed, &tx);
                 }
             }
         });
@@ -1031,11 +1113,13 @@ pub fn wire_editor_and_export_controls(
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
+        let tx = export_tx.clone();
         window.on_undo_clicked(move || {
             let mut ed = session.borrow_mut();
             if ed.undo().is_ok() {
                 if let Some(win) = weak.upgrade() {
                     sync_editor_ui(&win, &ed, &export_vm.borrow());
+                    notify_player_preview(&win, &ed, &tx);
                 }
             }
         });
@@ -1045,11 +1129,13 @@ pub fn wire_editor_and_export_controls(
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
+        let tx = export_tx.clone();
         window.on_redo_clicked(move || {
             let mut ed = session.borrow_mut();
             if ed.redo().is_ok() {
                 if let Some(win) = weak.upgrade() {
                     sync_editor_ui(&win, &ed, &export_vm.borrow());
+                    notify_player_preview(&win, &ed, &tx);
                 }
             }
         });
@@ -1098,8 +1184,11 @@ pub fn wire_editor_and_export_controls(
                     w.set_status_kind(1);
                     w.set_status_label(SharedString::from("VOZ REC"));
                     if let Some(sender) = &tx_inner {
-                        let start_ms = session_inner.borrow().playhead().as_u64();
-                        let _ = sender.try_send(ExportCommand::StartVoiceover { start_ms });
+                        let ed = session_inner.borrow();
+                        let _ = sender.try_send(ExportCommand::StartVoiceover {
+                            timeline: ed.timeline().clone(),
+                            start_ms: ed.playhead().as_u64(),
+                        });
                     }
                 }
             });
