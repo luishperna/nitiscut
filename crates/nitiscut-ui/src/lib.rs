@@ -1473,6 +1473,33 @@ pub fn wire_window_controls(window: &MainWindow) {
         });
     });
 
+    let weak_resize = window.as_weak();
+    window.on_start_window_resize(move |dir_code| {
+        let Some(win) = weak_resize.upgrade() else {
+            return;
+        };
+        let slint_win = win.window();
+        if slint_win.is_maximized() {
+            return;
+        }
+        let dir = match dir_code {
+            0 => winit::window::ResizeDirection::North,
+            1 => winit::window::ResizeDirection::South,
+            2 => winit::window::ResizeDirection::West,
+            3 => winit::window::ResizeDirection::East,
+            4 => winit::window::ResizeDirection::NorthWest,
+            5 => winit::window::ResizeDirection::NorthEast,
+            6 => winit::window::ResizeDirection::SouthWest,
+            7 => winit::window::ResizeDirection::SouthEast,
+            _ => return,
+        };
+        let _ = slint_win.with_winit_window(|winit_win| {
+            if let Err(err) = winit_win.drag_resize_window(dir) {
+                tracing::debug!(error = %err, "native OS window resize failed");
+            }
+        });
+    });
+
     let weak_close = window.as_weak();
     window.on_request_close(move || {
         if let Some(win) = weak_close.upgrade() {

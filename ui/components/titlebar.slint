@@ -81,6 +81,12 @@ export component TitleBar inherits Rectangle {
         property <length> press-y: 0px;
         property <bool> drag-started: false;
 
+        changed has-hover => {
+            if (!self.has-hover) {
+                self.drag-started = false;
+            }
+        }
+
         double-clicked => {
             root.request-toggle-maximize();
         }
@@ -92,7 +98,7 @@ export component TitleBar inherits Rectangle {
                 self.drag-started = false;
             }
             if (ev.kind == PointerEventKind.move && self.pressed && !self.drag-started) {
-                if (self.mouse-x - self.press-x >= 4px || self.press-x - self.mouse-x >= 4px || self.mouse-y - self.press-y >= 4px || self.press-y - self.mouse-y >= 4px) {
+                if (self.mouse-x - self.press-x >= 2px || self.press-x - self.mouse-x >= 2px || self.mouse-y - self.press-y >= 2px || self.press-y - self.mouse-y >= 2px) {
                     self.drag-started = true;
                     root.start-window-drag(self.mouse-x, self.mouse-y, self.width);
                 }
