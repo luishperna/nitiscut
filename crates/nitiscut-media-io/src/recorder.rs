@@ -2,10 +2,14 @@
 //! `h264_amf` -> `libx264` fallback).
 
 use crate::binaries::{background_command, resolve_ffmpeg_binary};
+use crate::voiceover::write_wav_pcm16;
 use nitiscut_domain::{AudioChunk, CaptureProfile, DomainError, MediaRecorder, VideoFrame};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Stdio};
+use std::sync::OnceLock;
+
+static DETECTED_ENCODER: OnceLock<HardwareEncoder> = OnceLock::new();
 
 /// Available H.264 encoder backends ordered by hardware preference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,38 +65,40 @@ pub fn select_best_encoder(encoders_stdout: &str) -> HardwareEncoder {
 }
 
 /// Probes the local `ffmpeg` binary with a tiny 256x256 encode to detect the best
-/// actually working H.264 hardware encoder on this machine's GPU.
+/// actually working H.264 hardware encoder on this machine's GPU (cached process-wide).
 #[must_use]
 pub fn detect_hardware_encoder(ffmpeg_binary: &Path) -> HardwareEncoder {
-    for candidate in [
-        HardwareEncoder::Nvenc,
-        HardwareEncoder::QuickSync,
-        HardwareEncoder::Amf,
-    ] {
-        let ok = background_command(ffmpeg_binary)
-            .args([
-                "-v",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "color=c=black:s=256x256:d=0.05",
-                "-c:v",
-                candidate.ffmpeg_name(),
-                "-f",
-                "null",
-                "-",
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
+    *DETECTED_ENCODER.get_or_init(|| {
+        for candidate in [
+            HardwareEncoder::Nvenc,
+            HardwareEncoder::QuickSync,
+            HardwareEncoder::Amf,
+        ] {
+            let ok = background_command(ffmpeg_binary)
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=black:s=256x256:d=0.05",
+                    "-c:v",
+                    candidate.ffmpeg_name(),
+                    "-f",
+                    "null",
+                    "-",
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
 
-        if ok {
-            return candidate;
+            if ok {
+                return candidate;
+            }
         }
-    }
-    HardwareEncoder::SoftwareX264
+        HardwareEncoder::SoftwareX264
+    })
 }
 
 /// Pure builder generating FFmpeg CLI arguments for live rawvideo-to-MP4 recording.
@@ -135,6 +141,11 @@ pub fn build_recorder_args(
 
 struct ActiveRecording {
     output_path: PathBuf,
+    video_target_path: PathBuf,
+    with_audio: bool,
+    audio_samples: Vec<f32>,
+    audio_sample_rate: u32,
+    audio_channels: u16,
     child: Child,
     stdin: Option<ChildStdin>,
     frames_written: u64,
@@ -204,7 +215,12 @@ impl MediaRecorder for FfmpegRecorder {
         let encoder = self
             .preferred_encoder
             .unwrap_or_else(|| detect_hardware_encoder(&self.ffmpeg_binary));
-        let args = build_recorder_args(profile, encoder, output_path);
+        let video_target_path = if with_audio {
+            output_path.with_extension("video.tmp.mp4")
+        } else {
+            output_path.to_path_buf()
+        };
+        let args = build_recorder_args(profile, encoder, &video_target_path);
 
         tracing::info!(
             encoder = encoder.ffmpeg_name(),
@@ -227,6 +243,11 @@ impl MediaRecorder for FfmpegRecorder {
         let stdin = child.stdin.take();
         self.active = Some(ActiveRecording {
             output_path: output_path.to_path_buf(),
+            video_target_path,
+            with_audio,
+            audio_samples: Vec::new(),
+            audio_sample_rate: 48_000,
+            audio_channels: 1,
             child,
             stdin,
             frames_written: 0,
@@ -254,8 +275,15 @@ impl MediaRecorder for FfmpegRecorder {
         Ok(())
     }
 
-    fn push_audio_chunk(&mut self, _chunk: &AudioChunk) -> Result<(), DomainError> {
-        // Audio muxing from separate PCM pipe is wired in TASK-13; accept chunks cleanly.
+    fn push_audio_chunk(&mut self, chunk: &AudioChunk) -> Result<(), DomainError> {
+        let Some(active) = self.active.as_mut() else {
+            return Ok(());
+        };
+        if active.with_audio && !chunk.samples.is_empty() {
+            active.audio_sample_rate = chunk.sample_rate.max(8_000);
+            active.audio_channels = chunk.channels.max(1);
+            active.audio_samples.extend_from_slice(&chunk.samples);
+        }
         Ok(())
     }
 
@@ -277,6 +305,7 @@ impl MediaRecorder for FfmpegRecorder {
             .map_err(|err| DomainError::PortFailure(format!("failed waiting for ffmpeg: {err}")))?;
 
         if !status.success() {
+            let _ = std::fs::remove_file(&active.video_target_path);
             let _ = std::fs::remove_file(&active.output_path);
             return Err(DomainError::PortFailure(format!(
                 "ffmpeg recorder exited with status {status}"
@@ -284,14 +313,61 @@ impl MediaRecorder for FfmpegRecorder {
         }
 
         if active.frames_written == 0 {
+            let _ = std::fs::remove_file(&active.video_target_path);
             let _ = std::fs::remove_file(&active.output_path);
             return Err(DomainError::PortFailure(
                 "no video frames were written (waiting for motion in standby)".to_owned(),
             ));
         }
 
+        // Mux captured microphone audio (RF09) losslessly into the final MP4 if present
+        if active.with_audio {
+            if !active.audio_samples.is_empty() {
+                let wav_tmp = active.output_path.with_extension("audio.tmp.wav");
+                let mux_ok = write_wav_pcm16(
+                    &wav_tmp,
+                    active.audio_sample_rate,
+                    active.audio_channels,
+                    &active.audio_samples,
+                )
+                .is_ok()
+                    && background_command(&self.ffmpeg_binary)
+                        .args(["-y", "-v", "error", "-i"])
+                        .arg(&active.video_target_path)
+                        .args(["-i"])
+                        .arg(&wav_tmp)
+                        .args([
+                            "-c:v",
+                            "copy",
+                            "-c:a",
+                            "aac",
+                            "-b:a",
+                            "192k",
+                            "-shortest",
+                            "-movflags",
+                            "+faststart",
+                        ])
+                        .arg(&active.output_path)
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status()
+                        .is_ok_and(|s| s.success());
+
+                let _ = std::fs::remove_file(&wav_tmp);
+                if mux_ok {
+                    let _ = std::fs::remove_file(&active.video_target_path);
+                } else {
+                    // Fallback: keep video-only take rather than losing the recording
+                    let _ = std::fs::rename(&active.video_target_path, &active.output_path);
+                }
+            } else {
+                let _ = std::fs::rename(&active.video_target_path, &active.output_path);
+            }
+        }
+
         tracing::info!(
             frames = active.frames_written,
+            audio_samples = active.audio_samples.len(),
             output = %active.output_path.display(),
             "finalized mp4 recording"
         );
