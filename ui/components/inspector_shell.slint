@@ -149,52 +149,62 @@ export component InspectorShell inherits Rectangle {
                 background: Theme.border-subtle;
             }
 
-            if root.active-mode == 1 : RecordInspectorContent {
-                camera-profiles: root.camera-profiles;
-                selected-profile-index <=> root.selected-profile-index;
-                sensitivity-label: root.sensitivity-label;
-                pre-roll-label: root.pre-roll-label;
-                post-roll-label: root.post-roll-label;
+            Flickable {
+                vertical-stretch: 1;
+                content-width: self.width;
+                content-height: insp-content.preferred-height;
 
-                select-profile(idx) => { root.select-profile(idx); }
-                adjust-sensitivity(d) => { root.adjust-sensitivity(d); }
-                adjust-pre-roll(d) => { root.adjust-pre-roll(d); }
-                adjust-post-roll(d) => { root.adjust-post-roll(d); }
+                insp-content := VerticalLayout {
+                    width: parent.width;
+                    spacing: Theme.spacing-md;
+                    alignment: start;
+
+                    if root.active-mode == 1 : RecordInspectorContent {
+                        camera-profiles: root.camera-profiles;
+                        selected-profile-index <=> root.selected-profile-index;
+                        sensitivity-label: root.sensitivity-label;
+                        pre-roll-label: root.pre-roll-label;
+                        post-roll-label: root.post-roll-label;
+
+                        select-profile(idx) => { root.select-profile(idx); }
+                        adjust-sensitivity(d) => { root.adjust-sensitivity(d); }
+                        adjust-pre-roll(d) => { root.adjust-pre-roll(d); }
+                        adjust-post-roll(d) => { root.adjust-post-roll(d); }
+                    }
+
+                    if root.active-mode == 2 : ClipInspectorContent {
+                        selected-count: root.selected-count;
+                        speed-label: root.clip-speed-label;
+                        speed-value: root.clip-speed-value;
+                        zoom-label: root.clip-zoom-label;
+                        aspect-is-vertical: root.clip-aspect-vertical;
+                        clip-muted: root.clip-muted;
+                        volume-label: root.clip-volume-label;
+
+                        has-selected-overlay: root.has-selected-overlay;
+                        selected-overlay-kind: root.selected-overlay-kind;
+                        selected-overlay-layer-name: root.selected-overlay-layer-name;
+                        selected-overlay-text <=> root.selected-overlay-text;
+                        selected-overlay-font-size-label: root.selected-overlay-font-size-label;
+                        selected-overlay-duration-label: root.selected-overlay-duration-label;
+                        selected-overlay-scale-label: root.selected-overlay-scale-label;
+                        selected-overlay-pos-label: root.selected-overlay-pos-label;
+
+                        set-speed(s) => { root.set-clip-speed(s); }
+                        set-aspect-vertical(v) => { root.set-clip-aspect-vertical(v); }
+                        adjust-zoom(d) => { root.adjust-clip-zoom(d); }
+                        toggle-clip-muted => { root.toggle-clip-muted(); }
+                        adjust-volume(d) => { root.adjust-clip-volume(d); }
+                        delete-selected => { root.delete-selected-clips(); }
+
+                        overlay-text-changed(t) => { root.overlay-text-changed(t); }
+                        adjust-overlay-font-size(d) => { root.adjust-overlay-font-size(d); }
+                        adjust-overlay-duration(d) => { root.adjust-overlay-duration(d); }
+                        adjust-overlay-scale(d) => { root.adjust-overlay-scale(d); }
+                        delete-selected-overlay => { root.delete-selected-overlay(); }
+                    }
+                }
             }
-
-            if root.active-mode == 2 : ClipInspectorContent {
-                selected-count: root.selected-count;
-                speed-label: root.clip-speed-label;
-                speed-value: root.clip-speed-value;
-                zoom-label: root.clip-zoom-label;
-                aspect-is-vertical: root.clip-aspect-vertical;
-                clip-muted: root.clip-muted;
-                volume-label: root.clip-volume-label;
-
-                has-selected-overlay: root.has-selected-overlay;
-                selected-overlay-kind: root.selected-overlay-kind;
-                selected-overlay-layer-name: root.selected-overlay-layer-name;
-                selected-overlay-text <=> root.selected-overlay-text;
-                selected-overlay-font-size-label: root.selected-overlay-font-size-label;
-                selected-overlay-duration-label: root.selected-overlay-duration-label;
-                selected-overlay-scale-label: root.selected-overlay-scale-label;
-                selected-overlay-pos-label: root.selected-overlay-pos-label;
-
-                set-speed(s) => { root.set-clip-speed(s); }
-                set-aspect-vertical(v) => { root.set-clip-aspect-vertical(v); }
-                adjust-zoom(d) => { root.adjust-clip-zoom(d); }
-                toggle-clip-muted => { root.toggle-clip-muted(); }
-                adjust-volume(d) => { root.adjust-clip-volume(d); }
-                delete-selected => { root.delete-selected-clips(); }
-
-                overlay-text-changed(t) => { root.overlay-text-changed(t); }
-                adjust-overlay-font-size(d) => { root.adjust-overlay-font-size(d); }
-                adjust-overlay-duration(d) => { root.adjust-overlay-duration(d); }
-                adjust-overlay-scale(d) => { root.adjust-overlay-scale(d); }
-                delete-selected-overlay => { root.delete-selected-overlay(); }
-            }
-
-            Rectangle { vertical-stretch: 1; }
         }
     }
 }

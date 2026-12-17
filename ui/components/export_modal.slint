@@ -37,6 +37,7 @@ component PresetOption inherits Rectangle {
     }
 
     touch := TouchArea {
+        mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
 }
@@ -49,24 +50,37 @@ export component ExportModal inherits Rectangle {
     in property <bool> is-exporting: false;
     in property <bool> export-completed: false;
     in property <float> export-progress: 0.0;
+    in property <string> export-error: "";
 
     callback close-requested();
     callback select-preset(int);
+    callback pick-output-path();
     callback start-export();
+    callback cancel-export();
+    callback open-export-folder();
 
     visible: root.open;
-    background: Theme.canvas;
+    background: Theme.shadow;
 
-    // Backdrop click guard
-    TouchArea {}
+    // Backdrop click to close (only when not actively rendering)
+    TouchArea {
+        clicked => {
+            if (!root.is-exporting) {
+                root.close-requested();
+            }
+        }
+    }
 
     Rectangle {
-        width: 520px;
-        height: 460px;
+        width: 540px;
+        height: 528px;
         border-radius: Theme.radius-lg;
         background: Theme.surface-elevated;
         border-width: Theme.border-width;
         border-color: Theme.border-strong;
+
+        // Absorb clicks inside modal card so they don't trigger backdrop close
+        TouchArea {}
 
         VerticalLayout {
             padding: Theme.spacing-lg;
@@ -126,6 +140,12 @@ export component ExportModal inherits Rectangle {
                     clicked => { root.selected-preset-index = 2; root.select-preset(2); }
                 }
                 PresetOption {
+                    title: "YouTube 1080p 30fps";
+                    specs: "1920×1080 · 16:9 · MP4 H.264";
+                    selected: root.selected-preset-index == 3;
+                    clicked => { root.selected-preset-index = 3; root.select-preset(3); }
+                }
+                PresetOption {
                     title: "Reels / TikTok / Kwai 60fps";
                     specs: "1080×1920 · 9:16 Vertical · MP4 H.264";
                     selected: root.selected-preset-index == 4;
@@ -139,30 +159,84 @@ export component ExportModal inherits Rectangle {
                 }
             }
 
-            // Output & Strategy Summary
-            Rectangle {
-                height: 36px;
+            // Output Path Picker & Strategy Summary
+            VerticalLayout {
+                spacing: 4px;
+
+                Rectangle {
+                    height: 36px;
+                    border-radius: Theme.radius-sm;
+                    background: Theme.code-bg;
+                    border-width: Theme.border-width;
+                    border-color: Theme.border-subtle;
+
+                    HorizontalLayout {
+                        padding-left: Theme.spacing-md;
+                        padding-right: 6px;
+                        spacing: Theme.spacing-sm;
+                        alignment: space-between;
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.output-path;
+                            color: Theme.ink;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        Rectangle {
+                            width: 78px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: pick-t.has-hover && !root.is-exporting ? Theme.surface-hover : Theme.surface-elevated;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-strong;
+                            opacity: root.is-exporting ? 0.5 : 1.0;
+
+                            Text {
+                                text: "Salvar como...";
+                                color: Theme.ink;
+                                font-size: 10px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+
+                            pick-t := TouchArea {
+                                enabled: !root.is-exporting;
+                                mouse-cursor: root.is-exporting ? default : pointer;
+                                clicked => { root.pick-output-path(); }
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    text: root.strategy-hint;
+                    color: Theme.ink-muted;
+                    font-size: 10px;
+                }
+            }
+
+            // Error feedback (Theme.rec)
+            if root.export-error != "" && !root.is-exporting : Rectangle {
+                height: 34px;
                 border-radius: Theme.radius-sm;
-                background: Theme.code-bg;
+                background: Theme.rec-soft;
                 border-width: Theme.border-width;
-                border-color: Theme.border-subtle;
+                border-color: Theme.rec;
 
                 HorizontalLayout {
-                    padding-left: Theme.spacing-md;
-                    padding-right: Theme.spacing-md;
-                    alignment: space-between;
-
+                    padding-left: Theme.spacing-sm;
+                    padding-right: Theme.spacing-sm;
                     Text {
-                        text: root.output-path;
-                        color: Theme.ink;
+                        text: root.export-error;
+                        color: Theme.rec;
                         font-size: 11px;
+                        font-weight: 600;
                         vertical-alignment: center;
-                    }
-                    Text {
-                        text: root.strategy-hint;
-                        color: Theme.ink-muted;
-                        font-size: 10px;
-                        vertical-alignment: center;
+                        overflow: elide;
                     }
                 }
             }
@@ -209,7 +283,53 @@ export component ExportModal inherits Rectangle {
                 alignment: end;
                 spacing: Theme.spacing-sm;
 
-                Rectangle {
+                if root.export-completed && !root.is-exporting : Rectangle {
+                    height: 32px;
+                    min-width: 112px;
+                    border-radius: Theme.radius-sm;
+                    background: open-dir-t.has-hover ? Theme.surface-hover : Theme.surface;
+                    border-width: Theme.border-width;
+                    border-color: Theme.highlight;
+
+                    Text {
+                        text: "Abrir Pasta";
+                        color: Theme.highlight;
+                        font-size: 12px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    open-dir-t := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.open-export-folder(); }
+                    }
+                }
+
+                if root.is-exporting : Rectangle {
+                    height: 32px;
+                    min-width: 96px;
+                    border-radius: Theme.radius-sm;
+                    background: abort-t.has-hover ? Theme.rec-soft : Theme.surface;
+                    border-width: Theme.border-width;
+                    border-color: Theme.rec;
+
+                    Text {
+                        text: "Cancelar";
+                        color: Theme.rec;
+                        font-size: 12px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    abort-t := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.cancel-export(); }
+                    }
+                }
+
+                if !root.is-exporting : Rectangle {
                     height: 32px;
                     min-width: 88px;
                     border-radius: Theme.radius-sm;
@@ -226,7 +346,10 @@ export component ExportModal inherits Rectangle {
                         vertical-alignment: center;
                     }
 
-                    cancel-t := TouchArea { clicked => { root.close-requested(); } }
+                    cancel-t := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.close-requested(); }
+                    }
                 }
 
                 Rectangle {
@@ -246,6 +369,7 @@ export component ExportModal inherits Rectangle {
 
                     go-t := TouchArea {
                         enabled: !root.is-exporting;
+                        mouse-cursor: root.is-exporting ? default : pointer;
                         clicked => { root.start-export(); }
                     }
                 }

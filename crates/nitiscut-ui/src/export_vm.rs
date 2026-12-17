@@ -15,6 +15,18 @@ pub enum ExportCommand {
         /// Target `.mp4` path.
         output_path: PathBuf,
     },
+    /// Open native Save As file dialog to choose the target `.mp4` export path.
+    PickExportPath {
+        /// Currently selected output path to prefill the dialog.
+        current_path: PathBuf,
+    },
+    /// Cancel an in-progress MP4 export cleanly.
+    CancelExport,
+    /// Open the parent folder of an exported `.mp4` file in the OS file manager.
+    OpenExportFolder {
+        /// Path of the exported file.
+        output_path: PathBuf,
+    },
     /// Start live synchronized voiceover recording after the `3..2..1` countdown (RF10).
     StartVoiceover {
         /// Immutable snapshot of the timeline to play in sync with narration.

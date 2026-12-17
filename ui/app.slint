@@ -82,6 +82,8 @@ export component MainWindow inherits Window {
     in-out property <float> playhead-fraction: 0.0;
     in-out property <string> total-duration-label: "00:00:00:00";
     in-out property <float> timeline-duration-secs: 10.0;
+    in-out property <int> timeline-zoom-cmd: 0; // +1 zoom in, -1 zoom out, 2 fit
+    in-out property <int> timeline-zoom-seq: 0;
     in-out property <int> selected-count: 0;
     in-out property <string> clip-speed-label: "1.0x";
     in-out property <float> clip-speed-value: 1.0;
@@ -111,6 +113,7 @@ export component MainWindow inherits Window {
     in-out property <bool> is-exporting: false;
     in-out property <bool> export-completed: false;
     in-out property <float> export-progress: 0.0;
+    in-out property <string> export-error: "";
 
     // Window & Navigation Callbacks
     callback mode-changed(int);
@@ -165,6 +168,8 @@ export component MainWindow inherits Window {
     callback toggle-overlay-visible(int);
     callback toggle-overlay-locked(int);
     callback toggle-audio-locked();
+    callback audio-clip-toggle-mute(int);
+    callback audio-clip-delete(int);
     callback split-clicked();
     callback delete-selected-clips();
     callback select-all-clips();
@@ -182,22 +187,101 @@ export component MainWindow inherits Window {
     // Voiceover & Export Callbacks (TASK-12)
     callback toggle-voiceover();
     callback select-export-preset(int);
+    callback pick-export-path();
     callback confirm-export();
+    callback cancel-export();
+    callback open-export-folder();
 
-    // Keyboard shortcuts in Edit mode (active-mode == 2)
+    // Keyboard shortcuts in Edit mode (active-mode == 2) & global Escape
     FocusScope {
         key-pressed(event) => {
-            if (event.modifiers.control && (event.text == "a" || event.text == "A") && root.active-mode == 2) {
-                root.select-all-clips();
-                return accept;
+            if (event.text == Key.Escape) {
+                if (root.export-modal-open && !root.is-exporting) {
+                    root.export-modal-open = false;
+                    return accept;
+                }
+                if (root.settings-modal-open) {
+                    root.settings-modal-open = false;
+                    return accept;
+                }
             }
-            if (event.modifiers.control && (event.text == "z" || event.text == "Z") && root.active-mode == 2) {
-                root.undo-clicked();
-                return accept;
-            }
-            if (event.text == " " && root.active-mode == 2) {
-                root.toggle-playback();
-                return accept;
+            if (root.active-mode == 2 && !root.export-modal-open && !root.settings-modal-open) {
+                if (event.modifiers.control && (event.text == "a" || event.text == "A")) {
+                    root.select-all-clips();
+                    return accept;
+                }
+                if (event.modifiers.control && event.modifiers.shift && (event.text == "z" || event.text == "Z")) {
+                    root.redo-clicked();
+                    return accept;
+                }
+                if (event.modifiers.control && (event.text == "y" || event.text == "Y")) {
+                    root.redo-clicked();
+                    return accept;
+                }
+                if (event.modifiers.control && (event.text == "z" || event.text == "Z")) {
+                    root.undo-clicked();
+                    return accept;
+                }
+                if ((event.modifiers.control && (event.text == "b" || event.text == "B"))
+                    || (!event.modifiers.control && (event.text == "s" || event.text == "S"))) {
+                    root.split-clicked();
+                    return accept;
+                }
+                if (event.text == Key.Delete || event.text == Key.Backspace) {
+                    if (root.has-selected-overlay) {
+                        root.delete-selected-overlay();
+                    } else if (root.selected-count > 0) {
+                        root.delete-selected-clips();
+                    }
+                    return accept;
+                }
+                if (event.text == " ") {
+                    root.toggle-playback();
+                    return accept;
+                }
+                if (event.text == Key.LeftArrow) {
+                    root.playhead-fraction = Math.clamp(
+                        root.playhead-fraction - (1.0 / Math.max(1.0, root.timeline-duration-secs)),
+                        0.0,
+                        1.0
+                    );
+                    root.seek-fraction(root.playhead-fraction);
+                    return accept;
+                }
+                if (event.text == Key.RightArrow) {
+                    root.playhead-fraction = Math.clamp(
+                        root.playhead-fraction + (1.0 / Math.max(1.0, root.timeline-duration-secs)),
+                        0.0,
+                        1.0
+                    );
+                    root.seek-fraction(root.playhead-fraction);
+                    return accept;
+                }
+                if (event.text == Key.Home) {
+                    root.playhead-fraction = 0.0;
+                    root.seek-fraction(0.0);
+                    return accept;
+                }
+                if (event.text == Key.End) {
+                    root.playhead-fraction = 1.0;
+                    root.seek-fraction(1.0);
+                    return accept;
+                }
+                if (event.modifiers.control && (event.text == "+" || event.text == "=")) {
+                    root.timeline-zoom-cmd = 1;
+                    root.timeline-zoom-seq += 1;
+                    return accept;
+                }
+                if (event.modifiers.control && event.text == "-") {
+                    root.timeline-zoom-cmd = -1;
+                    root.timeline-zoom-seq += 1;
+                    return accept;
+                }
+                if (event.modifiers.control && event.text == "0") {
+                    root.timeline-zoom-cmd = 2;
+                    root.timeline-zoom-seq += 1;
+                    return accept;
+                }
             }
             reject
         }
@@ -351,7 +435,7 @@ export component MainWindow inherits Window {
                             background: Theme.border-subtle;
                         }
 
-                        MagneticTimeline {
+                        timeline-panel := MagneticTimeline {
                             base-clips: root.base-clips;
                             overlay-tracks: root.overlay-tracks;
                             audio-clips: root.audio-clips;
@@ -362,6 +446,9 @@ export component MainWindow inherits Window {
                             playhead-fraction <=> root.playhead-fraction;
                             total-duration-label: root.total-duration-label;
                             timeline-duration-secs: root.timeline-duration-secs;
+                            is-playing: root.is-playing;
+                            external-zoom-cmd: root.timeline-zoom-cmd;
+                            external-zoom-seq: root.timeline-zoom-seq;
 
                             seek-fraction(frac) => { root.seek-fraction(frac); }
                             clip-clicked(idx) => { root.clip-clicked(idx); }
@@ -377,6 +464,8 @@ export component MainWindow inherits Window {
                             toggle-overlay-visible(idx) => { root.toggle-overlay-visible(idx); }
                             toggle-overlay-locked(idx) => { root.toggle-overlay-locked(idx); }
                             toggle-audio-locked => { root.toggle-audio-locked(); }
+                            audio-clip-toggle-mute(idx) => { root.audio-clip-toggle-mute(idx); }
+                            audio-clip-delete(idx) => { root.audio-clip-delete(idx); }
                         }
                     }
                 }
@@ -440,10 +529,14 @@ export component MainWindow inherits Window {
             is-exporting: root.is-exporting;
             export-completed: root.export-completed;
             export-progress: root.export-progress;
+            export-error: root.export-error;
 
             close-requested => { root.export-modal-open = false; }
             select-preset(idx) => { root.select-export-preset(idx); }
+            pick-output-path => { root.pick-export-path(); }
             start-export => { root.confirm-export(); }
+            cancel-export => { root.cancel-export(); }
+            open-export-folder => { root.open-export-folder(); }
         }
 
         // Settings Modal Overlay

@@ -83,6 +83,8 @@ pub struct ViewportOverlayDto {
 /// Presentation DTO for a clip on the dedicated bottom audio/voiceover track (RF08, RF10).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AudioClipDto {
+    /// Zero-based index on the dedicated audio track.
+    pub index: i32,
     /// Display filename/label.
     pub label: String,
     /// Formatted duration.
@@ -257,7 +259,8 @@ pub fn build_timeline_snapshot(session: &EditorSession) -> TimelineSnapshot {
         .audio_track
         .clips()
         .iter()
-        .map(|clip| {
+        .enumerate()
+        .map(|(idx, clip)| {
             let label = clip
                 .source_path
                 .file_name()
@@ -265,6 +268,7 @@ pub fn build_timeline_snapshot(session: &EditorSession) -> TimelineSnapshot {
                 .unwrap_or_else(|| "Áudio".to_owned());
 
             AudioClipDto {
+                index: idx as i32,
                 label,
                 duration_label: format_whole_seconds(clip.duration_ms()),
                 is_voiceover: clip.is_voiceover,

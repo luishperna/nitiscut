@@ -114,34 +114,35 @@ export component RecordControlsBar inherits Rectangle {
     callback go-to-editor();
     callback open-project-folder();
 
-    height: 76px;
+    height: 72px;
+    min-width: 0px;
+    clip: true;
     background: Theme.surface;
 
     HorizontalLayout {
-        padding-left: Theme.spacing-lg;
-        padding-right: Theme.spacing-lg;
-        spacing: Theme.spacing-md;
+        padding-left: Theme.spacing-md;
+        padding-right: Theme.spacing-md;
+        spacing: Theme.spacing-sm;
         alignment: space-between;
 
         // Left: Explicit Microphone Toggle (RF09) + Motion Auto-Cut Toggle
         HorizontalLayout {
-            spacing: Theme.spacing-sm;
+            spacing: 6px;
             alignment: start;
 
             VerticalLayout {
                 alignment: center;
                 Rectangle {
                     height: 34px;
-                    min-width: 126px;
                     border-radius: Theme.radius-md;
                     background: root.mic-enabled ? Theme.highlight-soft : Theme.rec-soft;
                     border-width: Theme.border-width;
                     border-color: root.mic-enabled ? Theme.highlight : Theme.rec;
 
                     HorizontalLayout {
-                        padding-left: Theme.spacing-md;
-                        padding-right: Theme.spacing-md;
-                        spacing: Theme.spacing-xs;
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 5px;
                         alignment: center;
 
                         VerticalLayout {
@@ -156,7 +157,7 @@ export component RecordControlsBar inherits Rectangle {
                         }
 
                         Text {
-                            text: root.mic-enabled ? "Microfone: ON" : "Microfone: MUDO";
+                            text: root.mic-enabled ? "Mic ON" : "Mic MUDO";
                             color: root.mic-enabled ? Theme.highlight : Theme.rec;
                             font-size: 11px;
                             font-weight: 700;
@@ -165,6 +166,7 @@ export component RecordControlsBar inherits Rectangle {
                     }
 
                     mic-touch := TouchArea {
+                        mouse-cursor: pointer;
                         clicked => {
                             root.mic-enabled = !root.mic-enabled;
                             root.toggle-mic(root.mic-enabled);
@@ -177,16 +179,15 @@ export component RecordControlsBar inherits Rectangle {
                 alignment: center;
                 Rectangle {
                     height: 34px;
-                    min-width: 148px;
                     border-radius: Theme.radius-md;
                     background: root.motion-auto-cut ? Theme.standby-soft : Theme.surface-elevated;
                     border-width: Theme.border-width;
                     border-color: root.motion-auto-cut ? Theme.standby : Theme.border-strong;
 
                     HorizontalLayout {
-                        padding-left: Theme.spacing-md;
-                        padding-right: Theme.spacing-md;
-                        spacing: 6px;
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 5px;
                         alignment: center;
 
                         VerticalLayout {
@@ -201,7 +202,7 @@ export component RecordControlsBar inherits Rectangle {
                         }
 
                         Text {
-                            text: root.motion-auto-cut ? "Auto-Corte: ATIVO" : "Auto-Corte: MANUAL";
+                            text: root.motion-auto-cut ? "Auto-Corte" : "Manual";
                             color: root.motion-auto-cut ? Theme.standby : Theme.ink-muted;
                             font-size: 11px;
                             font-weight: 600;
@@ -210,6 +211,7 @@ export component RecordControlsBar inherits Rectangle {
                     }
 
                     auto-touch := TouchArea {
+                        mouse-cursor: pointer;
                         clicked => {
                             root.motion-auto-cut = !root.motion-auto-cut;
                             root.toggle-motion-auto-cut(root.motion-auto-cut);
@@ -223,8 +225,8 @@ export component RecordControlsBar inherits Rectangle {
         VerticalLayout {
             alignment: center;
             Rectangle {
-                height: 38px;
-                min-width: 176px;
+                height: 36px;
+                min-width: 148px;
                 border-radius: Theme.radius-md;
                 background: root.is-recording ? Theme.rec : (rec-touch.has-hover ? Theme.surface-hover : Theme.surface-elevated);
                 border-width: Theme.border-width;
@@ -256,6 +258,7 @@ export component RecordControlsBar inherits Rectangle {
                 }
 
                 rec-touch := TouchArea {
+                    mouse-cursor: pointer;
                     clicked => { root.toggle-recording(); }
                 }
             }
@@ -263,13 +266,14 @@ export component RecordControlsBar inherits Rectangle {
 
         // Right: Save Location / Feedback + Open Folder + Recorded Takes + Motion Meter
         HorizontalLayout {
-            spacing: Theme.spacing-sm;
+            spacing: 6px;
             alignment: end;
 
             VerticalLayout {
                 alignment: center;
                 spacing: 2px;
-                max-width: 240px;
+                min-width: 0px;
+                max-width: 150px;
 
                 Text {
                     text: root.last-saved-label != "" ? root.last-saved-label : "Pasta de gravação:";
@@ -299,9 +303,9 @@ export component RecordControlsBar inherits Rectangle {
                     border-color: Theme.border-strong;
 
                     HorizontalLayout {
-                        padding-left: Theme.spacing-sm;
-                        padding-right: Theme.spacing-sm;
-                        spacing: 6px;
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 5px;
                         alignment: center;
 
                         VerticalLayout {
@@ -316,7 +320,7 @@ export component RecordControlsBar inherits Rectangle {
                         }
 
                         Text {
-                            text: "Abrir Pasta";
+                            text: "Pasta";
                             color: Theme.ink;
                             font-size: 11px;
                             font-weight: 500;
@@ -325,6 +329,7 @@ export component RecordControlsBar inherits Rectangle {
                     }
 
                     folder-btn := TouchArea {
+                        mouse-cursor: pointer;
                         clicked => { root.open-project-folder(); }
                     }
                 }

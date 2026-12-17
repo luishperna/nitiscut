@@ -205,6 +205,7 @@ pub fn apply_timeline_snapshot(window: &MainWindow, snap: &TimelineSnapshot) {
         .audio_clips
         .iter()
         .map(|a| AudioClipItem {
+            index: a.index,
             label: SharedString::from(a.label.as_str()),
             duration_label: SharedString::from(a.duration_label.as_str()),
             is_voiceover: a.is_voiceover,
@@ -1110,6 +1111,40 @@ pub fn wire_editor_and_export_controls(
         });
     }
 
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_audio_clip_toggle_mute(move |idx| {
+            if idx < 0 {
+                return;
+            }
+            let mut ed = session.borrow_mut();
+            if ed.toggle_audio_clip_muted_at(idx as usize).is_ok() {
+                if let Some(win) = weak.upgrade() {
+                    sync_editor_ui(&win, &ed, &export_vm.borrow());
+                }
+            }
+        });
+    }
+
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_audio_clip_delete(move |idx| {
+            if idx < 0 {
+                return;
+            }
+            let mut ed = session.borrow_mut();
+            if ed.remove_audio_clip_at(idx as usize).is_ok() {
+                if let Some(win) = weak.upgrade() {
+                    sync_editor_ui(&win, &ed, &export_vm.borrow());
+                }
+            }
+        });
+    }
+
     // Undo / Redo
     {
         let session = Rc::clone(&session);
@@ -1214,6 +1249,47 @@ pub fn wire_editor_and_export_controls(
     }
 
     {
+        let weak = window.as_weak();
+        let tx = export_tx.clone();
+        window.on_pick_export_path(move || {
+            let current = weak
+                .upgrade()
+                .map(|w| PathBuf::from(w.get_export_output_path().as_str()))
+                .unwrap_or_else(|| PathBuf::from("nitiscut_export.mp4"));
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::PickExportPath {
+                    current_path: current,
+                });
+            }
+        });
+    }
+
+    {
+        let tx = export_tx.clone();
+        window.on_cancel_export(move || {
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::CancelExport);
+            }
+        });
+    }
+
+    {
+        let weak = window.as_weak();
+        let tx = export_tx.clone();
+        window.on_open_export_folder(move || {
+            let current = weak
+                .upgrade()
+                .map(|w| PathBuf::from(w.get_export_output_path().as_str()))
+                .unwrap_or_else(|| PathBuf::from("nitiscut_export.mp4"));
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::OpenExportFolder {
+                    output_path: current,
+                });
+            }
+        });
+    }
+
+    {
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
@@ -1221,16 +1297,26 @@ pub fn wire_editor_and_export_controls(
         window.on_confirm_export(move || {
             let evm = export_vm.borrow();
             let timeline_snapshot = session.borrow().timeline().clone();
-            if let Some(win) = weak.upgrade() {
+            let chosen_path = if let Some(win) = weak.upgrade() {
                 win.set_is_exporting(true);
                 win.set_export_completed(false);
-                win.set_export_progress(0.1);
-            }
+                win.set_export_error(SharedString::new());
+                win.set_export_progress(0.0);
+                let raw = win.get_export_output_path().to_string();
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    evm.output_path.clone()
+                } else {
+                    PathBuf::from(trimmed)
+                }
+            } else {
+                evm.output_path.clone()
+            };
             if let Some(sender) = &tx {
                 let _ = sender.try_send(ExportCommand::StartExport {
                     timeline: timeline_snapshot,
                     preset: evm.active_preset(),
-                    output_path: evm.output_path.clone(),
+                    output_path: chosen_path,
                 });
             }
         });
