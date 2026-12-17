@@ -4,9 +4,9 @@
 use crate::error::EditorError;
 use crate::selection::SelectionState;
 use nitiscut_domain::{
-    AudioClip, AudioClipId, ClipId, CropFrame, DomainError, DomainEvent, LayerId, OverlayContent,
-    OverlayId, OverlayItem, OverlayPosition, PlaybackSpeed, TimecodeMs, Timeline, VideoClip,
-    VolumeLevel,
+    AspectRatio, AudioClip, AudioClipId, ClipId, CropFrame, DomainError, DomainEvent, LayerId,
+    OverlayContent, OverlayId, OverlayItem, OverlayPosition, PlaybackSpeed, TimecodeMs, Timeline,
+    VideoClip, VolumeLevel,
 };
 use std::collections::HashSet;
 
@@ -17,6 +17,7 @@ struct EditorSnapshot {
     timeline: Timeline,
     selection: SelectionState,
     selected_overlay: Option<OverlayId>,
+    selected_audio_clip: Option<AudioClipId>,
     playhead: TimecodeMs,
 }
 
@@ -29,6 +30,7 @@ pub struct EditorSession {
     selection: SelectionState,
     selection_anchor: Option<ClipId>,
     selected_overlay: Option<OverlayId>,
+    selected_audio_clip: Option<AudioClipId>,
     playhead: TimecodeMs,
     undo_stack: Vec<EditorSnapshot>,
     redo_stack: Vec<EditorSnapshot>,
@@ -53,6 +55,7 @@ impl EditorSession {
             selection: SelectionState::new(),
             selection_anchor: None,
             selected_overlay: None,
+            selected_audio_clip: None,
             playhead: TimecodeMs::ZERO,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -100,6 +103,40 @@ impl EditorSession {
         self.playhead = TimecodeMs::new(position.as_u64().min(max_ms));
     }
 
+    /// Jumps the playhead to the start of the previous take (clip) on the base track.
+    ///
+    /// If the playhead is mid-way through a take, jumps to the start of the current take;
+    /// if already at a take boundary, jumps to the start of the preceding take (or `0`).
+    pub fn seek_previous_take(&mut self) -> TimecodeMs {
+        let current_ms = self.playhead.as_u64();
+        let target_ms = self
+            .timeline
+            .base_track
+            .placements()
+            .into_iter()
+            .rev()
+            .find(|p| p.start_ms < current_ms)
+            .map_or(0, |p| p.start_ms);
+        self.seek(TimecodeMs::new(target_ms));
+        self.playhead
+    }
+
+    /// Jumps the playhead to the start of the next take (clip) on the base track,
+    /// or to the end of the timeline if already on the last take.
+    pub fn seek_next_take(&mut self) -> TimecodeMs {
+        let current_ms = self.playhead.as_u64();
+        let total_ms = self.timeline.total_duration_ms();
+        let target_ms = self
+            .timeline
+            .base_track
+            .placements()
+            .into_iter()
+            .find(|p| p.start_ms > current_ms)
+            .map_or(total_ms, |p| p.start_ms);
+        self.seek(TimecodeMs::new(target_ms));
+        self.playhead
+    }
+
     /// Returns `true` if an undo step is available.
     #[must_use]
     pub fn can_undo(&self) -> bool {
@@ -132,6 +169,7 @@ impl EditorSession {
             return Err(EditorError::Domain(DomainError::ClipNotFound(id)));
         }
         self.selected_overlay = None;
+        self.selected_audio_clip = None;
         self.selection.select_single(id);
         self.selection_anchor = Some(id);
         Ok(())
@@ -146,6 +184,7 @@ impl EditorSession {
             return Err(EditorError::Domain(DomainError::ClipNotFound(id)));
         }
         self.selected_overlay = None;
+        self.selected_audio_clip = None;
         self.selection.toggle(id);
         self.selection_anchor = Some(id);
         Ok(())
@@ -170,6 +209,7 @@ impl EditorSession {
         let ids: Vec<ClipId> = clips[start..=end].iter().map(|c| c.id).collect();
         let count = ids.len();
         self.selected_overlay = None;
+        self.selected_audio_clip = None;
         self.selection.select_all(ids);
         if self.selection_anchor.is_none() {
             self.selection_anchor = Some(clips[anchor_index].id);
@@ -191,15 +231,112 @@ impl EditorSession {
             .collect();
         let count = all_ids.len();
         self.selected_overlay = None;
+        self.selected_audio_clip = None;
         self.selection.select_all(all_ids);
         count
     }
 
-    /// Clears the current clip and overlay selection.
+    /// Clears the current clip, overlay, and audio clip selection.
     pub fn clear_selection(&mut self) {
         self.selection.clear();
         self.selection_anchor = None;
         self.selected_overlay = None;
+        self.selected_audio_clip = None;
+    }
+
+    /// Returns the currently selected audio clip ID, if any.
+    #[must_use]
+    pub const fn selected_audio_clip_id(&self) -> Option<AudioClipId> {
+        self.selected_audio_clip
+    }
+
+    /// Returns the currently selected audio clip, if any.
+    #[must_use]
+    pub fn selected_audio_clip(&self) -> Option<&AudioClip> {
+        let id = self.selected_audio_clip?;
+        self.timeline
+            .audio_track
+            .clips()
+            .iter()
+            .find(|c| c.id == id)
+    }
+
+    /// Selects an audio clip by its 0-based index on the dedicated audio track,
+    /// clearing base video clip and overlay selection.
+    pub fn select_audio_clip_at(&mut self, index: usize) -> Result<AudioClipId, EditorError> {
+        if self.timeline.audio_track.locked {
+            return Err(EditorError::TrackLocked);
+        }
+        let Some(id) = self.timeline.audio_track.clips().get(index).map(|c| c.id) else {
+            return Err(EditorError::NoClipsSelected);
+        };
+        self.selection.clear();
+        self.selection_anchor = None;
+        self.selected_overlay = None;
+        self.selected_audio_clip = Some(id);
+        Ok(id)
+    }
+
+    /// Splits the currently selected audio clip at the playhead position.
+    pub fn split_selected_audio_at_playhead(
+        &mut self,
+    ) -> Result<(AudioClipId, AudioClipId), EditorError> {
+        if self.timeline.audio_track.locked {
+            return Err(EditorError::TrackLocked);
+        }
+        let Some(id) = self.selected_audio_clip else {
+            return Err(EditorError::NoClipsSelected);
+        };
+        let split_ms = self.playhead.as_u64();
+        let mut candidate = self.timeline.clone();
+        let (left_id, right_id) = candidate.audio_track.split_clip(id, split_ms)?;
+        self.push_undo_snapshot();
+        self.timeline = candidate;
+        self.selected_audio_clip = Some(right_id);
+        Ok((left_id, right_id))
+    }
+
+    /// Sets mute state on the currently selected audio clip.
+    pub fn set_selected_audio_muted(&mut self, muted: bool) -> Result<(), EditorError> {
+        if self.timeline.audio_track.locked {
+            return Err(EditorError::TrackLocked);
+        }
+        let Some(id) = self.selected_audio_clip else {
+            return Err(EditorError::NoClipsSelected);
+        };
+        self.push_undo_snapshot();
+        if let Some(clip) = self.timeline.audio_track.clip_mut(id) {
+            clip.muted = muted;
+        }
+        Ok(())
+    }
+
+    /// Sets volume level on the currently selected audio clip.
+    pub fn set_selected_audio_volume(&mut self, volume: VolumeLevel) -> Result<(), EditorError> {
+        if self.timeline.audio_track.locked {
+            return Err(EditorError::TrackLocked);
+        }
+        let Some(id) = self.selected_audio_clip else {
+            return Err(EditorError::NoClipsSelected);
+        };
+        self.push_coalesced_undo_snapshot("audio_volume");
+        if let Some(clip) = self.timeline.audio_track.clip_mut(id) {
+            clip.volume = volume;
+        }
+        Ok(())
+    }
+
+    /// Removes the currently selected audio clip with Undo support.
+    pub fn remove_selected_audio_clip(&mut self) -> Result<AudioClip, EditorError> {
+        if self.timeline.audio_track.locked {
+            return Err(EditorError::TrackLocked);
+        }
+        let Some(id) = self.selected_audio_clip else {
+            return Err(EditorError::NoClipsSelected);
+        };
+        let removed = self.remove_audio_clip(id)?;
+        self.selected_audio_clip = None;
+        Ok(removed)
     }
 
     /// Returns the currently selected overlay ID, if any.
@@ -224,6 +361,7 @@ impl EditorSession {
             return Err(EditorError::Domain(DomainError::OverlayNotFound(id)));
         }
         self.selection.clear();
+        self.selected_audio_clip = None;
         self.selected_overlay = Some(id);
         Ok(())
     }
@@ -273,6 +411,9 @@ impl EditorSession {
     /// Toggles lock state of the dedicated bottom audio track.
     pub fn toggle_audio_track_locked(&mut self) {
         self.timeline.audio_track.locked = !self.timeline.audio_track.locked;
+        if self.timeline.audio_track.locked {
+            self.selected_audio_clip = None;
+        }
     }
 
     /// Resolves an overlay ID from its top-to-bottom UI display index (matching `TimelineSnapshot::overlay_tracks`).
@@ -535,6 +676,34 @@ impl EditorSession {
         self.mutate_selected_clips(|clip| clip.crop = crop)
     }
 
+    /// Applies an aspect ratio (`16:9` or `9:16`) across all base video clips while preserving
+    /// each clip's individual zoom and pan settings.
+    pub fn set_all_clips_aspect_ratio(
+        &mut self,
+        aspect: AspectRatio,
+    ) -> Result<usize, EditorError> {
+        if self.timeline.base_track.locked {
+            return Err(EditorError::TrackLocked);
+        }
+        if self.timeline.base_track.is_empty() {
+            return Ok(0);
+        }
+        self.push_undo_snapshot();
+        let mut updated = 0;
+        for clip in self.timeline.base_track.clips_mut() {
+            if let Ok(next_crop) = CropFrame::new(
+                clip.crop.zoom(),
+                clip.crop.pan_x(),
+                clip.crop.pan_y(),
+                aspect,
+            ) {
+                clip.crop = next_crop;
+                updated += 1;
+            }
+        }
+        Ok(updated)
+    }
+
     /// Applies audio volume level to the selected clip(s) (RF03, RF04, RF05).
     pub fn set_selected_volume(&mut self, volume: VolumeLevel) -> Result<usize, EditorError> {
         self.mutate_selected_clips(|clip| clip.volume = volume)
@@ -731,6 +900,7 @@ impl EditorSession {
             timeline: self.timeline.clone(),
             selection: self.selection.clone(),
             selected_overlay: self.selected_overlay,
+            selected_audio_clip: self.selected_audio_clip,
             playhead: self.playhead,
         }
     }
@@ -740,6 +910,15 @@ impl EditorSession {
         self.selection = snapshot.selection;
         self.selected_overlay = snapshot.selected_overlay.filter(|id| {
             self.timeline.overlay_item(*id).is_some() && !self.timeline.is_overlay_locked(*id)
+        });
+        self.selected_audio_clip = snapshot.selected_audio_clip.filter(|id| {
+            !self.timeline.audio_track.locked
+                && self
+                    .timeline
+                    .audio_track
+                    .clips()
+                    .iter()
+                    .any(|c| c.id == *id)
         });
         self.playhead = snapshot.playhead;
         if self.timeline.base_track.locked {

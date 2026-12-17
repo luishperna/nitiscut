@@ -276,3 +276,69 @@ fn ctrl_and_shift_multi_select_edits_only_selected_takes() {
     assert!((clips[2].speed.value() - 1.0).abs() < 1e-4);
     assert!((clips[3].speed.value() - 2.0).abs() < 1e-4);
 }
+
+#[test]
+fn select_split_mute_and_delete_audio_clip_with_undo() {
+    let mut editor = EditorSession::default();
+    editor.append_video_clip(make_clip(10_000));
+
+    let vo = AudioClip::new(PathBuf::from("voiceover_001.wav"), 1_000, 8_000, true).unwrap();
+    editor.attach_audio_clip(vo);
+
+    // Select the audio clip on the dedicated audio track
+    editor.select_audio_clip_at(0).unwrap();
+    assert!(editor.selected_audio_clip().is_some());
+    assert!(editor.selection().is_empty());
+
+    // Split at 4s (3s into the audio clip starting at 1s)
+    editor.seek(TimecodeMs::new(4_000));
+    let (left_id, right_id) = editor.split_selected_audio_at_playhead().unwrap();
+    assert_ne!(left_id, right_id);
+    let audio_clips = editor.timeline().audio_track.clips();
+    assert_eq!(audio_clips.len(), 2);
+    assert_eq!(audio_clips[0].start_ms, 1_000);
+    assert_eq!(audio_clips[0].source_start_ms, 0);
+    assert_eq!(audio_clips[0].duration_ms(), 3_000);
+    assert_eq!(audio_clips[1].start_ms, 4_000);
+    assert_eq!(audio_clips[1].source_start_ms, 3_000);
+    assert_eq!(audio_clips[1].duration_ms(), 5_000);
+
+    // Right half is selected -> mute & delete it
+    editor.set_selected_audio_muted(true).unwrap();
+    assert!(editor.selected_audio_clip().unwrap().muted);
+    editor.remove_selected_audio_clip().unwrap();
+    assert_eq!(editor.timeline().audio_track.clips().len(), 1);
+    assert!(editor.selected_audio_clip().is_none());
+
+    // Undo restores the deleted right half
+    editor.undo().unwrap();
+    assert_eq!(editor.timeline().audio_track.clips().len(), 2);
+}
+
+#[test]
+fn seek_next_and_previous_take_navigates_clip_boundaries() {
+    let mut editor = EditorSession::default();
+    editor.append_video_clip(make_clip(4_000)); // [0..4000)
+    editor.append_video_clip(make_clip(6_000)); // [4000..10000)
+    editor.append_video_clip(make_clip(5_000)); // [10000..15000)
+
+    assert_eq!(editor.playhead().as_u64(), 0);
+
+    // Forward through takes: 0 -> 4000 -> 10000 -> 15000 (end) -> 15000
+    assert_eq!(editor.seek_next_take().as_u64(), 4_000);
+    assert_eq!(editor.seek_next_take().as_u64(), 10_000);
+    assert_eq!(editor.seek_next_take().as_u64(), 15_000);
+    assert_eq!(editor.seek_next_take().as_u64(), 15_000);
+
+    // Backward through takes: 15000 -> 10000 -> 4000 -> 0 -> 0
+    assert_eq!(editor.seek_previous_take().as_u64(), 10_000);
+    assert_eq!(editor.seek_previous_take().as_u64(), 4_000);
+    assert_eq!(editor.seek_previous_take().as_u64(), 0);
+    assert_eq!(editor.seek_previous_take().as_u64(), 0);
+
+    // Mid-take seek: backward jumps to start of current take, forward jumps to next take
+    editor.seek(TimecodeMs::new(7_250));
+    assert_eq!(editor.seek_previous_take().as_u64(), 4_000);
+    editor.seek(TimecodeMs::new(7_250));
+    assert_eq!(editor.seek_next_take().as_u64(), 10_000);
+}
