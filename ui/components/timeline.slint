@@ -2,6 +2,7 @@
 // License: GPL-3.0-only
 
 import { Theme } from "../theme.slint";
+import { TooltipState } from "icon_button.slint";
 
 export struct TimelineClipItem {
     index: int,
@@ -325,7 +326,21 @@ export component MagneticTimeline inherits Rectangle {
 
                         zoom-out-touch := TouchArea {
                             mouse-cursor: root.px-per-sec-val > 0.06 ? pointer : default;
-                            clicked => { root.zoom-out(); }
+                            changed has-hover => {
+                                if (self.has-hover) {
+                                    TooltipState.text = "Reduzir Zoom (Ctrl+-)";
+                                    TooltipState.anchor-x = parent.absolute-position.x + parent.width / 2;
+                                    TooltipState.anchor-y = parent.absolute-position.y - 6px;
+                                    TooltipState.below = false;
+                                    TooltipState.visible = true;
+                                } else if (TooltipState.text == "Reduzir Zoom (Ctrl+-)") {
+                                    TooltipState.visible = false;
+                                }
+                            }
+                            clicked => {
+                                TooltipState.visible = false;
+                                root.zoom-out();
+                            }
                         }
                     }
 
@@ -349,7 +364,21 @@ export component MagneticTimeline inherits Rectangle {
 
                         zoom-fit-touch := TouchArea {
                             mouse-cursor: pointer;
-                            clicked => { root.zoom-fit(); }
+                            changed has-hover => {
+                                if (self.has-hover) {
+                                    TooltipState.text = "Ajustar à Tela (Ctrl+0)";
+                                    TooltipState.anchor-x = parent.absolute-position.x + parent.width / 2;
+                                    TooltipState.anchor-y = parent.absolute-position.y - 6px;
+                                    TooltipState.below = false;
+                                    TooltipState.visible = true;
+                                } else if (TooltipState.text == "Ajustar à Tela (Ctrl+0)") {
+                                    TooltipState.visible = false;
+                                }
+                            }
+                            clicked => {
+                                TooltipState.visible = false;
+                                root.zoom-fit();
+                            }
                             double-clicked => { root.zoom-reset(); }
                         }
                     }
@@ -374,7 +403,21 @@ export component MagneticTimeline inherits Rectangle {
 
                         zoom-in-touch := TouchArea {
                             mouse-cursor: root.px-per-sec-val < 239.0 ? pointer : default;
-                            clicked => { root.zoom-in(); }
+                            changed has-hover => {
+                                if (self.has-hover) {
+                                    TooltipState.text = "Aumentar Zoom (Ctrl++)";
+                                    TooltipState.anchor-x = parent.absolute-position.x + parent.width / 2;
+                                    TooltipState.anchor-y = parent.absolute-position.y - 6px;
+                                    TooltipState.below = false;
+                                    TooltipState.visible = true;
+                                } else if (TooltipState.text == "Aumentar Zoom (Ctrl++)") {
+                                    TooltipState.visible = false;
+                                }
+                            }
+                            clicked => {
+                                TooltipState.visible = false;
+                                root.zoom-in();
+                            }
                         }
                     }
                 }
@@ -1544,7 +1587,21 @@ export component MagneticTimeline inherits Rectangle {
 
                 split-head-touch := TouchArea {
                     mouse-cursor: pointer;
-                    clicked => { root.split-clicked(); }
+                    changed has-hover => {
+                        if (self.has-hover) {
+                            TooltipState.text = "Dividir na Agulha (S)";
+                            TooltipState.anchor-x = parent.absolute-position.x + parent.width / 2;
+                            TooltipState.anchor-y = parent.absolute-position.y - 6px;
+                            TooltipState.below = false;
+                            TooltipState.visible = true;
+                        } else if (TooltipState.text == "Dividir na Agulha (S)") {
+                            TooltipState.visible = false;
+                        }
+                    }
+                    clicked => {
+                        TooltipState.visible = false;
+                        root.split-clicked();
+                    }
                 }
             }
         }

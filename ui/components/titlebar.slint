@@ -392,12 +392,12 @@ export component TitleBar inherits Rectangle {
 
                         changed has-hover => {
                             if (self.has-hover) {
-                                TooltipState.text = "Exportar Vídeo Completo (.mp4)";
+                                TooltipState.text = "Exportar Vídeo Completo (Ctrl+E)";
                                 TooltipState.anchor-x = export-btn.absolute-position.x + export-btn.width / 2;
                                 TooltipState.anchor-y = export-btn.absolute-position.y + export-btn.height + 8px;
                                 TooltipState.below = true;
                                 TooltipState.visible = true;
-                            } else if (TooltipState.text == "Exportar Vídeo Completo (.mp4)") {
+                            } else if (TooltipState.text == "Exportar Vídeo Completo (Ctrl+E)") {
                                 TooltipState.visible = false;
                             }
                         }
