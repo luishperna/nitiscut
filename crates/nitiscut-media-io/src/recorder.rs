@@ -101,6 +101,18 @@ pub fn detect_hardware_encoder(ffmpeg_binary: &Path) -> HardwareEncoder {
     })
 }
 
+/// Warms up hardware encoder detection on a background thread so the first recorded take
+/// never stalls while probing NVENC / QuickSync / AMF.
+pub fn warm_up_hardware_encoder() {
+    let ffmpeg_bin = resolve_ffmpeg_binary();
+    let _ = std::thread::Builder::new()
+        .name("nitiscut-hw-probe".to_owned())
+        .spawn(move || {
+            let enc = detect_hardware_encoder(&ffmpeg_bin);
+            tracing::info!(?enc, "hardware encoder probe pre-warmed");
+        });
+}
+
 /// Pure builder generating FFmpeg CLI arguments for live rawvideo-to-MP4 recording.
 #[must_use]
 pub fn build_recorder_args(

@@ -11,8 +11,8 @@ pub use binaries::{
 };
 pub use exporter::{build_export_plan, ExportPlan, ExportStrategy, FfmpegExporter};
 pub use recorder::{
-    build_recorder_args, detect_hardware_encoder, select_best_encoder, FfmpegRecorder,
-    HardwareEncoder,
+    build_recorder_args, detect_hardware_encoder, select_best_encoder, warm_up_hardware_encoder,
+    FfmpegRecorder, HardwareEncoder,
 };
 pub use voiceover::{write_wav_pcm16, CpalVoiceoverRecorder};
 

@@ -10,6 +10,7 @@ use nitiscut_domain::{DomainError, RecordedVoiceover, VoiceoverRecorder};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
@@ -78,16 +79,27 @@ struct ActiveVoiceover {
     worker: JoinHandle<()>,
 }
 
+fn compute_vo_vu(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let sum_sq: f32 = samples.iter().map(|&s| s * s).sum();
+    ((sum_sq / samples.len() as f32).sqrt() * 3.2).clamp(0.0, 1.0)
+}
+
 /// Live microphone voiceover recorder implementing [`VoiceoverRecorder`] (RF10).
 #[derive(Default)]
 pub struct CpalVoiceoverRecorder {
     active: Option<ActiveVoiceover>,
+    device_name: Option<String>,
+    level_bits: Arc<AtomicU32>,
 }
 
 impl std::fmt::Debug for CpalVoiceoverRecorder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CpalVoiceoverRecorder")
             .field("is_recording", &self.active.is_some())
+            .field("device_name", &self.device_name)
             .finish()
     }
 }
@@ -95,8 +107,23 @@ impl std::fmt::Debug for CpalVoiceoverRecorder {
 impl CpalVoiceoverRecorder {
     /// Creates an idle voiceover recorder.
     #[must_use]
-    pub const fn new() -> Self {
-        Self { active: None }
+    pub fn new() -> Self {
+        Self {
+            active: None,
+            device_name: None,
+            level_bits: Arc::new(AtomicU32::new(0.0_f32.to_bits())),
+        }
+    }
+
+    /// Selects a specific microphone input device by name (`None` uses system default).
+    pub fn set_device_name(&mut self, name: Option<String>) {
+        self.device_name = name;
+    }
+
+    /// Returns a shared atomic handle storing the live normalized VU level (`f32::to_bits`).
+    #[must_use]
+    pub fn level_handle(&self) -> Arc<AtomicU32> {
+        Arc::clone(&self.level_bits)
     }
 }
 
@@ -112,15 +139,28 @@ impl VoiceoverRecorder for CpalVoiceoverRecorder {
         let (shutdown_tx, shutdown_rx) = bounded::<()>(1);
         let samples: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
         let samples_worker = Arc::clone(&samples);
+        let preferred_device = self.device_name.clone();
+        let level_bits = Arc::clone(&self.level_bits);
+        level_bits.store(0.0_f32.to_bits(), Ordering::Relaxed);
 
         let worker = thread::Builder::new()
             .name("nitiscut-voiceover".to_owned())
             .spawn(move || {
                 let init = (|| -> Result<(cpal::Stream, u32, u16), DomainError> {
                     let host = cpal::default_host();
-                    let device = host.default_input_device().ok_or_else(|| {
-                        DomainError::PortFailure("no microphone available for voiceover".to_owned())
-                    })?;
+                    let device = preferred_device
+                        .as_deref()
+                        .and_then(|wanted| {
+                            host.input_devices().ok().and_then(|mut devs| {
+                                devs.find(|d| d.name().ok().as_deref() == Some(wanted))
+                            })
+                        })
+                        .or_else(|| host.default_input_device())
+                        .ok_or_else(|| {
+                            DomainError::PortFailure(
+                                "no microphone available for voiceover".to_owned(),
+                            )
+                        })?;
                     let config = device.default_input_config().map_err(|err| {
                         DomainError::PortFailure(format!("failed to read mic config: {err}"))
                     })?;
@@ -132,9 +172,11 @@ impl VoiceoverRecorder for CpalVoiceoverRecorder {
                     let stream = match config.sample_format() {
                         SampleFormat::F32 => {
                             let buf = Arc::clone(&samples_worker);
+                            let lvl = Arc::clone(&level_bits);
                             device.build_input_stream(
                                 &config.into(),
                                 move |data: &[f32], _| {
+                                    lvl.store(compute_vo_vu(data).to_bits(), Ordering::Relaxed);
                                     if let Ok(mut guard) = buf.lock() {
                                         guard.extend_from_slice(data);
                                     }
@@ -145,14 +187,20 @@ impl VoiceoverRecorder for CpalVoiceoverRecorder {
                         }
                         SampleFormat::I16 => {
                             let buf = Arc::clone(&samples_worker);
+                            let lvl = Arc::clone(&level_bits);
                             device.build_input_stream(
                                 &config.into(),
                                 move |data: &[i16], _| {
+                                    let converted: Vec<f32> = data
+                                        .iter()
+                                        .map(|&s| f32::from(s) / f32::from(i16::MAX))
+                                        .collect();
+                                    lvl.store(
+                                        compute_vo_vu(&converted).to_bits(),
+                                        Ordering::Relaxed,
+                                    );
                                     if let Ok(mut guard) = buf.lock() {
-                                        guard.extend(
-                                            data.iter()
-                                                .map(|&s| f32::from(s) / f32::from(i16::MAX)),
-                                        );
+                                        guard.extend_from_slice(&converted);
                                     }
                                 },
                                 err_fn,

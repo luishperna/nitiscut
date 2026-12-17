@@ -2,13 +2,154 @@
 
 use crate::binaries::{background_command, ffprobe_command, resolve_ffmpeg_binary};
 use nitiscut_domain::{
-    DomainError, ExportPreset, ExportReport, MediaExporter, OverlayContent, Timeline, VideoCodec,
+    DomainError, ExportPreset, ExportReport, MediaExporter, OverlayContent, Timeline, VideoClip,
+    VideoCodec,
 };
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+const FILTER_COMPLEX_CHUNK_SIZE: usize = 12;
+
+/// Technical metadata probed from a media file via `ffprobe` to validate `-c copy` safety.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MediaStreamInfo {
+    /// Video frame width in pixels.
+    pub width: u32,
+    /// Video frame height in pixels.
+    pub height: u32,
+    /// Video frame rate (frames per second).
+    pub fps: f64,
+    /// Lowercase video codec name (e.g. `"h264"`, `"hevc"`).
+    pub codec_name: String,
+    /// Whether the file contains at least one audio stream.
+    pub has_audio: bool,
+}
+
+/// Probes video stream geometry/codec/FPS and audio presence in a single `ffprobe` call.
+#[must_use]
+pub fn probe_media_stream_info(path: &Path) -> Option<MediaStreamInfo> {
+    if !path.is_file() {
+        return None;
+    }
+    let output = ffprobe_command()
+        .args([
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type,codec_name,width,height,r_frame_rate",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut video_info: Option<(String, u32, u32, f64)> = None;
+    let mut has_audio = false;
+
+    for line in stdout.lines() {
+        let parts: Vec<&str> = line.split(',').map(str::trim).collect();
+        // ffprobe csv order follows stream entry order: codec_name, codec_type, width, height, r_frame_rate
+        // However, depending on ffprobe version, codec_type may appear at index 0 or 1.
+        let is_audio = parts.contains(&"audio");
+        let is_video = parts.contains(&"video");
+        if is_audio {
+            has_audio = true;
+            continue;
+        }
+        if is_video && video_info.is_none() {
+            let codec_name = parts
+                .iter()
+                .find(|p| {
+                    **p != "video" && !p.is_empty() && p.parse::<u32>().is_err() && !p.contains('/')
+                })
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            let dims: Vec<u32> = parts
+                .iter()
+                .filter_map(|p| p.parse::<u32>().ok())
+                .filter(|v| *v >= 64)
+                .collect();
+            let fps = parts
+                .iter()
+                .find_map(|p| parse_frame_rate(p))
+                .unwrap_or(0.0);
+            if dims.len() >= 2 && fps > 0.0 && !codec_name.is_empty() {
+                video_info = Some((codec_name, dims[0], dims[1], fps));
+            }
+        }
+    }
+
+    let (codec_name, width, height, fps) = video_info?;
+    Some(MediaStreamInfo {
+        width,
+        height,
+        fps,
+        codec_name,
+        has_audio,
+    })
+}
+
+fn parse_frame_rate(raw: &str) -> Option<f64> {
+    if let Some((num_s, den_s)) = raw.split_once('/') {
+        let num: f64 = num_s.parse().ok()?;
+        let den: f64 = den_s.parse().ok()?;
+        if den > 0.0 && num > 0.0 {
+            return Some(num / den);
+        }
+        return None;
+    }
+    let val: f64 = raw.parse().ok()?;
+    (val > 0.0).then_some(val)
+}
+
+fn can_safely_stream_copy(
+    clips: &[VideoClip],
+    preset: &ExportPreset,
+    probes: &HashMap<PathBuf, Option<MediaStreamInfo>>,
+) -> bool {
+    let expected_codec = match preset.video_codec {
+        VideoCodec::H264 => "h264",
+        VideoCodec::Hevc => "hevc",
+    };
+
+    let mut reference: Option<&MediaStreamInfo> = None;
+    for clip in clips {
+        let Some(Some(info)) = probes.get(&clip.source_path) else {
+            return false;
+        };
+        if info.width != preset.width || info.height != preset.height {
+            return false;
+        }
+        if (info.fps - f64::from(preset.fps)).abs() > 1.5 {
+            return false;
+        }
+        if info.codec_name != expected_codec {
+            return false;
+        }
+        if let Some(first) = reference {
+            if first.width != info.width
+                || first.height != info.height
+                || first.codec_name != info.codec_name
+                || first.has_audio != info.has_audio
+                || (first.fps - info.fps).abs() > 1.0
+            {
+                return false;
+            }
+        } else {
+            reference = Some(info);
+        }
+    }
+    reference.is_some()
+}
 
 /// Strategy chosen automatically by the export planner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +251,21 @@ fn escape_drawtext(input: &str) -> String {
         .replace('\\', "\\\\")
         .replace(':', "\\:")
         .replace('\'', "\\'")
+        .replace('%', "\\%")
+}
+
+#[cfg(target_os = "windows")]
+fn default_drawtext_font_clause() -> String {
+    let arial = Path::new("C:/Windows/Fonts/arial.ttf");
+    if arial.is_file() {
+        return "fontfile='C\\:/Windows/Fonts/arial.ttf':".to_owned();
+    }
+    String::new()
+}
+
+#[cfg(not(target_os = "windows"))]
+fn default_drawtext_font_clause() -> String {
+    String::new()
 }
 
 fn build_stream_copy_plan(timeline: &Timeline, output_path: &Path) -> ExportPlan {
@@ -180,17 +336,13 @@ fn build_filter_complex_plan(
 
     // 1. Base magnetic track clips (RF01, RF05, RF06)
     let clips = timeline.base_track.clips();
+    let base_visible = timeline.base_track.visible;
     let mut concat_inputs = String::new();
 
     for (idx, clip) in clips.iter().enumerate() {
-        let input_idx = next_input_idx;
-        next_input_idx += 1;
-
-        args.push("-i".to_owned());
-        args.push(clip.source_path.to_string_lossy().into_owned());
-
         let start_s = format_seconds(clip.in_ms());
-        let end_s = format_seconds(clip.out_ms());
+        let source_dur_s = format_seconds(clip.source_duration_ms().max(40));
+        let eff_dur_s = format_seconds(clip.effective_duration_ms().max(40));
         let speed = clip.speed.value();
         let zoom = clip.crop.zoom();
         let out_w = preset.width;
@@ -199,27 +351,52 @@ fn build_filter_complex_plan(
         let scaled_h = ((f64::from(out_h) * f64::from(zoom)).round() as u32).max(out_h);
         let pan_x_frac = (f64::from(clip.crop.pan_x()) + 1.0) * 0.5;
         let pan_y_frac = (f64::from(clip.crop.pan_y()) + 1.0) * 0.5;
+        let has_audio = clip_has_audio.get(idx).copied().unwrap_or(true);
 
-        // Video chain: trim -> reset pts -> speed -> scale (with aspect cover + zoom) -> crop -> fps
-        filter_parts.push(format!(
-            "[{input_idx}:v]trim=start={start_s}:end={end_s},setpts=(PTS-STARTPTS)/{speed:.3},\
-             scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=increase,\
-             crop={out_w}:{out_h}:(iw-{out_w})*{pan_x_frac:.3}:(ih-{out_h})*{pan_y_frac:.3},\
-             fps={fps},setsar=1[v{idx}]",
-            fps = preset.fps
-        ));
+        // Open source with input seeking (-ss / -t BEFORE -i) so long 3h+ videos jump directly
+        // to the clip segment instead of decoding from 0.000s.
+        let input_idx = if base_visible || has_audio {
+            let i = next_input_idx;
+            next_input_idx += 1;
+            args.push("-ss".to_owned());
+            args.push(start_s.clone());
+            args.push("-t".to_owned());
+            args.push(source_dur_s.clone());
+            args.push("-i".to_owned());
+            args.push(clip.source_path.to_string_lossy().into_owned());
+            Some(i)
+        } else {
+            None
+        };
+
+        // Video chain: hidden base track renders solid black canvas while keeping timing intact
+        if base_visible {
+            if let Some(i) = input_idx {
+                filter_parts.push(format!(
+                    "[{i}:v]setpts=(PTS-STARTPTS)/{speed:.3},\
+                     scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=increase,\
+                     crop={out_w}:{out_h}:(iw-{out_w})*{pan_x_frac:.3}:(ih-{out_h})*{pan_y_frac:.3},\
+                     fps={fps},setsar=1[v{idx}]",
+                    fps = preset.fps
+                ));
+            }
+        } else {
+            filter_parts.push(format!(
+                "color=c=black:s={out_w}x{out_h}:r={fps}:d={eff_dur_s},setsar=1[v{idx}]",
+                fps = preset.fps
+            ));
+        }
 
         // Audio chain: real audio stream if present, otherwise synthesized silence matching effective duration
-        let has_audio = clip_has_audio.get(idx).copied().unwrap_or(true);
         if has_audio {
-            let gain = if clip.muted { 0.0 } else { clip.volume.value() };
-            let atempo = build_atempo_chain(speed);
-            filter_parts.push(format!(
-                "[{input_idx}:a]atrim=start={start_s}:end={end_s},asetpts=PTS-STARTPTS,\
-                 {atempo},volume={gain:.3}[a{idx}]"
-            ));
+            if let Some(i) = input_idx {
+                let gain = if clip.muted { 0.0 } else { clip.volume.value() };
+                let atempo = build_atempo_chain(speed);
+                filter_parts.push(format!(
+                    "[{i}:a]asetpts=PTS-STARTPTS,{atempo},volume={gain:.3}[a{idx}]"
+                ));
+            }
         } else {
-            let eff_dur_s = format_seconds(clip.effective_duration_ms().max(100));
             filter_parts.push(format!(
                 "anullsrc=channel_layout=stereo:sample_rate=48000,atrim=duration={eff_dur_s},asetpts=PTS-STARTPTS[a{idx}]"
             ));
@@ -252,9 +429,15 @@ fn build_filter_complex_plan(
             match &item.content {
                 OverlayContent::Text { text, font_size_px } => {
                     let escaped = escape_drawtext(text);
+                    let scaled_font =
+                        ((*font_size_px as f32) * scale).round().clamp(12.0, 240.0) as u32;
+                    let font_clause = default_drawtext_font_clause();
                     filter_parts.push(format!(
-                        "[{current_video_pad}]drawtext=text='{escaped}':fontsize={font_size_px}:\
-                         fontcolor=white:x=(w-text_w)*{x_norm:.3}:y=(h-text_h)*{y_norm:.3}:\
+                        "[{current_video_pad}]drawtext=text='{escaped}':{font_clause}\
+                         fontsize={scaled_font}:fontcolor=white:borderw=2:bordercolor=black@0.85:\
+                         shadowcolor=black@0.65:shadowx=2:shadowy=2:\
+                         box=1:boxcolor=black@0.42:boxborderw=8:\
+                         x=(w-text_w)*{x_norm:.3}:y=(h-text_h)*{y_norm:.3}:\
                          enable='between(t,{start_s},{end_s})'[{next_pad}]"
                     ));
                 }
@@ -282,15 +465,18 @@ fn build_filter_complex_plan(
                 } => {
                     let input_idx = next_input_idx;
                     next_input_idx += 1;
+                    let pip_in = format_seconds(*in_ms);
+                    let pip_dur = format_seconds(out_ms.saturating_sub(*in_ms).max(40));
+                    args.push("-ss".to_owned());
+                    args.push(pip_in);
+                    args.push("-t".to_owned());
+                    args.push(pip_dur);
                     args.push("-i".to_owned());
                     args.push(source_path.to_string_lossy().into_owned());
 
-                    let pip_in = format_seconds(*in_ms);
-                    let pip_out = format_seconds(*out_ms);
                     let scaled_pad = format!("ov_src{overlay_counter}");
                     filter_parts.push(format!(
-                        "[{input_idx}:v]trim=start={pip_in}:end={pip_out},\
-                         setpts=PTS-STARTPTS+{start_s}/TB,\
+                        "[{input_idx}:v]setpts=PTS-STARTPTS+{start_s}/TB,\
                          scale=iw*{scale:.3}:ih*{scale:.3}[{scaled_pad}]"
                     ));
                     filter_parts.push(format!(
@@ -391,7 +577,8 @@ impl FfmpegExporter {
     }
 
     /// Executes an export with real-time progress reporting (`0.0..=1.0`), cooperative cancellation,
-    /// automatic silent-audio fallback for video-only clips, and captured FFmpeg error diagnostics.
+    /// automatic silent-audio fallback for video-only clips, stream-copy safety validation,
+    /// chunked rendering for long timelines with many cuts, and captured FFmpeg error diagnostics.
     pub fn export_with_progress<F>(
         &self,
         timeline: &Timeline,
@@ -403,16 +590,265 @@ impl FfmpegExporter {
     where
         F: FnMut(f32),
     {
+        if timeline.base_track.is_empty() {
+            return Err(DomainError::EmptyTimeline);
+        }
+
+        // Probe each unique source file once instead of N times across many cuts.
+        let mut probe_cache: HashMap<PathBuf, Option<MediaStreamInfo>> = HashMap::new();
+        for clip in timeline.base_track.clips() {
+            probe_cache
+                .entry(clip.source_path.clone())
+                .or_insert_with(|| probe_media_stream_info(&clip.source_path));
+        }
+
         let clip_has_audio: Vec<bool> = timeline
             .base_track
             .clips()
             .iter()
-            .map(|c| probe_has_audio_stream(&c.source_path))
+            .map(|c| {
+                probe_cache
+                    .get(&c.source_path)
+                    .and_then(|info| info.as_ref().map(|i| i.has_audio))
+                    .unwrap_or_else(|| probe_has_audio_stream(&c.source_path))
+            })
             .collect();
 
-        let mut plan =
-            build_export_plan_with_audio_flags(timeline, preset, output_path, &clip_has_audio)?;
+        let wants_stream_copy = timeline.can_export_with_stream_copy(preset);
+        let safe_stream_copy = wants_stream_copy
+            && can_safely_stream_copy(timeline.base_track.clips(), preset, &probe_cache);
+
+        if wants_stream_copy && !safe_stream_copy {
+            tracing::info!(
+                "stream copy skipped: source clips do not match preset geometry/FPS/codec or are heterogeneous; falling back to filter_complex"
+            );
+        }
+
+        // For long timelines with many cuts in FilterComplex mode, render the base track in
+        // bounded chunks so FFmpeg never opens dozens of simultaneous decoders or exhausts RAM.
+        if !safe_stream_copy && timeline.base_track.len() > FILTER_COMPLEX_CHUNK_SIZE {
+            return self.export_chunked_filter_complex(
+                timeline,
+                preset,
+                output_path,
+                &clip_has_audio,
+                cancel,
+                on_progress,
+            );
+        }
+
+        let plan = if safe_stream_copy {
+            build_stream_copy_plan(timeline, output_path)
+        } else {
+            build_filter_complex_plan(timeline, preset, output_path, &clip_has_audio)
+        };
+
+        self.run_export_plan(
+            plan,
+            timeline.total_duration_ms(),
+            output_path,
+            cancel,
+            &mut on_progress,
+        )?;
+
+        on_progress(1.0);
+        Ok(ExportReport {
+            output_path: output_path.to_path_buf(),
+            used_stream_copy: safe_stream_copy,
+            duration_ms: timeline.total_duration_ms(),
+        })
+    }
+
+    fn export_chunked_filter_complex<F>(
+        &self,
+        timeline: &Timeline,
+        preset: &ExportPreset,
+        output_path: &Path,
+        clip_has_audio: &[bool],
+        cancel: &AtomicBool,
+        mut on_progress: F,
+    ) -> Result<ExportReport, DomainError>
+    where
+        F: FnMut(f32),
+    {
+        let clips = timeline.base_track.clips();
+        let has_overlays_or_ext_audio = timeline
+            .overlay_layers_bottom_to_top()
+            .iter()
+            .any(|l| l.visible && !l.is_empty())
+            || !timeline.audio_track.is_empty();
+
+        let chunk_count = clips.len().div_ceil(FILTER_COMPLEX_CHUNK_SIZE);
+        let base_weight = if has_overlays_or_ext_audio {
+            0.70_f32
+        } else {
+            0.94_f32
+        };
+        let mut chunk_paths: Vec<PathBuf> = Vec::with_capacity(chunk_count);
+
+        let cleanup = |paths: &[PathBuf], extra: Option<&Path>| {
+            for p in paths {
+                let _ = std::fs::remove_file(p);
+            }
+            if let Some(e) = extra {
+                let _ = std::fs::remove_file(e);
+            }
+        };
+
+        for (chunk_idx, clip_chunk) in clips.chunks(FILTER_COMPLEX_CHUNK_SIZE).enumerate() {
+            if cancel.load(Ordering::Acquire) {
+                cleanup(&chunk_paths, None);
+                return Err(DomainError::PortFailure(
+                    "Exportação cancelada pelo usuário.".to_owned(),
+                ));
+            }
+
+            let start_i = chunk_idx * FILTER_COMPLEX_CHUNK_SIZE;
+            let end_i = (start_i + clip_chunk.len()).min(clip_has_audio.len());
+            let chunk_audio_flags = &clip_has_audio[start_i..end_i];
+
+            let mut sub_tl = Timeline::new();
+            sub_tl.base_track.visible = timeline.base_track.visible;
+            for c in clip_chunk {
+                sub_tl.base_track.append_clip(c.clone());
+            }
+
+            let chunk_path =
+                output_path.with_extension(format!("nitiscut_chunk_{chunk_idx:03}.mp4"));
+            let chunk_plan =
+                build_filter_complex_plan(&sub_tl, preset, &chunk_path, chunk_audio_flags);
+
+            let chunk_base = (chunk_idx as f32 / chunk_count as f32) * base_weight;
+            let chunk_span = base_weight / chunk_count as f32;
+            let mut chunk_cb = |p: f32| {
+                on_progress((chunk_base + p * chunk_span).clamp(0.0, 0.99));
+            };
+
+            if let Err(err) = self.run_export_plan(
+                chunk_plan,
+                sub_tl.total_duration_ms(),
+                &chunk_path,
+                cancel,
+                &mut chunk_cb,
+            ) {
+                cleanup(&chunk_paths, Some(&chunk_path));
+                return Err(err);
+            }
+            chunk_paths.push(chunk_path);
+        }
+
+        // Concatenate rendered chunks losslessly with -f concat -c copy
+        let merged_base_path = if has_overlays_or_ext_audio {
+            output_path.with_extension("nitiscut_base_merged.mp4")
+        } else {
+            output_path.to_path_buf()
+        };
+
+        let mut concat_tl = Timeline::new();
+        for p in &chunk_paths {
+            if let Ok(c) = VideoClip::new(p.clone(), 0, 1_000) {
+                concat_tl.base_track.append_clip(c);
+            }
+        }
+        // Build direct concat manifest without inpoint/outpoint so full chunks are joined cleanly
+        let mut manifest = String::new();
+        for p in &chunk_paths {
+            let escaped = p.to_string_lossy().replace('\'', "'\\''");
+            let _ = writeln!(manifest, "file '{escaped}'");
+        }
+        let concat_plan = ExportPlan {
+            strategy: ExportStrategy::StreamCopy,
+            args: vec![
+                "-y".to_owned(),
+                "-f".to_owned(),
+                "concat".to_owned(),
+                "-safe".to_owned(),
+                "0".to_owned(),
+                "-i".to_owned(),
+                "concat_list.txt".to_owned(),
+                "-c".to_owned(),
+                "copy".to_owned(),
+                "-movflags".to_owned(),
+                "+faststart".to_owned(),
+                merged_base_path.to_string_lossy().into_owned(),
+            ],
+            concat_manifest: Some(manifest),
+        };
+
+        let mut concat_cb = |p: f32| {
+            let target = if has_overlays_or_ext_audio {
+                0.75
+            } else {
+                0.99
+            };
+            on_progress((base_weight + p * (target - base_weight)).clamp(0.0, 0.99));
+        };
+        if let Err(err) = self.run_export_plan(
+            concat_plan,
+            timeline.total_duration_ms(),
+            &merged_base_path,
+            cancel,
+            &mut concat_cb,
+        ) {
+            cleanup(
+                &chunk_paths,
+                has_overlays_or_ext_audio.then_some(merged_base_path.as_path()),
+            );
+            return Err(err);
+        }
+
+        // Remove individual chunks as soon as merged base exists
+        cleanup(&chunk_paths, None);
+
+        if has_overlays_or_ext_audio {
+            let mut final_tl = Timeline::new();
+            let total_ms = timeline.total_duration_ms().max(100);
+            if let Ok(base_clip) = VideoClip::new(merged_base_path.clone(), 0, total_ms) {
+                final_tl.base_track.append_clip(base_clip);
+            }
+            for layer in timeline.overlay_layers_bottom_to_top() {
+                if !layer.visible {
+                    continue;
+                }
+                for item in layer.items() {
+                    final_tl.add_overlay_on_new_layer(&layer.name, item.clone());
+                }
+            }
+            for audio in timeline.audio_track.clips() {
+                final_tl.audio_track.add_clip(audio.clone());
+            }
+
+            let final_plan = build_filter_complex_plan(&final_tl, preset, output_path, &[true]);
+            let mut final_cb = |p: f32| {
+                on_progress((0.75 + p * 0.24).clamp(0.0, 0.99));
+            };
+            let res =
+                self.run_export_plan(final_plan, total_ms, output_path, cancel, &mut final_cb);
+            let _ = std::fs::remove_file(&merged_base_path);
+            res?;
+        }
+
+        on_progress(1.0);
+        Ok(ExportReport {
+            output_path: output_path.to_path_buf(),
+            used_stream_copy: false,
+            duration_ms: timeline.total_duration_ms(),
+        })
+    }
+
+    fn run_export_plan<F>(
+        &self,
+        mut plan: ExportPlan,
+        total_duration_ms: u64,
+        output_path: &Path,
+        cancel: &AtomicBool,
+        on_progress: &mut F,
+    ) -> Result<(), DomainError>
+    where
+        F: FnMut(f32),
+    {
         let mut temp_manifest: Option<PathBuf> = None;
+        let mut temp_filter_script: Option<PathBuf> = None;
 
         if let Some(manifest) = &plan.concat_manifest {
             let manifest_path = output_path.with_extension("nitiscut_concat.txt");
@@ -426,6 +862,18 @@ impl FfmpegExporter {
                 *arg = manifest_path.to_string_lossy().into_owned();
             }
             temp_manifest = Some(manifest_path);
+        }
+
+        // Write filter_complex graph to a temporary script file to avoid Windows CLI length limits
+        if let Some(fc_pos) = plan.args.iter().position(|a| a == "-filter_complex") {
+            if let Some(graph) = plan.args.get(fc_pos + 1).cloned() {
+                let script_path = output_path.with_extension("nitiscut_fc.txt");
+                if std::fs::write(&script_path, &graph).is_ok() {
+                    plan.args[fc_pos] = "-filter_complex_script".to_owned();
+                    plan.args[fc_pos + 1] = script_path.to_string_lossy().into_owned();
+                    temp_filter_script = Some(script_path);
+                }
+            }
         }
 
         let mut exec_args = vec![
@@ -448,7 +896,15 @@ impl FfmpegExporter {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|err| DomainError::PortFailure(format!("failed to spawn ffmpeg: {err}")))?;
+            .map_err(|err| {
+                if let Some(path) = &temp_manifest {
+                    let _ = std::fs::remove_file(path);
+                }
+                if let Some(path) = &temp_filter_script {
+                    let _ = std::fs::remove_file(path);
+                }
+                DomainError::PortFailure(format!("failed to spawn ffmpeg: {err}"))
+            })?;
 
         let stderr_handle = child.stderr.take().map(|mut err_pipe| {
             std::thread::spawn(move || {
@@ -458,7 +914,7 @@ impl FfmpegExporter {
             })
         });
 
-        let total_us = (timeline.total_duration_ms().max(1) as f64) * 1_000.0;
+        let total_us = (total_duration_ms.max(1) as f64) * 1_000.0;
         let mut was_cancelled = false;
 
         if let Some(stdout) = child.stdout.take() {
@@ -493,6 +949,9 @@ impl FfmpegExporter {
         if let Some(path) = temp_manifest {
             let _ = std::fs::remove_file(path);
         }
+        if let Some(path) = temp_filter_script {
+            let _ = std::fs::remove_file(path);
+        }
 
         if was_cancelled || cancel.load(Ordering::Acquire) {
             let _ = std::fs::remove_file(output_path);
@@ -514,12 +973,7 @@ impl FfmpegExporter {
             )));
         }
 
-        on_progress(1.0);
-        Ok(ExportReport {
-            output_path: output_path.to_path_buf(),
-            used_stream_copy: plan.strategy == ExportStrategy::StreamCopy,
-            duration_ms: timeline.total_duration_ms(),
-        })
+        Ok(())
     }
 }
 

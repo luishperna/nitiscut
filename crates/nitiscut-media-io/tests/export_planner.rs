@@ -140,3 +140,69 @@ fn builds_four_stage_atempo_chain_for_16x_speed() {
     let fc = &plan.args[fc_idx + 1];
     assert!(fc.contains("atempo=2.000,atempo=2.000,atempo=2.000,atempo=2.000"));
 }
+
+#[test]
+fn uses_input_seeking_before_input_and_respects_hidden_layers() {
+    let mut timeline = Timeline::new();
+    let id = timeline
+        .base_track
+        .append_clip(clip("long_3h.mp4", 7_200_000, 7_210_000));
+    timeline.base_track.clip_mut(id).unwrap().speed = PlaybackSpeed::new(2.0).unwrap();
+
+    // Hidden overlay must NOT appear in exported filter graph
+    let hidden_ov = OverlayItem::new(
+        0,
+        2_000,
+        OverlayPosition::centered(),
+        OverlayContent::Text {
+            text: "Secret Hidden".to_owned(),
+            font_size_px: 40,
+        },
+    )
+    .unwrap();
+    timeline.add_overlay_on_new_layer("Hidden Layer", hidden_ov);
+    timeline.overlay_layers_bottom_to_top_mut()[0].visible = false;
+
+    let plan = build_export_plan(
+        &timeline,
+        &ExportPreset::youtube_1080p_30(),
+        Path::new("out.mp4"),
+    )
+    .unwrap();
+
+    assert_eq!(plan.strategy, ExportStrategy::FilterComplex);
+    let ss_idx = plan
+        .args
+        .iter()
+        .position(|a| a == "-ss")
+        .expect("-ss before -i");
+    let i_idx = plan.args.iter().position(|a| a == "-i").expect("-i");
+    assert!(
+        ss_idx < i_idx,
+        "-ss must come before -i for fast input seeking"
+    );
+    assert_eq!(plan.args[ss_idx + 1], "7200.000");
+
+    let fc_idx = plan
+        .args
+        .iter()
+        .position(|a| a == "-filter_complex")
+        .unwrap();
+    let fc = &plan.args[fc_idx + 1];
+    assert!(!fc.contains("Secret Hidden"));
+
+    // Hiding the base track must render black canvas instead of base video
+    timeline.base_track.visible = false;
+    let hidden_base_plan = build_export_plan(
+        &timeline,
+        &ExportPreset::youtube_1080p_30(),
+        Path::new("out_black.mp4"),
+    )
+    .unwrap();
+    let fc_idx2 = hidden_base_plan
+        .args
+        .iter()
+        .position(|a| a == "-filter_complex")
+        .unwrap();
+    assert!(hidden_base_plan.args[fc_idx2 + 1].contains("color=c=black"));
+}
