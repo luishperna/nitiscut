@@ -6,13 +6,15 @@
 //! - Continuous multi-take motion recording inside folder-based projects (`takes/take_NNN.mp4`).
 //! - Real-time FFmpeg editor playback & frame scrubbing.
 
+use crate::audio_player::ActiveAudioPlayer;
+use crate::media_cache::{load_cached_rgb_buffer, probe_mp4_metadata_fast, save_cached_rgb_buffer};
 use crossbeam_channel::{bounded, select, Receiver, Sender};
 use nitiscut_capture::{CpalAudioSource, FrameFanOut, NokhwaVideoSource};
 use nitiscut_domain::{
-    AudioClip, AudioSource, CaptureProfile, DomainEvent, FrameAnalyzer, MediaExporter,
-    MediaRecorder, MotionConfig, MotionState, OverlayContent, OverlayItem, OverlayPosition,
-    PixelFormat, ProjectSummary, ProjectWorkspace, TimecodeMs, Timeline, VideoClip, VideoSource,
-    VoiceoverRecorder,
+    AspectRatio, AudioClip, AudioSource, CaptureProfile, CropFrame, DomainEvent, FrameAnalyzer,
+    MediaExporter, MediaRecorder, MotionConfig, MotionState, OverlayContent, OverlayItem,
+    OverlayPosition, PixelFormat, ProjectSummary, ProjectWorkspace, TimecodeMs, Timeline,
+    VideoClip, VideoSource, VoiceoverRecorder,
 };
 use nitiscut_editor::EditorSession;
 use nitiscut_media_io::{CpalVoiceoverRecorder, FfmpegExporter, FfmpegRecorder};
@@ -23,19 +25,22 @@ use nitiscut_ui::{
     register_clip_filmstrip, register_pip_frame, sync_editor_ui, update_pip_viewport_frame,
     CameraProfileItem, MainWindow, ProjectCardItem,
 };
-use slint::{Image, ModelRc, Rgb8Pixel, SharedPixelBuffer, SharedString, VecModel, Weak};
+use slint::{Image, Model, ModelRc, Rgb8Pixel, SharedPixelBuffer, SharedString, VecModel, Weak};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const EDITOR_PREVIEW_W: u32 = 960;
 const EDITOR_PREVIEW_H: u32 = 540;
+const EDITOR_REELS_W: u32 = 304;
+const EDITOR_REELS_H: u32 = 540;
 const EDITOR_PLAYBACK_FPS: u64 = 24;
 const PIP_PREVIEW_W: u32 = 320;
 const PIP_PREVIEW_H: u32 = 180;
@@ -44,6 +49,10 @@ const FILMSTRIP_TILE_H: u32 = 64;
 const FILMSTRIP_TILES: u32 = 5;
 const PROJECT_THUMB_W: u32 = 480;
 const PROJECT_THUMB_H: u32 = 270;
+const BG_MEDIA_WORKERS: usize = 4;
+
+type SharedProjectThumbCache =
+    Arc<Mutex<HashMap<PathBuf, (Option<SharedPixelBuffer<Rgb8Pixel>>, String)>>>;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ScannedProject {
@@ -100,6 +109,17 @@ pub enum BackendUiEvent {
         root_dir: PathBuf,
         projects: Vec<(usize, ScannedProject)>,
     },
+    /// A single project card's thumbnail & resolution finished decoding in the background.
+    ProjectThumbnailReady {
+        folder_name: String,
+        resolution_label: String,
+        thumbnail: Option<SharedPixelBuffer<Rgb8Pixel>>,
+    },
+    /// A single timeline clip's filmstrip finished decoding in the background after instant open.
+    ClipFilmstripReady {
+        path: PathBuf,
+        filmstrip: SharedPixelBuffer<Rgb8Pixel>,
+    },
     /// Hardware camera profiles discovered directly from the connected camera.
     CameraProfilesDiscovered {
         profiles: Vec<CaptureProfile>,
@@ -117,15 +137,27 @@ pub enum BackendUiEvent {
 pub struct AppRuntime {
     shutdown: Arc<AtomicBool>,
     workers: Vec<JoinHandle<()>>,
+    playback_cursor_ms: Arc<AtomicU64>,
+    playback_cursor_dirty: Arc<AtomicBool>,
 }
 
 impl AppRuntime {
+    /// Returns shared atomic handles for syncing the player's live playhead back to `EditorSession`.
+    pub fn playback_cursor_handles(&self) -> (Arc<AtomicU64>, Arc<AtomicBool>) {
+        (
+            Arc::clone(&self.playback_cursor_ms),
+            Arc::clone(&self.playback_cursor_dirty),
+        )
+    }
+
     /// Starts all background media threads (with camera OFF initially) and returns command channels.
     pub fn start(
         window_weak: Weak<MainWindow>,
         backend_event_tx: Sender<BackendUiEvent>,
     ) -> anyhow::Result<(Self, Sender<RecordCommand>, Sender<ExportCommand>)> {
         let shutdown = Arc::new(AtomicBool::new(false));
+        let playback_cursor_ms = Arc::new(AtomicU64::new(0));
+        let playback_cursor_dirty = Arc::new(AtomicBool::new(false));
         let (record_cmd_tx, record_cmd_rx) = bounded::<RecordCommand>(32);
         let (export_cmd_tx, export_cmd_rx) = bounded::<ExportCommand>(16);
         let (fanout, receivers) = FrameFanOut::with_default_capacities();
@@ -208,10 +240,19 @@ impl AppRuntime {
             let weak = window_weak.clone();
             let stop = Arc::clone(&shutdown);
             let playing_flag = Arc::clone(&editor_playing);
+            let cursor_ms_atomic = Arc::clone(&playback_cursor_ms);
+            let cursor_dirty_atomic = Arc::clone(&playback_cursor_dirty);
             let handle = thread::Builder::new()
                 .name("nitiscut-editor-player".to_owned())
                 .spawn(move || {
-                    run_editor_player(weak, stop, playing_flag, player_rx);
+                    run_editor_player(
+                        weak,
+                        stop,
+                        playing_flag,
+                        cursor_ms_atomic,
+                        cursor_dirty_atomic,
+                        player_rx,
+                    );
                 })?;
             workers.push(handle);
         }
@@ -241,7 +282,16 @@ impl AppRuntime {
         // Trigger initial scan of saved projects for the Projects Hub landing screen
         let _ = export_cmd_tx.try_send(ExportCommand::RefreshProjects);
 
-        Ok((Self { shutdown, workers }, record_cmd_tx, export_cmd_tx))
+        Ok((
+            Self {
+                shutdown,
+                workers,
+                playback_cursor_ms,
+                playback_cursor_dirty,
+            },
+            record_cmd_tx,
+            export_cmd_tx,
+        ))
     }
 
     /// Signals all background threads to shut down cleanly.
@@ -349,6 +399,11 @@ fn format_relative_time(modified: std::time::SystemTime) -> String {
 }
 
 fn probe_video_resolution(path: &Path) -> Option<(u32, u32)> {
+    if let Some(meta) = probe_mp4_metadata_fast(path) {
+        if let Some(res) = meta.resolution {
+            return Some(res);
+        }
+    }
     let out = Command::new("ffprobe")
         .args([
             "-v",
@@ -378,6 +433,10 @@ fn probe_video_resolution(path: &Path) -> Option<(u32, u32)> {
 }
 
 fn extract_project_thumbnail(path: &Path, w: u32, h: u32) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
+    if let Some(cached) = load_cached_rgb_buffer(path, "project_thumb", w, h) {
+        return Some(cached);
+    }
+
     let vf = format!("scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}");
     let out = Command::new("ffmpeg")
         .args(["-v", "error", "-i"])
@@ -404,16 +463,15 @@ fn extract_project_thumbnail(path: &Path, w: u32, h: u32) -> Option<SharedPixelB
     if !out.status.success() || out.stdout.len() < expected {
         return None;
     }
-    Some(SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
-        &out.stdout[..expected],
-        w,
-        h,
-    ))
+    let buf = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(&out.stdout[..expected], w, h);
+    save_cached_rgb_buffer(path, "project_thumb", &buf);
+    Some(buf)
 }
 
 fn scan_saved_projects_fast(
     root_dir: &Path,
     existing: &[ScannedProject],
+    shared_thumbs: &SharedProjectThumbCache,
 ) -> (Vec<ScannedProject>, Vec<(PathBuf, PathBuf)>) {
     let _ = std::fs::create_dir_all(root_dir);
     let Ok(entries) = std::fs::read_dir(root_dir) else {
@@ -433,15 +491,55 @@ fn scan_saved_projects_fast(
             let takes = list_project_takes(&ws);
             let take_count = takes.len();
 
-            // Reuse cached thumbnail & resolution when the project folder and take count match
-            let cached = existing
+            // 1. Reuse in-memory cached thumbnail & resolution when take count matches
+            let mem_cached = existing
                 .iter()
-                .find(|p| p.summary.root_dir == ws.root_dir && p.summary.take_count == take_count);
-            let (thumbnail, resolution_label, needs_probe) = match cached {
-                Some(prev) if prev.thumbnail.is_some() || take_count == 0 => {
-                    (prev.thumbnail.clone(), prev.resolution_label.clone(), None)
-                }
-                _ => (None, String::new(), takes.first().cloned()),
+                .find(|p| p.summary.root_dir == ws.root_dir && p.summary.take_count == take_count)
+                .filter(|prev| prev.thumbnail.is_some() || take_count == 0)
+                .map(|prev| (prev.thumbnail.clone(), prev.resolution_label.clone()));
+
+            let (thumbnail, resolution_label, needs_probe) = if let Some((thumb, res)) = mem_cached
+            {
+                (thumb, res, None)
+            } else if let Some(first_take) = takes.first() {
+                // 2. Fast-path (<1ms): read resolution from MP4 header & thumbnail from disk cache
+                let fast_res = probe_mp4_metadata_fast(first_take)
+                    .and_then(|m| m.resolution)
+                    .map(|(w, h)| format!("{w} × {h}"))
+                    .unwrap_or_default();
+                let disk_thumb = load_cached_rgb_buffer(
+                    first_take,
+                    "project_thumb",
+                    PROJECT_THUMB_W,
+                    PROJECT_THUMB_H,
+                );
+                let shared_hit = if disk_thumb.is_none() || fast_res.is_empty() {
+                    shared_thumbs
+                        .lock()
+                        .ok()
+                        .and_then(|map| map.get(&ws.root_dir).cloned())
+                } else {
+                    None
+                };
+
+                let thumb = disk_thumb.or_else(|| shared_hit.as_ref().and_then(|(t, _)| t.clone()));
+                let res = if !fast_res.is_empty() {
+                    fast_res
+                } else {
+                    shared_hit
+                        .as_ref()
+                        .map(|(_, r)| r.clone())
+                        .unwrap_or_default()
+                };
+
+                let pending = if thumb.is_none() || res.is_empty() {
+                    Some(first_take.clone())
+                } else {
+                    None
+                };
+                (thumb, res, pending)
+            } else {
+                (None, String::new(), None)
             };
 
             projects_with_time.push((
@@ -559,6 +657,11 @@ fn next_default_project_name(projects_root: &Path) -> String {
 }
 
 fn probe_video_duration_ms(path: &Path) -> Option<u64> {
+    if let Some(meta) = probe_mp4_metadata_fast(path) {
+        if let Some(dur) = meta.duration_ms {
+            return Some(dur);
+        }
+    }
     let out = Command::new("ffprobe")
         .args([
             "-v",
@@ -632,23 +735,79 @@ fn extract_video_preview_frame_at(
 }
 
 fn extract_clip_filmstrip(path: &Path, duration_ms: u64) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
-    let first = extract_video_preview_frame_at(path, 0, FILMSTRIP_TILE_W, FILMSTRIP_TILE_H)?;
-    let mut tiles: Vec<SharedPixelBuffer<Rgb8Pixel>> = Vec::with_capacity(FILMSTRIP_TILES as usize);
-    tiles.push(first.clone());
-    for i in 1..FILMSTRIP_TILES {
-        let ts = (duration_ms.saturating_mul(u64::from(i))) / u64::from(FILMSTRIP_TILES);
-        let tile = extract_video_preview_frame_at(path, ts, FILMSTRIP_TILE_W, FILMSTRIP_TILE_H)
-            .unwrap_or_else(|| first.clone());
-        tiles.push(tile);
-    }
-
     let total_w = FILMSTRIP_TILE_W * FILMSTRIP_TILES;
     let total_h = FILMSTRIP_TILE_H;
-    let tile_row_bytes = (FILMSTRIP_TILE_W as usize) * 3;
-    let mut stitched = vec![0_u8; (total_w as usize) * (total_h as usize) * 3];
+    if let Some(cached) = load_cached_rgb_buffer(path, "clip_strip", total_w, total_h) {
+        return Some(cached);
+    }
 
-    for (tile_idx, tile) in tiles.iter().enumerate() {
-        let src = tile.as_bytes();
+    let expected = (total_w as usize) * (total_h as usize) * 3;
+    let max_seek_ms = duration_ms.saturating_sub(200);
+
+    // Single-process FFmpeg multi-seek + hstack: 5x faster than spawning 5 separate ffmpeg processes
+    if duration_ms >= 800 {
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args(["-v", "error"]);
+        for i in 0..FILMSTRIP_TILES {
+            let ts_ms = ((duration_ms.saturating_mul(u64::from(i))) / u64::from(FILMSTRIP_TILES))
+                .min(max_seek_ms);
+            let seek_secs = format!("{:.3}", ts_ms as f64 / 1000.0);
+            cmd.args(["-noaccurate_seek", "-ss", &seek_secs, "-i"])
+                .arg(path);
+        }
+
+        let mut filter = String::new();
+        for i in 0..FILMSTRIP_TILES {
+            filter.push_str(&format!(
+                "[{i}:v]scale={FILMSTRIP_TILE_W}:{FILMSTRIP_TILE_H}:force_original_aspect_ratio=decrease,\
+                 pad={FILMSTRIP_TILE_W}:{FILMSTRIP_TILE_H}:(ow-iw)/2:(oh-ih)/2:black,\
+                 trim=end_frame=1,setpts=PTS-STARTPTS[v{i}];"
+            ));
+        }
+        for i in 0..FILMSTRIP_TILES {
+            filter.push_str(&format!("[v{i}]"));
+        }
+        filter.push_str(&format!("hstack=inputs={FILMSTRIP_TILES}[out]"));
+
+        if let Ok(out) = cmd
+            .args([
+                "-filter_complex",
+                &filter,
+                "-map",
+                "[out]",
+                "-an",
+                "-sn",
+                "-dn",
+                "-frames:v",
+                "1",
+                "-sws_flags",
+                "fast_bilinear",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24",
+                "pipe:1",
+            ])
+            .output()
+        {
+            if out.status.success() && out.stdout.len() >= expected {
+                let buf = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
+                    &out.stdout[..expected],
+                    total_w,
+                    total_h,
+                );
+                save_cached_rgb_buffer(path, "clip_strip", &buf);
+                return Some(buf);
+            }
+        }
+    }
+
+    // Fast fallback for very short clips (<800ms) or single-keyframe streams: 1 single ffmpeg call
+    let first = extract_video_preview_frame_at(path, 0, FILMSTRIP_TILE_W, FILMSTRIP_TILE_H)?;
+    let tile_row_bytes = (FILMSTRIP_TILE_W as usize) * 3;
+    let mut stitched = vec![0_u8; expected];
+    let src = first.as_bytes();
+    for tile_idx in 0..(FILMSTRIP_TILES as usize) {
         for row in 0..(total_h as usize) {
             let src_start = row * tile_row_bytes;
             let dst_start = row * (total_w as usize) * 3 + tile_idx * tile_row_bytes;
@@ -657,9 +816,9 @@ fn extract_clip_filmstrip(path: &Path, duration_ms: u64) -> Option<SharedPixelBu
         }
     }
 
-    Some(SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
-        &stitched, total_w, total_h,
-    ))
+    let buf = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(&stitched, total_w, total_h);
+    save_cached_rgb_buffer(path, "clip_strip", &buf);
+    Some(buf)
 }
 
 fn active_pip_overlays_at(timeline: &Timeline, timeline_ms: u64) -> Vec<(i32, PathBuf, u64)> {
@@ -730,10 +889,92 @@ impl ActivePipStream {
     }
 }
 
-fn resolve_clip_at(
-    timeline: &Timeline,
-    timeline_ms: u64,
-) -> Option<(usize, PathBuf, u64, f32, u64)> {
+fn build_preview_crop_vf(crop: CropFrame) -> (u32, u32, String) {
+    let is_vertical = crop.aspect_ratio() == AspectRatio::Vertical9x16;
+    let (w, h) = if is_vertical {
+        (EDITOR_REELS_W, EDITOR_REELS_H)
+    } else {
+        (EDITOR_PREVIEW_W, EDITOR_PREVIEW_H)
+    };
+    let zoom = crop.zoom().max(1.0);
+
+    if !is_vertical && zoom <= 1.001 {
+        let vf = format!(
+            "scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black"
+        );
+        return (w, h, vf);
+    }
+
+    let scaled_w = ((w as f32 * zoom).round() as u32).max(w);
+    let scaled_h = ((h as f32 * zoom).round() as u32).max(h);
+    let pan_x = crop.pan_x().clamp(-1.0, 1.0);
+    let pan_y = crop.pan_y().clamp(-1.0, 1.0);
+    let vf = format!(
+        "scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=increase,\
+         crop={w}:{h}:max(0\\,min(iw-{w}\\,(iw-{w})/2+(iw-{w})/2*{pan_x:.3})):\
+         max(0\\,min(ih-{h}\\,(ih-{h})/2+(ih-{h})/2*{pan_y:.3}))"
+    );
+    (w, h, vf)
+}
+
+fn extract_video_preview_frame_with_vf(
+    path: &Path,
+    position_ms: u64,
+    w: u32,
+    h: u32,
+    vf: &str,
+) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
+    let seek_secs = format!("{:.3}", position_ms as f64 / 1000.0);
+    let out = Command::new("ffmpeg")
+        .args(["-v", "error", "-noaccurate_seek", "-ss", &seek_secs, "-i"])
+        .arg(path)
+        .args([
+            "-an",
+            "-sn",
+            "-dn",
+            "-frames:v",
+            "1",
+            "-sws_flags",
+            "fast_bilinear",
+            "-vf",
+            vf,
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "pipe:1",
+        ])
+        .output()
+        .ok()?;
+    let expected = (w as usize) * (h as usize) * 3;
+    if !out.status.success() || out.stdout.len() < expected {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        tracing::warn!(
+            path = %path.display(),
+            position_ms,
+            stderr = %stderr.trim(),
+            "failed extracting video preview frame via ffmpeg"
+        );
+        return None;
+    }
+    Some(SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
+        &out.stdout[..expected],
+        w,
+        h,
+    ))
+}
+
+struct ResolvedClip {
+    path: PathBuf,
+    source_ms: u64,
+    speed: f32,
+    clip_end_ms: u64,
+    crop: CropFrame,
+    muted: bool,
+    volume: f32,
+}
+
+fn resolve_clip_at(timeline: &Timeline, timeline_ms: u64) -> Option<ResolvedClip> {
     let placements = timeline.base_track.placements();
     let clips = timeline.base_track.clips();
     for (idx, (clip, p)) in clips.iter().zip(placements.iter()).enumerate() {
@@ -744,12 +985,34 @@ fn resolve_clip_at(
                 .in_ms()
                 .saturating_add(source_offset)
                 .min(clip.out_ms());
+            return Some(ResolvedClip {
+                path: clip.source_path.clone(),
+                source_ms,
+                speed: clip.speed.value(),
+                clip_end_ms: p.end_ms,
+                crop: clip.crop,
+                muted: clip.muted,
+                volume: clip.volume.value(),
+            });
+        }
+    }
+    None
+}
+
+fn active_audio_clip_at(
+    timeline: &Timeline,
+    timeline_ms: u64,
+) -> Option<(usize, PathBuf, u64, u64, f32)> {
+    for (idx, audio) in timeline.audio_track.clips().iter().enumerate() {
+        if !audio.muted && timeline_ms >= audio.start_ms && timeline_ms < audio.end_ms() {
+            let offset_ms = timeline_ms.saturating_sub(audio.start_ms);
+            let remaining_ms = audio.end_ms().saturating_sub(timeline_ms);
             return Some((
                 idx,
-                clip.source_path.clone(),
-                source_ms,
-                clip.speed.value(),
-                p.end_ms,
+                audio.source_path.clone(),
+                offset_ms,
+                remaining_ms,
+                audio.volume.value(),
             ));
         }
     }
@@ -777,9 +1040,10 @@ fn run_editor_player(
     weak: Weak<MainWindow>,
     stop: Arc<AtomicBool>,
     playing_flag: Arc<AtomicBool>,
+    playback_cursor_ms: Arc<AtomicU64>,
+    playback_cursor_dirty: Arc<AtomicBool>,
     rx: Receiver<PlayerCmd>,
 ) {
-    let frame_bytes = (EDITOR_PREVIEW_W as usize) * (EDITOR_PREVIEW_H as usize) * 3;
     let frame_interval = Duration::from_millis(1000 / EDITOR_PLAYBACK_FPS);
     let ui_in_flight = Arc::new(AtomicBool::new(false));
 
@@ -800,16 +1064,21 @@ fn run_editor_player(
                 timeline,
                 position_ms,
             } => {
-                if let Some((_, path, source_ms, _, _)) = resolve_clip_at(&timeline, position_ms) {
-                    if let Some(buf) = extract_video_preview_frame_at(
-                        &path,
-                        source_ms,
-                        EDITOR_PREVIEW_W,
-                        EDITOR_PREVIEW_H,
+                playback_cursor_ms.store(position_ms, Ordering::Release);
+                if let Some(resolved) = resolve_clip_at(&timeline, position_ms) {
+                    let (w, h, vf) = build_preview_crop_vf(resolved.crop);
+                    let is_vertical = resolved.crop.aspect_ratio() == AspectRatio::Vertical9x16;
+                    if let Some(buf) = extract_video_preview_frame_with_vf(
+                        &resolved.path,
+                        resolved.source_ms,
+                        w,
+                        h,
+                        &vf,
                     ) {
                         let weak_ui = weak.clone();
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(win) = weak_ui.upgrade() {
+                                win.set_editor_aspect_vertical(is_vertical);
                                 win.set_editor_frame(Image::from_rgb8(buf));
                                 win.set_has_editor_frame(true);
                             }
@@ -854,6 +1123,8 @@ fn run_editor_player(
                 }
 
                 let mut cursor_ms = if start_ms >= total_ms { 0 } else { start_ms };
+                playback_cursor_ms.store(cursor_ms, Ordering::Release);
+                playback_cursor_dirty.store(true, Ordering::Release);
                 {
                     let weak_ui = weak.clone();
                     let _ = slint::invoke_from_event_loop(move || {
@@ -865,6 +1136,7 @@ fn run_editor_player(
 
                 let mut interrupted_by_cmd = false;
                 let mut active_pip: Option<ActivePipStream> = None;
+                let mut active_vo_audio: Option<(usize, ActiveAudioPlayer)> = None;
 
                 while !stop.load(Ordering::Relaxed)
                     && playing_flag.load(Ordering::Acquire)
@@ -875,28 +1147,27 @@ fn run_editor_player(
                         break;
                     }
 
-                    let Some((_, path, source_ms, speed, clip_end_ms)) =
-                        resolve_clip_at(&timeline, cursor_ms)
-                    else {
+                    let Some(resolved) = resolve_clip_at(&timeline, cursor_ms) else {
                         break;
                     };
 
-                    let seek_secs = format!("{:.3}", source_ms as f64 / 1000.0);
-                    let remaining_ms = clip_end_ms.saturating_sub(cursor_ms);
+                    let seek_secs = format!("{:.3}", resolved.source_ms as f64 / 1000.0);
+                    let remaining_ms = resolved.clip_end_ms.saturating_sub(cursor_ms);
                     let dur_secs = format!("{:.3}", remaining_ms as f64 / 1000.0);
+                    let (frame_w, frame_h, crop_vf) = build_preview_crop_vf(resolved.crop);
+                    let is_vertical = resolved.crop.aspect_ratio() == AspectRatio::Vertical9x16;
+                    let frame_bytes = (frame_w as usize) * (frame_h as usize) * 3;
                     let vf = format!(
-                        "setpts=(PTS-STARTPTS)/{speed:.3},\
-                         scale={EDITOR_PREVIEW_W}:{EDITOR_PREVIEW_H}:force_original_aspect_ratio=decrease,\
-                         pad={EDITOR_PREVIEW_W}:{EDITOR_PREVIEW_H}:(ow-iw)/2:(oh-ih)/2:black,\
-                         fps={EDITOR_PLAYBACK_FPS}"
+                        "setpts=(PTS-STARTPTS)/{:.3},{crop_vf},fps={EDITOR_PLAYBACK_FPS}",
+                        resolved.speed
                     );
 
                     let Ok(mut child) = Command::new("ffmpeg")
                         .args(["-v", "error", "-ss", &seek_secs, "-i"])
-                        .arg(&path)
+                        .arg(&resolved.path)
                         .args([
-                            "-t", &dur_secs, "-vf", &vf, "-f", "rawvideo", "-pix_fmt", "rgb24",
-                            "pipe:1",
+                            "-an", "-sn", "-dn", "-t", &dur_secs, "-vf", &vf, "-f", "rawvideo",
+                            "-pix_fmt", "rgb24", "pipe:1",
                         ])
                         .stdout(Stdio::piped())
                         .stderr(Stdio::null())
@@ -910,6 +1181,19 @@ fn run_editor_player(
                         let _ = child.kill();
                         let _ = child.wait();
                         break;
+                    };
+
+                    // Start synchronized audio output for this base clip (if not muted)
+                    let base_audio = if !resolved.muted {
+                        ActiveAudioPlayer::spawn(
+                            &resolved.path,
+                            resolved.source_ms,
+                            remaining_ms,
+                            resolved.speed,
+                            resolved.volume,
+                        )
+                    } else {
+                        None
                     };
 
                     let mut raw = vec![0_u8; frame_bytes];
@@ -934,7 +1218,37 @@ fn run_editor_player(
 
                         cursor_ms = clip_start_cursor
                             .saturating_add(clip_started_at.elapsed().as_millis() as u64)
-                            .min(clip_end_ms);
+                            .min(resolved.clip_end_ms);
+                        playback_cursor_ms.store(cursor_ms, Ordering::Release);
+                        playback_cursor_dirty.store(true, Ordering::Release);
+
+                        // Synchronize dedicated voiceover / audio track playback (RF08, RF10)
+                        match active_audio_clip_at(&timeline, cursor_ms) {
+                            Some((audio_idx, audio_path, offset_ms, rem_ms, vol)) => {
+                                let needs_spawn = active_vo_audio
+                                    .as_ref()
+                                    .is_none_or(|(idx, _)| *idx != audio_idx);
+                                if needs_spawn {
+                                    if let Some((_, old)) = active_vo_audio.take() {
+                                        old.stop();
+                                    }
+                                    if let Some(player) = ActiveAudioPlayer::spawn(
+                                        &audio_path,
+                                        offset_ms,
+                                        rem_ms,
+                                        1.0,
+                                        vol,
+                                    ) {
+                                        active_vo_audio = Some((audio_idx, player));
+                                    }
+                                }
+                            }
+                            None => {
+                                if let Some((_, old)) = active_vo_audio.take() {
+                                    old.stop();
+                                }
+                            }
+                        }
 
                         // Synchronize top-most visible PiP video stream if present at cursor_ms
                         let pip_frame_update: Option<(i32, PathBuf, SharedPixelBuffer<Rgb8Pixel>)> =
@@ -984,9 +1298,7 @@ fn run_editor_player(
 
                         if !ui_in_flight.swap(true, Ordering::AcqRel) {
                             let buf = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
-                                &raw,
-                                EDITOR_PREVIEW_W,
-                                EDITOR_PREVIEW_H,
+                                &raw, frame_w, frame_h,
                             );
                             let (display_ms, _) = timeline.ruler_scale_ms();
                             let frac = (cursor_ms as f64 / display_ms.max(1) as f64) as f32;
@@ -995,6 +1307,7 @@ fn run_editor_player(
                             let done = Arc::clone(&ui_in_flight);
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(win) = weak_ui.upgrade() {
+                                    win.set_editor_aspect_vertical(is_vertical);
                                     win.set_editor_frame(Image::from_rgb8(buf));
                                     win.set_has_editor_frame(true);
                                     win.set_playhead_fraction(frac);
@@ -1019,14 +1332,22 @@ fn run_editor_player(
                         }
                     }
 
+                    if let Some(audio) = base_audio {
+                        audio.stop();
+                    }
                     let _ = child.kill();
                     let _ = child.wait();
                     if interrupted_by_cmd {
                         break;
                     }
-                    cursor_ms = clip_end_ms;
+                    cursor_ms = resolved.clip_end_ms;
+                    playback_cursor_ms.store(cursor_ms, Ordering::Release);
+                    playback_cursor_dirty.store(true, Ordering::Release);
                 }
 
+                if let Some((_, old)) = active_vo_audio.take() {
+                    old.stop();
+                }
                 if let Some(old) = active_pip.take() {
                     old.stop();
                 }
@@ -1408,26 +1729,133 @@ fn run_capture_orchestrator(
     let _ = audio_source.stop();
 }
 
+fn spawn_parallel_project_thumbnails(
+    pending: Vec<(PathBuf, PathBuf)>,
+    gen_id: u64,
+    current_gen: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+    shared_thumbs: SharedProjectThumbCache,
+    ui_tx: Sender<BackendUiEvent>,
+) {
+    if pending.is_empty() {
+        return;
+    }
+    let worker_count = pending.len().min(BG_MEDIA_WORKERS);
+    let queue = Arc::new(Mutex::new(pending.into_iter()));
+
+    for worker_idx in 0..worker_count {
+        let queue = Arc::clone(&queue);
+        let current_gen = Arc::clone(&current_gen);
+        let stop = Arc::clone(&stop);
+        let shared_thumbs = Arc::clone(&shared_thumbs);
+        let ui_tx = ui_tx.clone();
+        let _ = thread::Builder::new()
+            .name(format!("nitiscut-thumb-worker-{worker_idx}"))
+            .spawn(move || loop {
+                if stop.load(Ordering::Relaxed) || current_gen.load(Ordering::Acquire) != gen_id {
+                    break;
+                }
+                let next_job = queue.lock().ok().and_then(|mut iter| iter.next());
+                let Some((proj_dir, first_take)) = next_job else {
+                    break;
+                };
+
+                let thumb =
+                    extract_project_thumbnail(&first_take, PROJECT_THUMB_W, PROJECT_THUMB_H);
+                let res = probe_video_resolution(&first_take)
+                    .map(|(w, h)| format!("{w} × {h}"))
+                    .unwrap_or_default();
+
+                if let Ok(mut map) = shared_thumbs.lock() {
+                    map.insert(proj_dir.clone(), (thumb.clone(), res.clone()));
+                }
+
+                if stop.load(Ordering::Relaxed) || current_gen.load(Ordering::Acquire) != gen_id {
+                    break;
+                }
+
+                let folder_name = proj_dir
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| proj_dir.to_string_lossy().into_owned());
+
+                let _ = ui_tx.try_send(BackendUiEvent::ProjectThumbnailReady {
+                    folder_name,
+                    resolution_label: res,
+                    thumbnail: thumb,
+                });
+            });
+    }
+}
+
+fn spawn_parallel_clip_filmstrips(
+    missing: Vec<(PathBuf, u64)>,
+    gen_id: u64,
+    current_gen: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+    ui_tx: Sender<BackendUiEvent>,
+) {
+    if missing.is_empty() {
+        return;
+    }
+    let worker_count = missing.len().min(BG_MEDIA_WORKERS);
+    let queue = Arc::new(Mutex::new(missing.into_iter()));
+
+    for worker_idx in 0..worker_count {
+        let queue = Arc::clone(&queue);
+        let current_gen = Arc::clone(&current_gen);
+        let stop = Arc::clone(&stop);
+        let ui_tx = ui_tx.clone();
+        let _ = thread::Builder::new()
+            .name(format!("nitiscut-strip-worker-{worker_idx}"))
+            .spawn(move || loop {
+                if stop.load(Ordering::Relaxed) || current_gen.load(Ordering::Acquire) != gen_id {
+                    break;
+                }
+                let next_job = queue.lock().ok().and_then(|mut iter| iter.next());
+                let Some((path, dur)) = next_job else {
+                    break;
+                };
+
+                if let Some(filmstrip) = extract_clip_filmstrip(&path, dur) {
+                    if stop.load(Ordering::Relaxed) || current_gen.load(Ordering::Acquire) != gen_id
+                    {
+                        break;
+                    }
+                    let _ = ui_tx.try_send(BackendUiEvent::ClipFilmstripReady { path, filmstrip });
+                }
+            });
+    }
+}
+
 fn load_project_and_notify(
     project: ProjectWorkspace,
     target_mode: i32,
     rec_tx: &Sender<RecordCommand>,
     ui_tx: &Sender<BackendUiEvent>,
+    project_load_gen: &Arc<AtomicU64>,
+    stop: &Arc<AtomicBool>,
 ) {
     if let Err(err) = ensure_project_dirs(&project) {
         tracing::error!(error = %err, "failed creating project folders");
         return;
     }
 
-    let takes: Vec<(PathBuf, u64, Option<SharedPixelBuffer<Rgb8Pixel>>)> =
-        list_project_takes(&project)
-            .into_iter()
-            .map(|p| {
-                let dur = probe_video_duration_ms(&p).unwrap_or(5_000);
-                let strip = extract_clip_filmstrip(&p, dur);
-                (p, dur, strip)
-            })
-            .collect();
+    let gen_id = project_load_gen.fetch_add(1, Ordering::AcqRel) + 1;
+    let total_w = FILMSTRIP_TILE_W * FILMSTRIP_TILES;
+    let total_h = FILMSTRIP_TILE_H;
+
+    let mut takes: Vec<(PathBuf, u64, Option<SharedPixelBuffer<Rgb8Pixel>>)> = Vec::new();
+    let mut missing_filmstrips: Vec<(PathBuf, u64)> = Vec::new();
+
+    for p in list_project_takes(&project) {
+        let dur = probe_video_duration_ms(&p).unwrap_or(5_000);
+        let cached_strip = load_cached_rgb_buffer(&p, "clip_strip", total_w, total_h);
+        if cached_strip.is_none() {
+            missing_filmstrips.push((p.clone(), dur));
+        }
+        takes.push((p, dur, cached_strip));
+    }
 
     let _ = rec_tx.try_send(RecordCommand::SetActiveProject(project.clone()));
     let _ = rec_tx.try_send(RecordCommand::SetCameraActive(target_mode == 1));
@@ -1436,6 +1864,15 @@ fn load_project_and_notify(
         takes,
         target_mode,
     });
+
+    // Generate any uncached clip filmstrips in parallel without delaying project open
+    spawn_parallel_clip_filmstrips(
+        missing_filmstrips,
+        gen_id,
+        Arc::clone(project_load_gen),
+        Arc::clone(stop),
+        ui_tx.clone(),
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1451,24 +1888,44 @@ fn run_project_export_and_voiceover_worker(
 ) {
     let projects_root = default_projects_root();
     let mut cached_projects: Vec<ScannedProject> = Vec::new();
+    let shared_thumbs: SharedProjectThumbCache = Arc::new(Mutex::new(HashMap::new()));
+    let thumb_gen = Arc::new(AtomicU64::new(0));
+    let project_load_gen = Arc::new(AtomicU64::new(0));
     let mut active_search_query = String::new();
     let mut active_project: Option<ProjectWorkspace> = None;
     let mut next_vo_index: usize = 1;
 
-    let emit_filtered =
-        |projects: &[ScannedProject], query: &str, root: &Path, tx: &Sender<BackendUiEvent>| {
-            let q = query.trim().to_lowercase();
-            let filtered: Vec<(usize, ScannedProject)> = projects
-                .iter()
-                .enumerate()
-                .filter(|(_, p)| q.is_empty() || p.summary.name.to_lowercase().contains(&q))
-                .map(|(idx, p)| (idx, p.clone()))
-                .collect();
-            let _ = tx.try_send(BackendUiEvent::ProjectsRefreshed {
-                root_dir: root.to_path_buf(),
-                projects: filtered,
-            });
-        };
+    let emit_filtered = |projects: &[ScannedProject],
+                         thumbs: &SharedProjectThumbCache,
+                         query: &str,
+                         root: &Path,
+                         tx: &Sender<BackendUiEvent>| {
+        let q = query.trim().to_lowercase();
+        let thumb_guard = thumbs.lock().ok();
+        let filtered: Vec<(usize, ScannedProject)> = projects
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| q.is_empty() || p.summary.name.to_lowercase().contains(&q))
+            .map(|(idx, p)| {
+                let mut cloned = p.clone();
+                if let Some(ref map) = thumb_guard {
+                    if let Some((thumb, res)) = map.get(&cloned.summary.root_dir) {
+                        if cloned.thumbnail.is_none() {
+                            cloned.thumbnail = thumb.clone();
+                        }
+                        if cloned.resolution_label.is_empty() && !res.is_empty() {
+                            cloned.resolution_label = res.clone();
+                        }
+                    }
+                }
+                (idx, cloned)
+            })
+            .collect();
+        let _ = tx.try_send(BackendUiEvent::ProjectsRefreshed {
+            root_dir: root.to_path_buf(),
+            projects: filtered,
+        });
+    };
 
     let exporter = FfmpegExporter::default();
     let mut voiceover = CpalVoiceoverRecorder::new();
@@ -1477,46 +1934,34 @@ fn run_project_export_and_voiceover_worker(
     while !stop.load(Ordering::Relaxed) {
         match cmd_rx.recv_timeout(Duration::from_millis(100)) {
             Ok(ExportCommand::RefreshProjects) => {
-                // Phase 1: Instant filesystem scan (<5ms) so cards appear immediately
+                // Phase 1: Instant filesystem + MP4 header + disk cache scan (<5ms)
                 let (fast_list, pending_thumbs) =
-                    scan_saved_projects_fast(&projects_root, &cached_projects);
+                    scan_saved_projects_fast(&projects_root, &cached_projects, &shared_thumbs);
                 cached_projects = fast_list;
                 emit_filtered(
                     &cached_projects,
+                    &shared_thumbs,
                     &active_search_query,
                     &projects_root,
                     &ui_tx,
                 );
 
-                // Phase 2: Progressive background thumbnail & resolution extraction
-                for (proj_dir, first_take) in pending_thumbs {
-                    if stop.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let thumb =
-                        extract_project_thumbnail(&first_take, PROJECT_THUMB_W, PROJECT_THUMB_H);
-                    let res = probe_video_resolution(&first_take)
-                        .map(|(w, h)| format!("{w} × {h}"))
-                        .unwrap_or_default();
-                    if let Some(entry) = cached_projects
-                        .iter_mut()
-                        .find(|p| p.summary.root_dir == proj_dir)
-                    {
-                        entry.thumbnail = thumb;
-                        entry.resolution_label = res;
-                        emit_filtered(
-                            &cached_projects,
-                            &active_search_query,
-                            &projects_root,
-                            &ui_tx,
-                        );
-                    }
-                }
+                // Phase 2: Non-blocking parallel background thumbnail extraction (never blocks OpenProject!)
+                let gen_id = thumb_gen.fetch_add(1, Ordering::AcqRel) + 1;
+                spawn_parallel_project_thumbnails(
+                    pending_thumbs,
+                    gen_id,
+                    Arc::clone(&thumb_gen),
+                    Arc::clone(&stop),
+                    Arc::clone(&shared_thumbs),
+                    ui_tx.clone(),
+                );
             }
             Ok(ExportCommand::FilterProjects { query }) => {
                 active_search_query = query;
                 emit_filtered(
                     &cached_projects,
+                    &shared_thumbs,
                     &active_search_query,
                     &projects_root,
                     &ui_tx,
@@ -1560,6 +2005,7 @@ fn run_project_export_and_voiceover_worker(
                                 }
                                 emit_filtered(
                                     &cached_projects,
+                                    &shared_thumbs,
                                     &active_search_query,
                                     &projects_root,
                                     &ui_tx,
@@ -1587,10 +2033,11 @@ fn run_project_export_and_voiceover_worker(
                         resolution_label: String::new(),
                         thumbnail: None,
                     };
-                    load_project_and_notify(ws, 1, &rec_tx, &ui_tx);
+                    load_project_and_notify(ws, 1, &rec_tx, &ui_tx, &project_load_gen, &stop);
                     cached_projects.insert(0, new_entry);
                     emit_filtered(
                         &cached_projects,
+                        &shared_thumbs,
                         &active_search_query,
                         &projects_root,
                         &ui_tx,
@@ -1599,11 +2046,19 @@ fn run_project_export_and_voiceover_worker(
             }
             Ok(ExportCommand::OpenProject { index }) => {
                 if let Some(scanned) = cached_projects.get(index) {
+                    editor_playing.store(false, Ordering::Release);
                     let summary = &scanned.summary;
                     let ws = ProjectWorkspace::from_existing_dir(summary.root_dir.clone());
                     let target_mode = if summary.take_count > 0 { 2 } else { 1 };
                     active_project = Some(ws.clone());
-                    load_project_and_notify(ws, target_mode, &rec_tx, &ui_tx);
+                    load_project_and_notify(
+                        ws,
+                        target_mode,
+                        &rec_tx,
+                        &ui_tx,
+                        &project_load_gen,
+                        &stop,
+                    );
                 }
             }
             Ok(ExportCommand::ShowProjectInFolder { index }) => {
@@ -1639,6 +2094,7 @@ fn run_project_export_and_voiceover_worker(
                                 }
                                 emit_filtered(
                                     &cached_projects,
+                                    &shared_thumbs,
                                     &active_search_query,
                                     &projects_root,
                                     &ui_tx,
@@ -1662,6 +2118,7 @@ fn run_project_export_and_voiceover_worker(
                         cached_projects.remove(index);
                         emit_filtered(
                             &cached_projects,
+                            &shared_thumbs,
                             &active_search_query,
                             &projects_root,
                             &ui_tx,
@@ -1681,7 +2138,14 @@ fn run_project_export_and_voiceover_worker(
                         2
                     };
                     active_project = Some(ws.clone());
-                    load_project_and_notify(ws, target_mode, &rec_tx, &ui_tx);
+                    load_project_and_notify(
+                        ws,
+                        target_mode,
+                        &rec_tx,
+                        &ui_tx,
+                        &project_load_gen,
+                        &stop,
+                    );
                 }
             }
             Ok(ExportCommand::OpenUrl { url }) => {
@@ -1693,6 +2157,15 @@ fn run_project_export_and_voiceover_worker(
                 } else {
                     open_folder_in_file_manager(&projects_root);
                 }
+            }
+            Ok(ExportCommand::StopPlayback) => {
+                editor_playing.store(false, Ordering::Release);
+                let weak_ui = weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(win) = weak_ui.upgrade() {
+                        win.set_is_playing(false);
+                    }
+                });
             }
             Ok(ExportCommand::TogglePlayback { timeline, start_ms }) => {
                 if editor_playing.load(Ordering::Acquire) {
@@ -1730,24 +2203,51 @@ fn run_project_export_and_voiceover_worker(
                     );
                 }
             }
-            Ok(ExportCommand::StartVoiceover { start_ms }) => {
+            Ok(ExportCommand::StartVoiceover { timeline, start_ms }) => {
                 active_vo_start_ms = start_ms;
-                let Some(ws) = &active_project else {
-                    tracing::warn!("cannot start voiceover without an active project");
-                    continue;
-                };
-                let _ = ensure_project_dirs(ws);
-                while ws.voiceover_path(next_vo_index).exists() {
+                let vo_path = if let Some(ws) = &active_project {
+                    let _ = ensure_project_dirs(ws);
+                    while ws.voiceover_path(next_vo_index).exists() {
+                        next_vo_index += 1;
+                    }
+                    let path = ws.voiceover_path(next_vo_index);
                     next_vo_index += 1;
-                }
-                let vo_path = ws.voiceover_path(next_vo_index);
-                next_vo_index += 1;
+                    path
+                } else {
+                    // Fallback folder so voiceover still works for standalone imported videos
+                    let fallback_dir = projects_root.join("_voiceovers");
+                    let _ = std::fs::create_dir_all(&fallback_dir);
+                    loop {
+                        let candidate = fallback_dir.join(format!("vo_{next_vo_index:03}.wav"));
+                        next_vo_index += 1;
+                        if !candidate.exists() {
+                            break candidate;
+                        }
+                    }
+                };
                 if let Err(err) = voiceover.start(&vo_path) {
                     tracing::error!(error = %err, "failed to start live voiceover (RF10)");
+                    let weak_ui = weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = weak_ui.upgrade() {
+                            win.set_voiceover_phase(0);
+                            win.set_status_kind(0);
+                            win.set_status_label(SharedString::from("PRONTO"));
+                        }
+                    });
+                } else if !timeline.base_track.is_empty() {
+                    // RF10: Play the timeline video in real time while recording synchronized narration
+                    editor_playing.store(true, Ordering::Release);
+                    send_latest_player_cmd(
+                        &player_tx,
+                        &player_rx_evict,
+                        PlayerCmd::Play { timeline, start_ms },
+                    );
                 }
             }
             Ok(ExportCommand::StopVoiceover) => {
                 if voiceover.is_recording() {
+                    editor_playing.store(false, Ordering::Release);
                     match voiceover.stop() {
                         Ok(recorded) => {
                             let _ = ui_tx.try_send(BackendUiEvent::VoiceoverFinalized {
@@ -1760,6 +2260,12 @@ fn run_project_export_and_voiceover_worker(
                             tracing::error!(error = %err, "failed to finalize live voiceover");
                         }
                     }
+                    let weak_ui = weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = weak_ui.upgrade() {
+                            win.set_is_playing(false);
+                        }
+                    });
                 }
             }
             Ok(ExportCommand::ImportVideo) => {
@@ -2022,6 +2528,45 @@ pub fn drain_backend_events(
                     })
                     .collect();
                 window.set_projects(ModelRc::new(VecModel::from(cards)));
+            }
+            BackendUiEvent::ProjectThumbnailReady {
+                folder_name,
+                resolution_label,
+                thumbnail,
+            } => {
+                let model = window.get_projects();
+                if let Some(vec_model) = model.as_any().downcast_ref::<VecModel<ProjectCardItem>>()
+                {
+                    for row in 0..vec_model.row_count() {
+                        if let Some(mut item) = vec_model.row_data(row) {
+                            if item.path_label.as_str() == folder_name {
+                                if let Some(buf) = thumbnail {
+                                    item.thumbnail = Image::from_rgb8(buf);
+                                    item.has_thumbnail = true;
+                                }
+                                if !resolution_label.is_empty() {
+                                    item.resolution_label =
+                                        SharedString::from(resolution_label.as_str());
+                                }
+                                vec_model.set_row_data(row, item);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            BackendUiEvent::ClipFilmstripReady { path, filmstrip } => {
+                register_clip_filmstrip(path.clone(), Image::from_rgb8(filmstrip));
+                let ed = session.borrow();
+                if ed
+                    .timeline()
+                    .base_track
+                    .clips()
+                    .iter()
+                    .any(|c| c.source_path == path)
+                {
+                    sync_editor_ui(window, &ed, &export_vm);
+                }
             }
             BackendUiEvent::CameraProfilesDiscovered {
                 profiles,
