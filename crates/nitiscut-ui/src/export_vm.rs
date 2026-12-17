@@ -1,6 +1,6 @@
 //! Export Modal & Voiceover UI ViewModel (TASK-12, RF10).
 
-use nitiscut_domain::{ExportPreset, Timeline};
+use nitiscut_domain::{ClipId, ExportPreset, Timeline, VideoClip};
 use std::path::PathBuf;
 
 /// Commands emitted by the Export Modal and Voiceover controls toward the Composition Root.
@@ -38,8 +38,17 @@ pub enum ExportCommand {
     StopVoiceover,
     /// Stop any active Edit viewport playback idempotently.
     StopPlayback,
+    /// Concatenate 2+ selected video clips into a single standard `.mp4` take via FFmpeg.
+    MergeClips {
+        /// Selected clips in timeline order.
+        clips: Vec<VideoClip>,
+        /// Original clip IDs to replace once merged.
+        clip_ids: Vec<ClipId>,
+    },
     /// Open native file dialog to import an existing `.mp4` video into the Edit timeline.
     ImportVideo,
+    /// Open native file dialog to import external audio files into the dedicated audio track (RF08).
+    ImportAudio,
     /// Open native file dialog to pick an image (PNG/JPG/WebP) for an upper overlay layer (RF05, RF06).
     PickImageOverlay,
     /// Open native file dialog to pick a secondary video for a PiP overlay layer (RF05, RF06).

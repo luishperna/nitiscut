@@ -97,6 +97,8 @@ export component MainWindow inherits Window {
     in-out property <float> clip-speed-value: 1.0;
     in-out property <string> clip-zoom-label: "1.00x";
     in-out property <float> clip-zoom-value: 1.0;
+    in-out property <float> clip-pan-x: 0.0;
+    in-out property <float> clip-pan-y: 0.0;
     in-out property <bool> clip-aspect-vertical: false;
     in-out property <bool> clip-muted: false;
     in-out property <float> clip-volume-value: 1.0;
@@ -115,12 +117,16 @@ export component MainWindow inherits Window {
     in-out property <bool> can-undo: false;
     in-out property <bool> can-redo: false;
     in-out property <bool> is-playing: false;
+    in-out property <bool> is-merging: false;
 
     // Voiceover (RF10) & Export Modal (TASK-12)
     in-out property <int> voiceover-phase: 0;
     in-out property <string> voiceover-elapsed-label: "00:00";
     in-out property <bool> export-modal-open: false;
     in-out property <bool> settings-modal-open: false;
+    property <bool> orientation-menu-open: false;
+    property <length> orientation-menu-right-x: 0px;
+    property <length> orientation-menu-top-y: 0px;
     in-out property <int> export-preset-index: 0;
     in-out property <string> export-output-path: "nitiscut_export.mp4";
     in-out property <string> export-strategy-hint: "FFmpeg -c copy (Sem re-encode)";
@@ -168,12 +174,14 @@ export component MainWindow inherits Window {
 
     // Edit Mode Callbacks (TASK-10, TASK-11)
     callback import-video-clicked();
+    callback import-audio-clicked();
     callback toggle-playback();
     callback prev-take-clicked();
     callback next-take-clicked();
     callback seek-fraction(float);
     callback seek-timecode(string);
     callback set-orientation-vertical(bool);
+    callback select-active-clip();
     callback clip-clicked(int, bool, bool);
     callback resolve-drop-index(int, float) -> int;
     callback clip-reordered(int, int);
@@ -199,6 +207,7 @@ export component MainWindow inherits Window {
     callback toggle-audio-locked();
     callback audio-clip-clicked(int);
     callback split-clicked();
+    callback merge-clicked();
     callback delete-selected-clips();
     callback select-all-clips();
     callback add-text-overlay();
@@ -250,6 +259,10 @@ export component MainWindow inherits Window {
                     root.settings-modal-open = false;
                     return accept;
                 }
+                if (root.orientation-menu-open) {
+                    root.orientation-menu-open = false;
+                    return accept;
+                }
             }
             if (root.active-mode == 2 && !root.export-modal-open && !root.settings-modal-open) {
                 if (event.modifiers.control && (event.text == "a" || event.text == "A")) {
@@ -285,6 +298,12 @@ export component MainWindow inherits Window {
                     || (!event.modifiers.control && !event.modifiers.alt && (event.text == "s" || event.text == "S"))) {
                     if (root.base-clips.length > 0 && !root.is-recording) {
                         root.split-clicked();
+                    }
+                    return accept;
+                }
+                if (!event.modifiers.control && !event.modifiers.alt && (event.text == "j" || event.text == "J")) {
+                    if (root.selected-count >= 2 && !root.is-recording && !root.is-merging) {
+                        root.merge-clicked();
                     }
                     return accept;
                 }
@@ -457,15 +476,21 @@ export component MainWindow inherits Window {
                             base-track-visible: root.base-track-visible;
                             editor-aspect-vertical: root.editor-aspect-vertical;
                             editor-zoom: root.clip-zoom-value;
+                            editor-pan-x: root.clip-pan-x;
+                            editor-pan-y: root.clip-pan-y;
+                            ctrl-held: root.ctrl-held;
                             editor-frame: root.editor-frame;
                             editor-clip-label: root.editor-clip-label;
                             playhead-fraction: root.playhead-fraction;
+                            has-selected-clip: root.selected-count > 0;
                             has-selected-overlay: root.has-selected-overlay;
                             viewport-overlays: root.viewport-overlays;
                             import-video-clicked => { root.import-video-clicked(); }
                             toggle-playback => { root.toggle-playback(); }
+                            select-active-clip => { root.select-active-clip(); }
                             clear-overlay-selection => { root.clear-selection(); }
                             clip-pan-adjusted(dx, dy) => { root.clip-pan-adjusted(dx, dy); }
+                            clip-zoom-changed(z) => { root.set-clip-zoom(z); }
                             overlay-clicked(idx) => { root.overlay-clicked(idx); }
                             overlay-repositioned(idx, x, y) => { root.overlay-repositioned(idx, x, y); }
                             overlay-scaled(idx, s) => { root.overlay-scaled(idx, s); }
@@ -520,12 +545,14 @@ export component MainWindow inherits Window {
                             is-recording: root.is-recording;
                             has-selection: root.selected-count > 0 || root.has-selected-overlay || root.has-selected-audio;
                             is-batch: root.selected-count > 1;
+                            can-merge: root.selected-count >= 2 && !root.is-recording && !root.is-merging;
                             can-undo: root.can-undo;
                             can-redo: root.can-redo;
                             voiceover-active: root.voiceover-phase != 0;
                             timecode: root.timecode;
                             total-duration-label: root.total-duration-label;
                             editor-aspect-vertical: root.editor-aspect-vertical;
+                            orientation-menu-open: root.orientation-menu-open;
 
                             toggle-playback => { root.toggle-playback(); }
                             prev-take-clicked => { root.prev-take-clicked(); }
@@ -533,6 +560,7 @@ export component MainWindow inherits Window {
                             seek-timecode(tc) => { root.seek-timecode(tc); }
                             import-video-clicked => { root.import-video-clicked(); }
                             split-clicked => { root.split-clicked(); }
+                            merge-clicked => { root.merge-clicked(); }
                             delete-clicked => {
                                 if (root.has-selected-overlay) {
                                     root.delete-selected-overlay();
@@ -544,8 +572,13 @@ export component MainWindow inherits Window {
                             add-text-overlay => { root.add-text-overlay(); }
                             add-image-overlay => { root.add-image-overlay(); }
                             add-pip-overlay => { root.add-pip-overlay(); }
+                            import-audio-clicked => { root.import-audio-clicked(); }
                             toggle-voiceover => { root.toggle-voiceover(); }
-                            set-orientation-vertical(v) => { root.set-orientation-vertical(v); }
+                            toggle-orientation-menu(rx, ty) => {
+                                root.orientation-menu-right-x = rx;
+                                root.orientation-menu-top-y = ty;
+                                root.orientation-menu-open = !root.orientation-menu-open;
+                            }
                             undo-clicked => { root.undo-clicked(); }
                             redo-clicked => { root.redo-clicked(); }
                         }
@@ -632,6 +665,15 @@ export component MainWindow inherits Window {
                     selected-audio-label: root.selected-audio-label;
                     selected-audio-duration-label: root.selected-audio-duration-label;
 
+                    project-name: root.active-project-name;
+                    project-dir: root.active-project-dir;
+                    project-duration-label: root.total-duration-label;
+                    project-is-vertical: root.editor-aspect-vertical;
+                    project-takes-count: root.base-clips.length;
+                    project-overlays-count: root.overlay-tracks.length;
+                    project-audios-count: root.audio-clips.length;
+
+                    open-project-folder => { root.open-active-project-folder(); }
                     close-requested => { root.inspector-open = false; }
                     select-camera-device(idx) => { root.select-camera-device(idx); }
                     select-mic-device(idx) => { root.select-mic-device(idx); }
@@ -697,6 +739,106 @@ export component MainWindow inherits Window {
 
         // Global Floating Tooltip Layer (always on top, never clipped)
         TooltipOverlay {}
+
+        // Minimalist Floating Orientation Selector (16:9 Horizontal / 9:16 Vertical)
+        if root.orientation-menu-open && root.active-mode == 2 : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: transparent;
+
+            TouchArea {
+                clicked => { root.orientation-menu-open = false; }
+            }
+
+            Rectangle {
+                property <length> menu-w: 196px;
+                property <length> menu-h: 82px;
+                x: Math.clamp(root.orientation-menu-right-x - self.menu-w, 8px, Math.max(8px, root.width - self.menu-w - 8px));
+                y: Math.clamp(root.orientation-menu-top-y - self.menu-h - 8px, 44px, Math.max(44px, root.height - self.menu-h - 8px));
+                width: self.menu-w;
+                height: self.menu-h;
+                border-radius: Theme.radius-md;
+                background: Theme.surface-elevated;
+                border-width: Theme.border-width;
+                border-color: Theme.border-strong;
+                drop-shadow-color: Theme.shadow;
+                drop-shadow-blur: 18px;
+                drop-shadow-offset-y: 6px;
+
+                TouchArea {}
+
+                VerticalLayout {
+                    padding: 6px;
+                    spacing: 2px;
+
+                    for opt in [
+                        { ratio: "16:9", label: "Horizontal", vertical: false },
+                        { ratio: "9:16", label: "Vertical", vertical: true },
+                    ] : Rectangle {
+                        property <bool> is-active: root.editor-aspect-vertical == opt.vertical;
+                        height: 34px;
+                        border-radius: Theme.radius-sm;
+                        background: self.is-active
+                            ? Theme.surface-active
+                            : (opt-touch.has-hover ? Theme.surface-hover : transparent);
+                        border-width: self.is-active ? Theme.border-width : 0px;
+                        border-color: Theme.timeline-focus;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            alignment: space-between;
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    width: 16px;
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: opt.vertical ? 9px : 15px;
+                                            height: opt.vertical ? 14px : 10px;
+                                            border-radius: 2px;
+                                            background: transparent;
+                                            border-width: 1.5px;
+                                            border-color: root.editor-aspect-vertical == opt.vertical
+                                                ? Theme.timeline-focus
+                                                : Theme.ink-muted;
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    text: opt.ratio;
+                                    color: root.editor-aspect-vertical == opt.vertical ? Theme.ink : Theme.ink-muted;
+                                    font-size: 12px;
+                                    font-weight: root.editor-aspect-vertical == opt.vertical ? 700 : 500;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            Text {
+                                text: opt.label;
+                                color: Theme.ink-subtle;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        opt-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.orientation-menu-open = false;
+                                root.set-orientation-vertical(opt.vertical);
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // Native Frameless Window Resize Handles (edges & corners when not maximized)
         if !root.is-maximized : Rectangle {

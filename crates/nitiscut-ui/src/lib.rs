@@ -307,13 +307,30 @@ pub fn sync_editor_ui(window: &MainWindow, session: &EditorSession, export_vm: &
     let is_vertical =
         active_clip.is_some_and(|c| c.crop.aspect_ratio() == AspectRatio::Vertical9x16);
     let active_zoom = active_clip.map(|c| c.crop.zoom()).unwrap_or(1.0);
+    let active_pan_x = active_clip.map(|c| c.crop.pan_x()).unwrap_or(0.0);
+    let active_pan_y = active_clip.map(|c| c.crop.pan_y()).unwrap_or(0.0);
     window.set_editor_clip_label(SharedString::from(clip_label));
     window.set_editor_aspect_vertical(is_vertical);
     window.set_clip_zoom_value(active_zoom);
+    window.set_clip_pan_x(active_pan_x);
+    window.set_clip_pan_y(active_pan_y);
     window.set_recorded_takes_count(session.timeline().base_track.len() as i32);
     if session.timeline().base_track.is_empty() {
         window.set_has_editor_frame(false);
     }
+}
+
+fn active_clip_id_at_playhead(ed: &EditorSession) -> Option<nitiscut_domain::ClipId> {
+    let playhead_ms = ed.playhead().as_u64();
+    let clips = ed.timeline().base_track.clips();
+    let placements = ed.timeline().base_track.placements();
+    clips
+        .iter()
+        .zip(placements.iter())
+        .enumerate()
+        .find(|(idx, (_, p))| playhead_ms < p.end_ms || idx + 1 == clips.len())
+        .map(|(_, (c, _))| c.id)
+        .or_else(|| clips.first().map(|c| c.id))
 }
 
 fn notify_player_preview(
@@ -609,6 +626,24 @@ pub fn wire_editor_and_export_controls(
         });
     }
 
+    // Select active video clip at the playhead (triggered by clicking the video in the preview canvas)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_select_active_clip(move || {
+            let mut ed = session.borrow_mut();
+            if let Some(clip_id) = active_clip_id_at_playhead(&ed) {
+                if ed.select_clip(clip_id).is_ok() {
+                    if let Some(win) = weak.upgrade() {
+                        win.set_inspector_open(true);
+                        sync_editor_ui(&win, &ed, &export_vm.borrow());
+                    }
+                }
+            }
+        });
+    }
+
     // Select clip by index with optional Ctrl (toggle) or Shift (range) multi-selection (RF03, RF04)
     {
         let session = Rc::clone(&session);
@@ -782,6 +817,39 @@ pub fn wire_editor_and_export_controls(
         });
     }
 
+    // Merge 2+ selected takes into a single clip (instant in-memory if contiguous same source, else FFmpeg concat)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        let tx = export_tx.clone();
+        window.on_merge_clicked(move || {
+            let mut ed = session.borrow_mut();
+            match ed.try_merge_selected_clips_in_memory() {
+                Ok(Some(_)) => {
+                    if let Some(win) = weak.upgrade() {
+                        sync_editor_ui(&win, &ed, &export_vm.borrow());
+                        notify_player_preview(&win, &ed, &tx);
+                    }
+                }
+                Ok(None) => {
+                    let clips = ed.selected_clips_in_order();
+                    if clips.len() < 2 {
+                        return;
+                    }
+                    let clip_ids = clips.iter().map(|c| c.id).collect();
+                    if let Some(sender) = &tx {
+                        if let Some(win) = weak.upgrade() {
+                            win.set_is_merging(true);
+                        }
+                        let _ = sender.try_send(ExportCommand::MergeClips { clips, clip_ids });
+                    }
+                }
+                Err(_) => {}
+            }
+        });
+    }
+
     // Delete selected clips or selected audio clip (RF01, RF03, RF04, RF08)
     {
         let session = Rc::clone(&session);
@@ -855,7 +923,6 @@ pub fn wire_editor_and_export_controls(
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
-        let tx = export_tx.clone();
         window.on_adjust_clip_zoom(move |delta| {
             let mut ed = session.borrow_mut();
             let current = build_inspector_state(&ed);
@@ -869,24 +936,22 @@ pub fn wire_editor_and_export_controls(
                 if ed.set_selected_crop(crop).is_ok() {
                     if let Some(win) = weak.upgrade() {
                         sync_editor_ui(&win, &ed, &export_vm.borrow());
-                        notify_player_preview(&win, &ed, &tx);
                     }
                 }
             }
         });
     }
 
-    // Framing pan drag in Viewport (9:16 Reels or zoomed > 1.0x)
+    // Framing pan drag in Viewport (GPU-native, zero FFmpeg respawn)
     {
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
-        let tx = export_tx.clone();
         window.on_clip_pan_adjusted(move |dx, dy| {
             let mut ed = session.borrow_mut();
             if ed.selection().is_empty() {
-                if let Some(first_id) = ed.timeline().base_track.clips().first().map(|c| c.id) {
-                    let _ = ed.select_clip(first_id);
+                if let Some(active_id) = active_clip_id_at_playhead(&ed) {
+                    let _ = ed.select_clip(active_id);
                 }
             }
             let current = build_inspector_state(&ed);
@@ -901,7 +966,6 @@ pub fn wire_editor_and_export_controls(
                 if ed.set_selected_crop(crop).is_ok() {
                     if let Some(win) = weak.upgrade() {
                         sync_editor_ui(&win, &ed, &export_vm.borrow());
-                        notify_player_preview(&win, &ed, &tx);
                     }
                 }
             }
@@ -987,14 +1051,18 @@ pub fn wire_editor_and_export_controls(
         });
     }
 
-    // Clip zoom direct slider (RF03, RF05)
+    // Clip zoom direct slider / viewport corner handles / Ctrl+Scroll (GPU-native, zero FFmpeg respawn)
     {
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
-        let tx = export_tx.clone();
         window.on_set_clip_zoom(move |raw_zoom| {
             let mut ed = session.borrow_mut();
+            if ed.selection().is_empty() {
+                if let Some(active_id) = active_clip_id_at_playhead(&ed) {
+                    let _ = ed.select_clip(active_id);
+                }
+            }
             let current = build_inspector_state(&ed);
             let aspect = if current.aspect_is_vertical {
                 AspectRatio::Vertical9x16
@@ -1010,7 +1078,6 @@ pub fn wire_editor_and_export_controls(
                 if ed.set_selected_crop(crop).is_ok() {
                     if let Some(win) = weak.upgrade() {
                         sync_editor_ui(&win, &ed, &export_vm.borrow());
-                        notify_player_preview(&win, &ed, &tx);
                     }
                 }
             }
@@ -1725,6 +1792,15 @@ pub fn wire_editor_and_export_controls(
         window.on_import_video_clicked(move || {
             if let Some(sender) = &tx {
                 let _ = sender.try_send(ExportCommand::ImportVideo);
+            }
+        });
+    }
+
+    {
+        let tx = export_tx.clone();
+        window.on_import_audio_clicked(move || {
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::ImportAudio);
             }
         });
     }

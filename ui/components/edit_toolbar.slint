@@ -19,18 +19,22 @@ export component EditToolbar inherits Rectangle {
     in property <bool> is-recording: false;
     in property <bool> has-selection: false;
     in property <bool> is-batch: false;
+    in property <bool> can-merge: false;
     in property <bool> can-undo: false;
     in property <bool> can-redo: false;
     in property <bool> voiceover-active: false;
     in property <string> timecode: "00:00:00:00";
     in property <string> total-duration-label: "00:00:00:00";
     in property <bool> editor-aspect-vertical: false;
+    in property <bool> orientation-menu-open: false;
 
+    property <bool> editing-timecode: false;
     property <string> draft-timecode: "00:00:00:00";
 
-    changed timecode => {
-        if (!tc-input.has-focus) {
-            root.draft-timecode = root.timecode;
+    changed is-playing => {
+        if (root.is-playing && root.editing-timecode) {
+            root.editing-timecode = false;
+            tc-input.clear-focus();
         }
     }
 
@@ -40,13 +44,15 @@ export component EditToolbar inherits Rectangle {
     callback seek-timecode(string);
     callback import-video-clicked();
     callback split-clicked();
+    callback merge-clicked();
     callback delete-clicked();
     callback select-all-clicked();
     callback add-text-overlay();
     callback add-image-overlay();
     callback add-pip-overlay();
+    callback import-audio-clicked();
     callback toggle-voiceover();
-    callback set-orientation-vertical(bool);
+    callback toggle-orientation-menu(length, length);
     callback undo-clicked();
     callback redo-clicked();
 
@@ -78,7 +84,7 @@ export component EditToolbar inherits Rectangle {
 
             ToolbarDivider {}
 
-            // Group 2: Timeline Editing (Split, Delete, Select All)
+            // Group 2: Timeline Editing (Split, Merge, Delete, Select All)
             VerticalLayout {
                 alignment: center;
                 IconButton {
@@ -86,6 +92,16 @@ export component EditToolbar inherits Rectangle {
                     tooltip: "Dividir na Agulha (S)";
                     enabled: root.has-clips && !root.is-recording;
                     clicked => { root.split-clicked(); }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: @image-url("../icons/merge.svg");
+                    tooltip: root.can-merge ? "Juntar Takes Selecionados (J)" : "Selecione 2 ou mais takes para juntar";
+                    enabled: root.can-merge;
+                    clicked => { root.merge-clicked(); }
                 }
             }
 
@@ -143,7 +159,17 @@ export component EditToolbar inherits Rectangle {
 
             ToolbarDivider {}
 
-            // Group 4: Audio / Synchronized Voiceover (RF10)
+            // Group 4: Audio Import & Synchronized Voiceover (RF08, RF10)
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: @image-url("../icons/music.svg");
+                    tooltip: "Importar Áudio";
+                    enabled: !root.is-recording;
+                    clicked => { root.import-audio-clicked(); }
+                }
+            }
+
             VerticalLayout {
                 alignment: center;
                 IconButton {
@@ -173,14 +199,26 @@ export component EditToolbar inherits Rectangle {
                     border-radius: Theme.radius-sm;
                     background: Theme.code-bg;
                     border-width: Theme.border-width;
-                    border-color: tc-input.has-focus
+                    border-color: root.editing-timecode
                         ? Theme.timeline-focus
                         : (tc-hover.has-hover ? Theme.border-strong : Theme.border-subtle);
 
+                    if !root.editing-timecode : Text {
+                        width: 100%;
+                        height: 100%;
+                        text: root.timecode;
+                        color: Theme.ink;
+                        font-size: 11px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
                     tc-hover := TouchArea {
+                        visible: !root.editing-timecode;
                         mouse-cursor: text;
                         changed has-hover => {
-                            if (self.has-hover && !tc-input.has-focus) {
+                            if (self.has-hover) {
                                 TooltipState.text = "Clique para digitar o tempo (ex: 00:01:20 ou 45)";
                                 TooltipState.anchor-x = tc-box.absolute-position.x + tc-box.width / 2;
                                 TooltipState.anchor-y = tc-box.absolute-position.y - 6px;
@@ -193,11 +231,13 @@ export component EditToolbar inherits Rectangle {
                         clicked => {
                             TooltipState.visible = false;
                             root.draft-timecode = root.timecode;
+                            root.editing-timecode = true;
                             tc-input.focus();
                         }
                     }
 
                     tc-input := TextInput {
+                        visible: root.editing-timecode;
                         x: 6px;
                         y: 0px;
                         width: parent.width - 12px;
@@ -213,15 +253,14 @@ export component EditToolbar inherits Rectangle {
                         single-line: true;
 
                         accepted => {
+                            root.editing-timecode = false;
                             root.seek-timecode(self.text);
                             self.clear-focus();
                         }
 
                         changed has-focus => {
-                            if (self.has-focus) {
-                                TooltipState.visible = false;
-                                root.draft-timecode = root.timecode;
-                            } else {
+                            if (!self.has-focus && root.editing-timecode) {
+                                root.editing-timecode = false;
                                 root.seek-timecode(self.text);
                             }
                         }
@@ -286,141 +325,79 @@ export component EditToolbar inherits Rectangle {
         }
 
         // ============================================================
-        // RIGHT: Video Orientation Toggle (16:9 / 9:16) | Undo / Redo
+        // RIGHT: Minimalist Orientation Selector | Undo / Redo
         // ============================================================
         HorizontalLayout {
             spacing: 4px;
             alignment: end;
 
-            // Group 5: Direct 1-Click Orientation Toggle (16:9 Horizontal / 9:16 Vertical)
+            // Group 5: Minimalist Orientation Selector (icon + chevron)
             VerticalLayout {
                 alignment: center;
 
-                Rectangle {
+                orient-btn := Rectangle {
                     height: 28px;
                     border-radius: Theme.radius-sm;
-                    background: Theme.code-bg;
+                    background: root.orientation-menu-open
+                        ? Theme.surface-active
+                        : (orient-touch.has-hover ? Theme.surface-hover : Theme.surface-elevated);
                     border-width: Theme.border-width;
-                    border-color: Theme.border-subtle;
+                    border-color: root.orientation-menu-open ? Theme.timeline-focus : Theme.border-subtle;
 
                     HorizontalLayout {
-                        padding: 2px;
-                        spacing: 2px;
+                        padding-left: 8px;
+                        padding-right: 7px;
+                        spacing: 5px;
+                        alignment: center;
 
-                        orient-16x9 := Rectangle {
-                            height: 22px;
-                            border-radius: Theme.radius-sm;
-                            background: !root.editor-aspect-vertical
-                                ? Theme.surface-active
-                                : (t-16x9.has-hover ? Theme.surface-hover : transparent);
-                            border-width: !root.editor-aspect-vertical ? Theme.border-width : 0px;
-                            border-color: Theme.border-strong;
-
-                            HorizontalLayout {
-                                padding-left: 7px;
-                                padding-right: 7px;
-                                spacing: 5px;
-                                alignment: center;
-
-                                VerticalLayout {
-                                    alignment: center;
-                                    Rectangle {
-                                        width: 14px;
-                                        height: 9px;
-                                        border-radius: 1.5px;
-                                        background: transparent;
-                                        border-width: 1.5px;
-                                        border-color: !root.editor-aspect-vertical ? Theme.timeline-focus : Theme.ink-muted;
-                                    }
-                                }
-
-                                Text {
-                                    text: "16:9";
-                                    color: !root.editor-aspect-vertical ? Theme.ink : Theme.ink-muted;
-                                    font-size: 11px;
-                                    font-weight: !root.editor-aspect-vertical ? 700 : 500;
-                                    vertical-alignment: center;
-                                }
-                            }
-
-                            t-16x9 := TouchArea {
-                                mouse-cursor: pointer;
-
-                                changed has-hover => {
-                                    if (self.has-hover) {
-                                        TooltipState.text = "Orientação Horizontal 16:9 (YouTube)";
-                                        TooltipState.anchor-x = orient-16x9.absolute-position.x + orient-16x9.width / 2;
-                                        TooltipState.anchor-y = orient-16x9.absolute-position.y - 6px;
-                                        TooltipState.below = false;
-                                        TooltipState.visible = true;
-                                    } else if (TooltipState.text == "Orientação Horizontal 16:9 (YouTube)") {
-                                        TooltipState.visible = false;
-                                    }
-                                }
-
-                                clicked => {
-                                    TooltipState.visible = false;
-                                    root.set-orientation-vertical(false);
-                                }
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: root.editor-aspect-vertical ? 9px : 15px;
+                                height: root.editor-aspect-vertical ? 14px : 10px;
+                                border-radius: 2px;
+                                background: transparent;
+                                border-width: 1.5px;
+                                border-color: root.orientation-menu-open || orient-touch.has-hover ? Theme.ink : Theme.ink-muted;
                             }
                         }
 
-                        orient-9x16 := Rectangle {
-                            height: 22px;
-                            border-radius: Theme.radius-sm;
-                            background: root.editor-aspect-vertical
-                                ? Theme.surface-active
-                                : (t-9x16.has-hover ? Theme.surface-hover : transparent);
-                            border-width: root.editor-aspect-vertical ? Theme.border-width : 0px;
-                            border-color: Theme.border-strong;
-
-                            HorizontalLayout {
-                                padding-left: 7px;
-                                padding-right: 7px;
-                                spacing: 5px;
-                                alignment: center;
-
-                                VerticalLayout {
-                                    alignment: center;
-                                    Rectangle {
-                                        width: 8px;
-                                        height: 13px;
-                                        border-radius: 1.5px;
-                                        background: transparent;
-                                        border-width: 1.5px;
-                                        border-color: root.editor-aspect-vertical ? Theme.timeline-focus : Theme.ink-muted;
-                                    }
-                                }
-
-                                Text {
-                                    text: "9:16";
-                                    color: root.editor-aspect-vertical ? Theme.ink : Theme.ink-muted;
-                                    font-size: 11px;
-                                    font-weight: root.editor-aspect-vertical ? 700 : 500;
-                                    vertical-alignment: center;
-                                }
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                width: 12px;
+                                height: 12px;
+                                source: @image-url("../icons/chevron-down.svg");
+                                image-fit: contain;
+                                colorize: root.orientation-menu-open || orient-touch.has-hover ? Theme.ink : Theme.ink-muted;
                             }
+                        }
+                    }
 
-                            t-9x16 := TouchArea {
-                                mouse-cursor: pointer;
+                    orient-touch := TouchArea {
+                        mouse-cursor: pointer;
 
-                                changed has-hover => {
-                                    if (self.has-hover) {
-                                        TooltipState.text = "Orientação Vertical 9:16 (Reels / TikTok / Kwai)";
-                                        TooltipState.anchor-x = orient-9x16.absolute-position.x + orient-9x16.width / 2;
-                                        TooltipState.anchor-y = orient-9x16.absolute-position.y - 6px;
-                                        TooltipState.below = false;
-                                        TooltipState.visible = true;
-                                    } else if (TooltipState.text == "Orientação Vertical 9:16 (Reels / TikTok / Kwai)") {
-                                        TooltipState.visible = false;
-                                    }
-                                }
-
-                                clicked => {
-                                    TooltipState.visible = false;
-                                    root.set-orientation-vertical(true);
-                                }
+                        changed has-hover => {
+                            if (self.has-hover && !root.orientation-menu-open) {
+                                TooltipState.text = root.editor-aspect-vertical
+                                    ? "Orientação: 9:16 Vertical"
+                                    : "Orientação: 16:9 Horizontal";
+                                TooltipState.anchor-x = orient-btn.absolute-position.x + orient-btn.width / 2;
+                                TooltipState.anchor-y = orient-btn.absolute-position.y - 6px;
+                                TooltipState.below = false;
+                                TooltipState.visible = true;
+                            } else if (TooltipState.text == "Orientação: 9:16 Vertical"
+                                || TooltipState.text == "Orientação: 16:9 Horizontal") {
+                                TooltipState.visible = false;
                             }
+                        }
+
+                        clicked => {
+                            TooltipState.visible = false;
+                            root.toggle-orientation-menu(
+                                orient-btn.absolute-position.x + orient-btn.width,
+                                orient-btn.absolute-position.y
+                            );
                         }
                     }
                 }

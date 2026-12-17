@@ -9,6 +9,7 @@ export struct ProjectCardItem {
     name: string,
     path-label: string,
     resolution-label: string,
+    is-vertical: bool,
     clips-label: string,
     updated-label: string,
     has-takes: bool,
@@ -643,9 +644,9 @@ export component ProjectsView inherits Rectangle {
                                         VerticalLayout {
                                             alignment: center;
                                             Rectangle {
-                                                width: 12px;
-                                                height: 8px;
-                                                border-radius: 3px;
+                                                width: proj.is-vertical ? 8px : 13px;
+                                                height: proj.is-vertical ? 13px : 8px;
+                                                border-radius: 2px;
                                                 background: transparent;
                                                 border-width: Theme.border-width;
                                                 border-color: Theme.ink-subtle;
