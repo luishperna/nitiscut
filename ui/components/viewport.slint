@@ -44,6 +44,7 @@ export component Viewport inherits Rectangle {
     in property <image> editor-frame;
     in property <string> editor-clip-label: "";
     in property <float> playhead-fraction: 0.0;
+    in property <bool> has-selected-overlay: false;
     in property <[ViewportOverlayItem]> viewport-overlays;
 
     // Alignment guide visibility during overlay drag
@@ -52,6 +53,8 @@ export component Viewport inherits Rectangle {
     property <bool> guide-center-y: false;
 
     callback import-video-clicked();
+    callback toggle-playback();
+    callback clear-overlay-selection();
     callback clip-pan-adjusted(float, float);
     callback overlay-clicked(int);
     callback overlay-repositioned(int, float, float);
@@ -217,19 +220,25 @@ export component Viewport inherits Rectangle {
                     image-fit: cover;
                 }
 
-                // Drag to pan framing when zoomed in (>1.0x) or in 9:16 Reels vertical mode
-                if root.has-editor-frame && root.base-track-visible && (root.editor-aspect-vertical || root.editor-zoom > 1.01) : TouchArea {
+                // Background click (play/pause or deselect overlays) & drag-to-pan framing when zoomed or in 9:16
+                if root.has-editor-frame && root.base-track-visible : TouchArea {
+                    property <bool> can-pan: root.editor-aspect-vertical || root.editor-zoom > 1.01;
                     property <length> last-x: 0px;
                     property <length> last-y: 0px;
-                    mouse-cursor: self.pressed ? grabbing : grab;
+                    property <bool> did-drag: false;
+                    mouse-cursor: self.can-pan ? (self.pressed ? grabbing : grab) : pointer;
                     pointer-event(ev) => {
                         if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
                             self.last-x = self.mouse-x;
                             self.last-y = self.mouse-y;
-                            root.begin-edit-gesture();
-                        } else if (ev.kind == PointerEventKind.move && self.pressed) {
+                            self.did-drag = false;
+                            if (self.can-pan) {
+                                root.begin-edit-gesture();
+                            }
+                        } else if (ev.kind == PointerEventKind.move && self.pressed && self.can-pan) {
                             if (preview-canvas.width > 1px && preview-canvas.height > 1px) {
                                 if (Math.abs(self.mouse-x - self.last-x) >= 3px || Math.abs(self.mouse-y - self.last-y) >= 3px) {
+                                    self.did-drag = true;
                                     root.clip-pan-adjusted(
                                         -((self.mouse-x - self.last-x) / preview-canvas.width) * 2.0,
                                         -((self.mouse-y - self.last-y) / preview-canvas.height) * 2.0
@@ -239,7 +248,17 @@ export component Viewport inherits Rectangle {
                                 }
                             }
                         } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
-                            root.end-edit-gesture();
+                            if (self.can-pan) {
+                                root.end-edit-gesture();
+                            }
+                            if (ev.kind == PointerEventKind.up && !self.did-drag) {
+                                if (root.has-selected-overlay) {
+                                    root.clear-overlay-selection();
+                                } else {
+                                    root.toggle-playback();
+                                }
+                            }
+                            self.did-drag = false;
                         }
                     }
                 }

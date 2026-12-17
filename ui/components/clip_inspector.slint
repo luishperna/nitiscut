@@ -25,6 +25,7 @@ component SpeedChip inherits Rectangle {
     }
 
     touch := TouchArea {
+        mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
 }
@@ -34,8 +35,10 @@ export component ClipInspectorContent inherits VerticalLayout {
     in property <string> speed-label: "1.0x";
     in property <float> speed-value: 1.0;
     in property <string> zoom-label: "1.00x";
+    in property <float> zoom-value: 1.0;
     in property <bool> aspect-is-vertical: false;
     in property <bool> clip-muted: false;
+    in property <float> volume-value: 1.0;
     in property <string> volume-label: "100%";
 
     // Contextual Overlay Layer Inspector (RF05, RF06, RF07)
@@ -51,8 +54,10 @@ export component ClipInspectorContent inherits VerticalLayout {
     callback set-speed(float);
     callback set-aspect-vertical(bool);
     callback adjust-zoom(int);
+    callback set-zoom(float);
     callback toggle-clip-muted();
     callback adjust-volume(int);
+    callback set-volume(float);
     callback delete-selected();
 
     callback overlay-text-changed(string);
@@ -562,37 +567,91 @@ export component ClipInspectorContent inherits VerticalLayout {
                         font-size: 11px;
                         vertical-alignment: center;
                     }
-                    HorizontalLayout {
-                        spacing: Theme.spacing-xs;
+                    Rectangle {
+                        min-width: 52px;
+                        height: 22px;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.code-bg;
+                        border-width: Theme.border-width;
+                        border-color: Theme.border-subtle;
+                        Text { text: root.zoom-label; color: Theme.ink; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                    }
+                }
+
+                // Interactive zoom slider (1.0x .. 4.0x) + fine step buttons
+                HorizontalLayout {
+                    spacing: Theme.spacing-xs;
+                    alignment: stretch;
+
+                    Rectangle {
+                        width: 24px;
+                        height: 24px;
+                        border-radius: Theme.radius-sm;
+                        background: z-dec.has-hover ? Theme.surface-hover : Theme.surface-active;
+                        border-width: Theme.border-width;
+                        border-color: Theme.border-strong;
+                        Image { width: 12px; height: 12px; source: @image-url("../icons/minus.svg"); image-fit: contain; colorize: Theme.ink; }
+                        z-dec := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-zoom(-1); } }
+                    }
+
+                    zoom-track := Rectangle {
+                        horizontal-stretch: 1;
+                        height: 24px;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.code-bg;
+                        border-width: Theme.border-width;
+                        border-color: zoom-slider-ta.has-hover || zoom-slider-ta.pressed ? Theme.timeline-focus : Theme.border-subtle;
+                        clip: true;
+
+                        property <float> norm: Math.clamp((root.zoom-value - 1.0) / 3.0, 0.0, 1.0);
+
                         Rectangle {
-                            width: 24px;
-                            height: 24px;
-                            border-radius: Theme.radius-sm;
-                            background: z-dec.has-hover ? Theme.surface-hover : Theme.surface-active;
-                            border-width: Theme.border-width;
-                            border-color: Theme.border-strong;
-                            Image { width: 12px; height: 12px; source: @image-url("../icons/minus.svg"); image-fit: contain; colorize: Theme.ink; }
-                            z-dec := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-zoom(-1); } }
+                            x: 0px;
+                            y: 0px;
+                            height: parent.height;
+                            width: parent.width * parent.norm;
+                            background: Theme.timeline-focus;
+                            opacity: 0.28;
                         }
+
                         Rectangle {
-                            min-width: 56px;
-                            height: 24px;
-                            border-radius: Theme.radius-sm;
-                            background: Theme.code-bg;
-                            border-width: Theme.border-width;
-                            border-color: Theme.border-subtle;
-                            Text { text: root.zoom-label; color: Theme.ink; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                            x: Math.clamp(parent.width * parent.norm - 3px, 2px, parent.width - 8px);
+                            y: 4px;
+                            width: 6px;
+                            height: parent.height - 8px;
+                            border-radius: 3px;
+                            background: Theme.timeline-focus;
                         }
-                        Rectangle {
-                            width: 24px;
-                            height: 24px;
-                            border-radius: Theme.radius-sm;
-                            background: z-inc.has-hover ? Theme.surface-hover : Theme.surface-active;
-                            border-width: Theme.border-width;
-                            border-color: Theme.border-strong;
-                            Image { width: 12px; height: 12px; source: @image-url("../icons/plus.svg"); image-fit: contain; colorize: Theme.ink; }
-                            z-inc := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-zoom(1); } }
+
+                        zoom-slider-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            pointer-event(ev) => {
+                                if (ev.kind == PointerEventKind.down) {
+                                    root.begin-edit-gesture();
+                                }
+                                if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
+                                    if (zoom-track.width > 1px) {
+                                        root.set-zoom(
+                                            Math.round((1.0 + Math.clamp(self.mouse-x / zoom-track.width, 0.0, 1.0) * 3.0) * 20.0) / 20.0
+                                        );
+                                    }
+                                }
+                                if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                    root.end-edit-gesture();
+                                }
+                            }
                         }
+                    }
+
+                    Rectangle {
+                        width: 24px;
+                        height: 24px;
+                        border-radius: Theme.radius-sm;
+                        background: z-inc.has-hover ? Theme.surface-hover : Theme.surface-active;
+                        border-width: Theme.border-width;
+                        border-color: Theme.border-strong;
+                        Image { width: 12px; height: 12px; source: @image-url("../icons/plus.svg"); image-fit: contain; colorize: Theme.ink; }
+                        z-inc := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-zoom(1); } }
                     }
                 }
             }
@@ -656,44 +715,112 @@ export component ClipInspectorContent inherits VerticalLayout {
                     }
                 }
 
-                HorizontalLayout {
-                    alignment: space-between;
-                    Text {
-                        text: "Volume";
-                        color: Theme.ink-muted;
-                        font-size: 11px;
-                        vertical-alignment: center;
-                    }
+                VerticalLayout {
+                    spacing: Theme.spacing-xs;
+                    opacity: root.clip-muted ? 0.4 : 1.0;
+
                     HorizontalLayout {
-                        spacing: Theme.spacing-xs;
-                        Rectangle {
-                            width: 24px;
-                            height: 24px;
-                            border-radius: Theme.radius-sm;
-                            background: v-dec.has-hover ? Theme.surface-hover : Theme.surface-active;
-                            border-width: Theme.border-width;
-                            border-color: Theme.border-strong;
-                            Image { width: 12px; height: 12px; source: @image-url("../icons/minus.svg"); image-fit: contain; colorize: Theme.ink; }
-                            v-dec := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-volume(-1); } }
+                        alignment: space-between;
+                        Text {
+                            text: "Volume";
+                            color: Theme.ink-muted;
+                            font-size: 11px;
+                            vertical-alignment: center;
                         }
                         Rectangle {
-                            min-width: 56px;
-                            height: 24px;
+                            min-width: 52px;
+                            height: 22px;
                             border-radius: Theme.radius-sm;
                             background: Theme.code-bg;
                             border-width: Theme.border-width;
                             border-color: Theme.border-subtle;
                             Text { text: root.volume-label; color: Theme.ink; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
                         }
+                    }
+
+                    // Interactive volume slider (0% .. 200%) + fine step buttons (disabled when muted)
+                    HorizontalLayout {
+                        spacing: Theme.spacing-xs;
+                        alignment: stretch;
+
                         Rectangle {
                             width: 24px;
                             height: 24px;
                             border-radius: Theme.radius-sm;
-                            background: v-inc.has-hover ? Theme.surface-hover : Theme.surface-active;
+                            background: (!root.clip-muted && v-dec.has-hover) ? Theme.surface-hover : Theme.surface-active;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-strong;
+                            Image { width: 12px; height: 12px; source: @image-url("../icons/minus.svg"); image-fit: contain; colorize: Theme.ink; }
+                            v-dec := TouchArea {
+                                enabled: !root.clip-muted;
+                                mouse-cursor: root.clip-muted ? default : pointer;
+                                clicked => { root.adjust-volume(-1); }
+                            }
+                        }
+
+                        vol-track := Rectangle {
+                            horizontal-stretch: 1;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.code-bg;
+                            border-width: Theme.border-width;
+                            border-color: (!root.clip-muted && (vol-slider-ta.has-hover || vol-slider-ta.pressed)) ? Theme.timeline-focus : Theme.border-subtle;
+                            clip: true;
+
+                            property <float> norm: Math.clamp(root.volume-value / 2.0, 0.0, 1.0);
+
+                            Rectangle {
+                                x: 0px;
+                                y: 0px;
+                                height: parent.height;
+                                width: parent.width * parent.norm;
+                                background: Theme.timeline-focus;
+                                opacity: 0.28;
+                            }
+
+                            Rectangle {
+                                x: Math.clamp(parent.width * parent.norm - 3px, 2px, parent.width - 8px);
+                                y: 4px;
+                                width: 6px;
+                                height: parent.height - 8px;
+                                border-radius: 3px;
+                                background: Theme.timeline-focus;
+                            }
+
+                            vol-slider-ta := TouchArea {
+                                enabled: !root.clip-muted;
+                                mouse-cursor: root.clip-muted ? default : pointer;
+                                pointer-event(ev) => {
+                                    if (ev.kind == PointerEventKind.down) {
+                                        root.begin-edit-gesture();
+                                    }
+                                    if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
+                                        if (vol-track.width > 1px) {
+                                            root.set-volume(
+                                                Math.round((Math.clamp(self.mouse-x / vol-track.width, 0.0, 1.0) * 2.0) * 20.0) / 20.0
+                                            );
+                                        }
+                                    }
+                                    if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                        root.end-edit-gesture();
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: (!root.clip-muted && v-inc.has-hover) ? Theme.surface-hover : Theme.surface-active;
                             border-width: Theme.border-width;
                             border-color: Theme.border-strong;
                             Image { width: 12px; height: 12px; source: @image-url("../icons/plus.svg"); image-fit: contain; colorize: Theme.ink; }
-                            v-inc := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-volume(1); } }
+                            v-inc := TouchArea {
+                                enabled: !root.clip-muted;
+                                mouse-cursor: root.clip-muted ? default : pointer;
+                                clicked => { root.adjust-volume(1); }
+                            }
                         }
                     }
                 }
@@ -733,6 +860,7 @@ export component ClipInspectorContent inherits VerticalLayout {
             }
 
             del-touch := TouchArea {
+                mouse-cursor: pointer;
                 clicked => { root.delete-selected(); }
             }
         }

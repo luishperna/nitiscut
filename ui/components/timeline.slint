@@ -108,6 +108,7 @@ export component MagneticTimeline inherits Rectangle {
     callback toggle-audio-locked();
     callback audio-clip-toggle-mute(int);
     callback audio-clip-delete(int);
+    callback clear-selection();
 
     property <length> header-w: 144px;
     property <length> scrollbar-h: 10px;
@@ -439,7 +440,7 @@ export component MagneticTimeline inherits Rectangle {
                 height: parent.height;
                 clip: true;
 
-                for i in 40 : Rectangle {
+                for i in 90 : Rectangle {
                     property <int> tick-idx: root.first-visible-tick + i;
                     property <int> tick-sec: self.tick-idx * root.tick-step-secs;
 
@@ -492,6 +493,9 @@ export component MagneticTimeline inherits Rectangle {
                         if (ev.kind == PointerEventKind.move || ev.kind == PointerEventKind.down) {
                             root.update-hover(self.mouse-x);
                         }
+                        if (ev.kind == PointerEventKind.down) {
+                            root.clear-selection();
+                        }
                         if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
                             root.seek-at-view-x(self.mouse-x);
                         }
@@ -536,7 +540,7 @@ export component MagneticTimeline inherits Rectangle {
                 height: parent.height;
                 clip: true;
 
-                for i in 40 : Rectangle {
+                for i in 90 : Rectangle {
                     property <int> tick-idx: root.first-visible-tick + i;
                     x: self.tick-idx * root.tick-px - root.effective-scroll-x;
                     y: 0px;
@@ -560,6 +564,9 @@ export component MagneticTimeline inherits Rectangle {
                     pointer-event(ev) => {
                         if (ev.kind == PointerEventKind.move || ev.kind == PointerEventKind.down) {
                             root.update-hover(self.mouse-x);
+                        }
+                        if (ev.kind == PointerEventKind.down) {
+                            root.clear-selection();
                         }
                         if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
                             root.seek-at-view-x(self.mouse-x);
@@ -1566,10 +1573,11 @@ export component MagneticTimeline inherits Rectangle {
                 background: Theme.timeline-focus;
             }
 
-            // Attached Quick-Split Button mounted directly on the playhead (RF05)
+            // Attached Quick-Split Button mounted cleanly in the ruler bar (RF05)
+            // Placed at y: 2px so it never overlaps the top overlay track below the ruler.
             if root.base-clips.length > 0 && !root.base-track-locked : Rectangle {
                 x: 0px;
-                y: 28px;
+                y: 2px;
                 width: 24px;
                 height: 22px;
                 border-radius: Theme.radius-sm;

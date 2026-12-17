@@ -372,6 +372,7 @@ export component RecordControlsBar inherits Rectangle {
                     }
 
                     edit-btn := TouchArea {
+                        mouse-cursor: pointer;
                         clicked => { root.go-to-editor(); }
                     }
                 }
@@ -453,6 +454,15 @@ export component RecordControlsBar inherits Rectangle {
                         height: parent.height;
                         width: parent.width * Math.clamp(root.motion-level, 0.0, 1.0);
                         background: root.motion-level >= root.motion-threshold ? Theme.rec : Theme.standby;
+                    }
+
+                    // Visual sensitivity threshold cut-off marker
+                    Rectangle {
+                        x: Math.clamp(parent.width * Math.clamp(root.motion-threshold, 0.0, 1.0) - 1px, 0px, parent.width - 2px);
+                        y: 0px;
+                        width: 2px;
+                        height: parent.height;
+                        background: Theme.ink;
                     }
                 }
             }
@@ -656,6 +666,7 @@ export component RecordInspectorContent inherits VerticalLayout {
                     }
 
                     p-touch := TouchArea {
+                        mouse-cursor: pointer;
                         clicked => {
                             root.selected-profile-index = prof.index;
                             root.select-profile(prof.index);

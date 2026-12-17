@@ -169,6 +169,7 @@ export component ExportModal inherits Rectangle {
                     background: Theme.code-bg;
                     border-width: Theme.border-width;
                     border-color: Theme.border-subtle;
+                    clip: true;
 
                     HorizontalLayout {
                         padding-left: Theme.spacing-md;
@@ -177,6 +178,7 @@ export component ExportModal inherits Rectangle {
                         alignment: space-between;
 
                         Text {
+                            min-width: 0px;
                             horizontal-stretch: 1;
                             text: root.output-path;
                             color: Theme.ink;
@@ -213,9 +215,11 @@ export component ExportModal inherits Rectangle {
                 }
 
                 Text {
+                    min-width: 0px;
                     text: root.strategy-hint;
                     color: Theme.ink-muted;
                     font-size: 10px;
+                    overflow: elide;
                 }
             }
 

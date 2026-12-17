@@ -60,6 +60,8 @@ export component TitleBar inherits Rectangle {
     in property <string> status-label: "STANDBY";
     in-out property <bool> inspector-open: true;
     in property <bool> is-maximized: false;
+    in property <bool> has-clips: false;
+    in property <bool> is-recording: false;
     property <bool> editing-project-name: false;
     property <string> draft-project-name: "";
 
@@ -357,9 +359,13 @@ export component TitleBar inherits Rectangle {
                 alignment: center;
 
                 export-btn := Rectangle {
+                    property <bool> can-export: root.has-clips && !root.is-recording;
                     height: 26px;
                     border-radius: Theme.radius-sm;
-                    background: export-touch.has-hover ? Theme.accent-hover : Theme.accent;
+                    background: !self.can-export
+                        ? Theme.surface-elevated
+                        : (export-touch.has-hover ? Theme.accent-hover : Theme.accent);
+                    opacity: self.can-export ? 1.0 : 0.45;
 
                     HorizontalLayout {
                         padding-left: 10px;
@@ -374,13 +380,13 @@ export component TitleBar inherits Rectangle {
                                 height: 13px;
                                 source: @image-url("../icons/upload.svg");
                                 image-fit: contain;
-                                colorize: Theme.accent-ink;
+                                colorize: export-btn.can-export ? Theme.accent-ink : Theme.ink-muted;
                             }
                         }
 
                         Text {
                             text: "Exportar";
-                            color: Theme.accent-ink;
+                            color: export-btn.can-export ? Theme.accent-ink : Theme.ink-muted;
                             font-size: 11px;
                             font-weight: 700;
                             vertical-alignment: center;
@@ -388,23 +394,29 @@ export component TitleBar inherits Rectangle {
                     }
 
                     export-touch := TouchArea {
-                        mouse-cursor: pointer;
+                        mouse-cursor: export-btn.can-export ? pointer : default;
 
                         changed has-hover => {
                             if (self.has-hover) {
-                                TooltipState.text = "Exportar Vídeo Completo (Ctrl+E)";
+                                TooltipState.text = root.is-recording
+                                    ? "Pare a gravação antes de exportar"
+                                    : (!root.has-clips
+                                        ? "Adicione ou grave um vídeo para exportar"
+                                        : "Exportar Vídeo Completo (Ctrl+E)");
                                 TooltipState.anchor-x = export-btn.absolute-position.x + export-btn.width / 2;
                                 TooltipState.anchor-y = export-btn.absolute-position.y + export-btn.height + 8px;
                                 TooltipState.below = true;
                                 TooltipState.visible = true;
-                            } else if (TooltipState.text == "Exportar Vídeo Completo (Ctrl+E)") {
+                            } else {
                                 TooltipState.visible = false;
                             }
                         }
 
                         clicked => {
-                            TooltipState.visible = false;
-                            root.request-export();
+                            if (export-btn.can-export) {
+                                TooltipState.visible = false;
+                                root.request-export();
+                            }
                         }
                     }
                 }

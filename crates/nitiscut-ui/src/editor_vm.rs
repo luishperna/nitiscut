@@ -123,28 +123,54 @@ pub fn build_inspector_state(session: &EditorSession) -> ClipInspectorState {
         return state;
     }
 
-    let selected_count = session.selection().len() as i32;
-    let first_selected = session
+    let selected_clips: Vec<_> = session
         .timeline()
         .base_track
         .clips()
         .iter()
-        .find(|clip| session.selection().is_selected(clip.id));
+        .filter(|clip| session.selection().is_selected(clip.id))
+        .collect();
+    let selected_count = selected_clips.len() as i32;
 
-    if let Some(clip) = first_selected {
+    if let Some(clip) = selected_clips.first() {
         let zoom = clip.crop.zoom();
         let vol = clip.volume.value();
+        let mixed_speed = selected_clips
+            .iter()
+            .skip(1)
+            .any(|c| (c.speed.value() - clip.speed.value()).abs() > 0.01);
+        let mixed_zoom = selected_clips
+            .iter()
+            .skip(1)
+            .any(|c| (c.crop.zoom() - zoom).abs() > 0.01);
+        let mixed_volume = selected_clips
+            .iter()
+            .skip(1)
+            .any(|c| (c.volume.value() - vol).abs() > 0.01);
+
         state.selected_count = selected_count;
-        state.speed_label = format!("{:.1}x", clip.speed.value());
+        state.speed_label = if mixed_speed {
+            "Misto".to_owned()
+        } else {
+            format!("{:.1}x", clip.speed.value())
+        };
         state.speed_value = clip.speed.value();
-        state.zoom_label = format!("{zoom:.2}x");
+        state.zoom_label = if mixed_zoom {
+            "Misto".to_owned()
+        } else {
+            format!("{zoom:.2}x")
+        };
         state.zoom_value = zoom;
         state.pan_x = clip.crop.pan_x();
         state.pan_y = clip.crop.pan_y();
         state.aspect_is_vertical = clip.crop.aspect_ratio() == AspectRatio::Vertical9x16;
         state.clip_muted = clip.muted;
         state.volume_value = vol;
-        state.volume_label = format!("{}%", (vol * 100.0).round() as u32);
+        state.volume_label = if mixed_volume {
+            "Misto".to_owned()
+        } else {
+            format!("{}%", (vol * 100.0).round() as u32)
+        };
     }
 
     state

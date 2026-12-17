@@ -7,46 +7,81 @@ export component VoiceoverOverlay inherits Rectangle {
     // 0 = Idle, 1..=3 = Countdown (3..2..1), -1 = Actively Recording Voice
     in property <int> voiceover-phase: 0;
     in property <float> audio-level: 0.0;
+    in property <string> elapsed-label: "00:00";
     callback stop-voiceover();
 
     visible: root.voiceover-phase != 0;
     background: transparent;
 
-    // 3..2..1 Countdown Badge
-    if root.voiceover-phase > 0 : Rectangle {
-        width: 150px;
-        height: 150px;
-        border-radius: 75px;
-        background: Theme.surface-elevated;
-        border-width: 2px;
-        border-color: Theme.standby;
+    // 3..2..1 Countdown Badge + Cancel Button
+    if root.voiceover-phase > 0 : VerticalLayout {
+        alignment: center;
+        spacing: Theme.spacing-md;
 
-        VerticalLayout {
+        HorizontalLayout {
             alignment: center;
-            spacing: Theme.spacing-xs;
+            Rectangle {
+                width: 150px;
+                height: 150px;
+                border-radius: 75px;
+                background: Theme.surface-elevated;
+                border-width: 2px;
+                border-color: Theme.standby;
 
-            Text {
-                text: root.voiceover-phase;
-                color: Theme.standby;
-                font-size: 56px;
-                font-weight: 700;
-                horizontal-alignment: center;
+                VerticalLayout {
+                    alignment: center;
+                    spacing: Theme.spacing-xs;
+
+                    Text {
+                        text: root.voiceover-phase;
+                        color: Theme.standby;
+                        font-size: 56px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                    }
+
+                    Text {
+                        text: "PREPARE A VOZ";
+                        color: Theme.ink-muted;
+                        font-size: 10px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                    }
+                }
             }
+        }
 
-            Text {
-                text: "PREPARE A VOZ";
-                color: Theme.ink-muted;
-                font-size: 10px;
-                font-weight: 700;
-                horizontal-alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 112px;
+                height: 30px;
+                border-radius: Theme.radius-md;
+                background: cancel-countdown-touch.has-hover ? Theme.surface-hover : Theme.surface-elevated;
+                border-width: Theme.border-width;
+                border-color: Theme.border-strong;
+
+                Text {
+                    text: "Cancelar";
+                    color: Theme.ink;
+                    font-size: 11px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                cancel-countdown-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.stop-voiceover(); }
+                }
             }
         }
     }
 
-    // Active Live Voiceover Pill with Live VU Meter
+    // Active Live Voiceover Pill with Live VU Meter & Duration Counter
     if root.voiceover-phase < 0 : Rectangle {
         y: Theme.spacing-lg;
-        width: 310px;
+        width: 340px;
         height: 46px;
         border-radius: Theme.radius-md;
         background: Theme.surface-elevated;
@@ -65,19 +100,31 @@ export component VoiceoverOverlay inherits Rectangle {
                 horizontal-stretch: 1;
 
                 HorizontalLayout {
-                    spacing: Theme.spacing-xs;
-                    VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            width: 8px;
-                            height: 8px;
-                            border-radius: 4px;
-                            background: Theme.rec;
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        spacing: Theme.spacing-xs;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 8px;
+                                height: 8px;
+                                border-radius: 4px;
+                                background: Theme.rec;
+                            }
+                        }
+                        Text {
+                            text: "GRAVANDO NARRAÇÃO";
+                            color: Theme.rec;
+                            font-size: 11px;
+                            font-weight: 700;
+                            vertical-alignment: center;
                         }
                     }
+
                     Text {
-                        text: "GRAVANDO NARRAÇÃO";
-                        color: Theme.rec;
+                        text: root.elapsed-label;
+                        color: Theme.ink;
                         font-size: 11px;
                         font-weight: 700;
                         vertical-alignment: center;
@@ -122,6 +169,7 @@ export component VoiceoverOverlay inherits Rectangle {
                     }
 
                     stop-touch := TouchArea {
+                        mouse-cursor: pointer;
                         clicked => { root.stop-voiceover(); }
                     }
                 }

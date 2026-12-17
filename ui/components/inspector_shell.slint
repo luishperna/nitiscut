@@ -26,8 +26,10 @@ export component InspectorShell inherits Rectangle {
     in property <string> clip-speed-label: "1.0x";
     in property <float> clip-speed-value: 1.0;
     in property <string> clip-zoom-label: "1.00x";
+    in property <float> clip-zoom-value: 1.0;
     in property <bool> clip-aspect-vertical: false;
     in property <bool> clip-muted: false;
+    in property <float> clip-volume-value: 1.0;
     in property <string> clip-volume-label: "100%";
 
     // Contextual Overlay Inspector bindings (RF05, RF06, RF07)
@@ -51,8 +53,10 @@ export component InspectorShell inherits Rectangle {
     callback set-clip-speed(float);
     callback set-clip-aspect-vertical(bool);
     callback adjust-clip-zoom(int);
+    callback set-clip-zoom(float);
     callback toggle-clip-muted();
     callback adjust-clip-volume(int);
+    callback set-clip-volume(float);
     callback delete-selected-clips();
 
     callback overlay-text-changed(string);
@@ -82,6 +86,7 @@ export component InspectorShell inherits Rectangle {
             background: rail-touch.has-hover ? Theme.surface-elevated : Theme.surface;
 
             rail-touch := TouchArea {
+                mouse-cursor: pointer;
                 clicked => {
                     root.open = true;
                 }
@@ -191,8 +196,10 @@ export component InspectorShell inherits Rectangle {
                         speed-label: root.clip-speed-label;
                         speed-value: root.clip-speed-value;
                         zoom-label: root.clip-zoom-label;
+                        zoom-value: root.clip-zoom-value;
                         aspect-is-vertical: root.clip-aspect-vertical;
                         clip-muted: root.clip-muted;
+                        volume-value: root.clip-volume-value;
                         volume-label: root.clip-volume-label;
 
                         has-selected-overlay: root.has-selected-overlay;
@@ -207,8 +214,10 @@ export component InspectorShell inherits Rectangle {
                         set-speed(s) => { root.set-clip-speed(s); }
                         set-aspect-vertical(v) => { root.set-clip-aspect-vertical(v); }
                         adjust-zoom(d) => { root.adjust-clip-zoom(d); }
+                        set-zoom(z) => { root.set-clip-zoom(z); }
                         toggle-clip-muted => { root.toggle-clip-muted(); }
                         adjust-volume(d) => { root.adjust-clip-volume(d); }
+                        set-volume(v) => { root.set-clip-volume(v); }
                         delete-selected => { root.delete-selected-clips(); }
 
                         overlay-text-changed(t) => { root.overlay-text-changed(t); }

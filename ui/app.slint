@@ -99,6 +99,7 @@ export component MainWindow inherits Window {
     in-out property <float> clip-zoom-value: 1.0;
     in-out property <bool> clip-aspect-vertical: false;
     in-out property <bool> clip-muted: false;
+    in-out property <float> clip-volume-value: 1.0;
     in-out property <string> clip-volume-label: "100%";
     in-out property <bool> has-selected-overlay: false;
     in-out property <int> selected-overlay-kind: 0;
@@ -114,6 +115,7 @@ export component MainWindow inherits Window {
 
     // Voiceover (RF10) & Export Modal (TASK-12)
     in-out property <int> voiceover-phase: 0;
+    in-out property <string> voiceover-elapsed-label: "00:00";
     in-out property <bool> export-modal-open: false;
     in-out property <bool> settings-modal-open: false;
     in-out property <int> export-preset-index: 0;
@@ -144,6 +146,8 @@ export component MainWindow inherits Window {
     callback open-active-project-folder();
     callback open-projects-root-folder();
     callback project-search-changed(string);
+    callback project-sort-changed(int);
+    callback refresh-projects();
     callback rename-project(string);
     callback open-external-url(string);
 
@@ -196,8 +200,11 @@ export component MainWindow inherits Window {
     callback set-clip-speed(float);
     callback set-clip-aspect-vertical(bool);
     callback adjust-clip-zoom(int);
+    callback set-clip-zoom(float);
     callback toggle-clip-muted();
     callback adjust-clip-volume(int);
+    callback set-clip-volume(float);
+    callback clear-selection();
     callback undo-clicked();
     callback redo-clicked();
     callback begin-edit-gesture();
@@ -239,7 +246,9 @@ export component MainWindow inherits Window {
             }
             if (root.active-mode == 2 && !root.export-modal-open && !root.settings-modal-open) {
                 if (event.modifiers.control && (event.text == "a" || event.text == "A")) {
-                    root.select-all-clips();
+                    if (root.base-clips.length > 0 && !root.is-recording) {
+                        root.select-all-clips();
+                    }
                     return accept;
                 }
                 if (event.modifiers.control && (event.text == "i" || event.text == "I")) {
@@ -247,8 +256,10 @@ export component MainWindow inherits Window {
                     return accept;
                 }
                 if (event.modifiers.control && (event.text == "e" || event.text == "E")) {
-                    root.export-modal-open = true;
-                    root.request-export();
+                    if (root.base-clips.length > 0 && !root.is-recording) {
+                        root.export-modal-open = true;
+                        root.request-export();
+                    }
                     return accept;
                 }
                 if (event.modifiers.control && event.modifiers.shift && (event.text == "z" || event.text == "Z")) {
@@ -265,7 +276,9 @@ export component MainWindow inherits Window {
                 }
                 if ((event.modifiers.control && (event.text == "b" || event.text == "B"))
                     || (!event.modifiers.control && !event.modifiers.alt && (event.text == "s" || event.text == "S"))) {
-                    root.split-clicked();
+                    if (root.base-clips.length > 0 && !root.is-recording) {
+                        root.split-clicked();
+                    }
                     return accept;
                 }
                 if (!event.modifiers.control && !event.modifiers.alt && (event.text == "t" || event.text == "T")) {
@@ -281,7 +294,9 @@ export component MainWindow inherits Window {
                     return accept;
                 }
                 if (!event.modifiers.control && !event.modifiers.alt && (event.text == "v" || event.text == "V")) {
-                    root.toggle-voiceover();
+                    if ((root.base-clips.length > 0 && !root.is-recording) || root.voiceover-phase != 0) {
+                        root.toggle-voiceover();
+                    }
                     return accept;
                 }
                 if (!event.modifiers.control && !event.modifiers.alt && (event.text == "m" || event.text == "M")) {
@@ -357,6 +372,8 @@ export component MainWindow inherits Window {
                 active-project-name: root.active-project-name;
                 inspector-open <=> root.inspector-open;
                 is-maximized: root.is-maximized;
+                has-clips: root.base-clips.length > 0;
+                is-recording: root.is-recording;
                 status-kind: root.status-kind;
                 status-label: root.status-label;
 
@@ -390,6 +407,8 @@ export component MainWindow inherits Window {
                 delete-project(idx) => { root.delete-project(idx); }
                 open-folder-clicked => { root.open-project-folder(); }
                 search-changed(q) => { root.project-search-changed(q); }
+                sort-mode-changed(m) => { root.project-sort-changed(m); }
+                refresh-projects => { root.refresh-projects(); }
                 open-external-url(url) => { root.open-external-url(url); }
                 open-settings => { root.settings-modal-open = true; }
             }
@@ -426,8 +445,11 @@ export component MainWindow inherits Window {
                             editor-frame: root.editor-frame;
                             editor-clip-label: root.editor-clip-label;
                             playhead-fraction: root.playhead-fraction;
+                            has-selected-overlay: root.has-selected-overlay;
                             viewport-overlays: root.viewport-overlays;
                             import-video-clicked => { root.import-video-clicked(); }
+                            toggle-playback => { root.toggle-playback(); }
+                            clear-overlay-selection => { root.clear-selection(); }
                             clip-pan-adjusted(dx, dy) => { root.clip-pan-adjusted(dx, dy); }
                             overlay-clicked(idx) => { root.overlay-clicked(idx); }
                             overlay-repositioned(idx, x, y) => { root.overlay-repositioned(idx, x, y); }
@@ -442,6 +464,7 @@ export component MainWindow inherits Window {
                             height: 100%;
                             voiceover-phase: root.voiceover-phase;
                             audio-level: root.voiceover-audio-level;
+                            elapsed-label: root.voiceover-elapsed-label;
                             stop-voiceover => { root.toggle-voiceover(); }
                         }
                     }
@@ -478,6 +501,8 @@ export component MainWindow inherits Window {
 
                         EditToolbar {
                             is-playing: root.is-playing;
+                            has-clips: root.base-clips.length > 0;
+                            is-recording: root.is-recording;
                             has-selection: root.selected-count > 0 || root.has-selected-overlay;
                             is-batch: root.selected-count > 1;
                             can-undo: root.can-undo;
@@ -543,6 +568,7 @@ export component MainWindow inherits Window {
                             toggle-audio-locked => { root.toggle-audio-locked(); }
                             audio-clip-toggle-mute(idx) => { root.audio-clip-toggle-mute(idx); }
                             audio-clip-delete(idx) => { root.audio-clip-delete(idx); }
+                            clear-selection => { root.clear-selection(); }
                             begin-edit-gesture => { root.begin-edit-gesture(); }
                             end-edit-gesture => { root.end-edit-gesture(); }
                         }
@@ -566,8 +592,10 @@ export component MainWindow inherits Window {
                     clip-speed-label: root.clip-speed-label;
                     clip-speed-value: root.clip-speed-value;
                     clip-zoom-label: root.clip-zoom-label;
+                    clip-zoom-value: root.clip-zoom-value;
                     clip-aspect-vertical: root.clip-aspect-vertical;
                     clip-muted: root.clip-muted;
+                    clip-volume-value: root.clip-volume-value;
                     clip-volume-label: root.clip-volume-label;
 
                     has-selected-overlay: root.has-selected-overlay;
@@ -590,8 +618,10 @@ export component MainWindow inherits Window {
                     set-clip-speed(s) => { root.set-clip-speed(s); }
                     set-clip-aspect-vertical(v) => { root.set-clip-aspect-vertical(v); }
                     adjust-clip-zoom(d) => { root.adjust-clip-zoom(d); }
+                    set-clip-zoom(z) => { root.set-clip-zoom(z); }
                     toggle-clip-muted => { root.toggle-clip-muted(); }
                     adjust-clip-volume(d) => { root.adjust-clip-volume(d); }
+                    set-clip-volume(v) => { root.set-clip-volume(v); }
                     delete-selected-clips => { root.delete-selected-clips(); }
 
                     overlay-text-changed(t) => { root.overlay-text-changed(t); }

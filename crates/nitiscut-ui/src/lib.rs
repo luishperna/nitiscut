@@ -261,6 +261,7 @@ pub fn sync_editor_ui(window: &MainWindow, session: &EditorSession, export_vm: &
     window.set_clip_zoom_label(SharedString::from(insp.zoom_label));
     window.set_clip_aspect_vertical(insp.aspect_is_vertical);
     window.set_clip_muted(insp.clip_muted);
+    window.set_clip_volume_value(insp.volume_value);
     window.set_clip_volume_label(SharedString::from(insp.volume_label));
     window.set_has_selected_overlay(insp.has_selected_overlay);
     window.set_selected_overlay_kind(insp.selected_overlay_kind);
@@ -812,7 +813,7 @@ pub fn wire_editor_and_export_controls(
         });
     }
 
-    // Clip volume stepper (RF03, RF05)
+    // Clip volume stepper & direct slider (RF03, RF05)
     {
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
@@ -821,6 +822,9 @@ pub fn wire_editor_and_export_controls(
         window.on_adjust_clip_volume(move |delta| {
             let mut ed = session.borrow_mut();
             let current = build_inspector_state(&ed);
+            if current.clip_muted {
+                return;
+            }
             let next_vol = (current.volume_value + (delta as f32) * 0.1).clamp(0.0, 2.0);
             if let Ok(vol) = VolumeLevel::new(next_vol) {
                 if ed.set_selected_volume(vol).is_ok() {
@@ -829,6 +833,75 @@ pub fn wire_editor_and_export_controls(
                         notify_player_preview(&win, &ed, &tx);
                     }
                 }
+            }
+        });
+    }
+
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        let tx = export_tx.clone();
+        window.on_set_clip_volume(move |raw_vol| {
+            let mut ed = session.borrow_mut();
+            let current = build_inspector_state(&ed);
+            if current.clip_muted {
+                return;
+            }
+            if let Ok(vol) = VolumeLevel::new(raw_vol.clamp(0.0, 2.0)) {
+                if ed.set_selected_volume(vol).is_ok() {
+                    if let Some(win) = weak.upgrade() {
+                        sync_editor_ui(&win, &ed, &export_vm.borrow());
+                        notify_player_preview(&win, &ed, &tx);
+                    }
+                }
+            }
+        });
+    }
+
+    // Clip zoom direct slider (RF03, RF05)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        let tx = export_tx.clone();
+        window.on_set_clip_zoom(move |raw_zoom| {
+            let mut ed = session.borrow_mut();
+            let current = build_inspector_state(&ed);
+            let aspect = if current.aspect_is_vertical {
+                AspectRatio::Vertical9x16
+            } else {
+                AspectRatio::Landscape16x9
+            };
+            if let Ok(crop) = CropFrame::new(
+                raw_zoom.clamp(1.0, 4.0),
+                current.pan_x,
+                current.pan_y,
+                aspect,
+            ) {
+                if ed.set_selected_crop(crop).is_ok() {
+                    if let Some(win) = weak.upgrade() {
+                        sync_editor_ui(&win, &ed, &export_vm.borrow());
+                        notify_player_preview(&win, &ed, &tx);
+                    }
+                }
+            }
+        });
+    }
+
+    // Clear clip & overlay selection (clicking empty timeline or viewport background)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_clear_selection(move || {
+            let mut ed = session.borrow_mut();
+            if ed.selection().is_empty() && ed.selected_overlay_id().is_none() {
+                return;
+            }
+            ed.clear_selection();
+            if let Some(win) = weak.upgrade() {
+                sync_editor_ui(&win, &ed, &export_vm.borrow());
             }
         });
     }
@@ -1365,20 +1438,25 @@ pub fn wire_editor_and_export_controls(
             if phase != 0 {
                 timer.stop();
                 win.set_voiceover_phase(0);
+                win.set_voiceover_elapsed_label(SharedString::from("00:00"));
                 win.set_status_kind(0);
                 win.set_status_label(SharedString::from("STANDBY"));
-                if let Some(sender) = &tx {
-                    let _ = sender.try_send(ExportCommand::StopVoiceover);
+                if phase < 0 {
+                    if let Some(sender) = &tx {
+                        let _ = sender.try_send(ExportCommand::StopVoiceover);
+                    }
                 }
                 return;
             }
 
-            // Start 3..2..1 countdown
+            // Start 3..2..1 countdown, then live duration counter
             win.set_voiceover_phase(3);
+            win.set_voiceover_elapsed_label(SharedString::from("00:00"));
             let weak_tick = win.as_weak();
             let timer_inner = Rc::clone(&timer);
             let session_inner = Rc::clone(&session);
             let tx_inner = tx.clone();
+            let elapsed_secs = Cell::new(0_u32);
 
             timer.start(TimerMode::Repeated, Duration::from_secs(1), move || {
                 let Some(w) = weak_tick.upgrade() else {
@@ -1388,9 +1466,10 @@ pub fn wire_editor_and_export_controls(
                 let current = w.get_voiceover_phase();
                 if current > 1 {
                     w.set_voiceover_phase(current - 1);
-                } else {
-                    timer_inner.stop();
+                } else if current == 1 {
+                    elapsed_secs.set(0);
                     w.set_voiceover_phase(-1);
+                    w.set_voiceover_elapsed_label(SharedString::from("00:00"));
                     w.set_status_kind(1);
                     w.set_status_label(SharedString::from("VOZ REC"));
                     if let Some(sender) = &tx_inner {
@@ -1400,6 +1479,16 @@ pub fn wire_editor_and_export_controls(
                             start_ms: ed.playhead().as_u64(),
                         });
                     }
+                } else if current < 0 {
+                    let next = elapsed_secs.get().saturating_add(1);
+                    elapsed_secs.set(next);
+                    w.set_voiceover_elapsed_label(SharedString::from(format!(
+                        "{:02}:{:02}",
+                        next / 60,
+                        next % 60
+                    )));
+                } else {
+                    timer_inner.stop();
                 }
             });
         });
@@ -1616,6 +1705,24 @@ pub fn wire_editor_and_export_controls(
                 let _ = sender.try_send(ExportCommand::FilterProjects {
                     query: query.to_string(),
                 });
+            }
+        });
+    }
+
+    {
+        let tx = export_tx.clone();
+        window.on_project_sort_changed(move |sort_mode| {
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::SetProjectSortMode { sort_mode });
+            }
+        });
+    }
+
+    {
+        let tx = export_tx.clone();
+        window.on_refresh_projects(move || {
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::RefreshProjects);
             }
         });
     }
