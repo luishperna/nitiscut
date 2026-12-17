@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 //! NitisCut Composition Root (`nitis-cut` binary).
 //!
 //! Responsible for logging initialization, dependency wiring across all bounded contexts,

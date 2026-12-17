@@ -17,7 +17,9 @@ use nitiscut_domain::{
     VideoClip, VideoSource, VoiceoverRecorder,
 };
 use nitiscut_editor::EditorSession;
-use nitiscut_media_io::{CpalVoiceoverRecorder, FfmpegExporter, FfmpegRecorder};
+use nitiscut_media_io::{
+    ffmpeg_command, ffprobe_command, CpalVoiceoverRecorder, FfmpegExporter, FfmpegRecorder,
+};
 use nitiscut_motion::MotionDetector;
 use nitiscut_ui::export_vm::{ExportCommand, ExportViewModel};
 use nitiscut_ui::record_vm::{RecordCommand, RecordViewModel};
@@ -404,7 +406,7 @@ fn probe_video_resolution(path: &Path) -> Option<(u32, u32)> {
             return Some(res);
         }
     }
-    let out = Command::new("ffprobe")
+    let out = ffprobe_command()
         .args([
             "-v",
             "error",
@@ -438,7 +440,7 @@ fn extract_project_thumbnail(path: &Path, w: u32, h: u32) -> Option<SharedPixelB
     }
 
     let vf = format!("scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}");
-    let out = Command::new("ffmpeg")
+    let out = ffmpeg_command()
         .args(["-v", "error", "-i"])
         .arg(path)
         .args([
@@ -662,7 +664,7 @@ fn probe_video_duration_ms(path: &Path) -> Option<u64> {
             return Some(dur);
         }
     }
-    let out = Command::new("ffprobe")
+    let out = ffprobe_command()
         .args([
             "-v",
             "error",
@@ -695,7 +697,7 @@ fn extract_video_preview_frame_at(
     let vf = format!(
         "scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black"
     );
-    let out = Command::new("ffmpeg")
+    let out = ffmpeg_command()
         .args(["-v", "error", "-noaccurate_seek", "-ss", &seek_secs, "-i"])
         .arg(path)
         .args([
@@ -746,7 +748,7 @@ fn extract_clip_filmstrip(path: &Path, duration_ms: u64) -> Option<SharedPixelBu
 
     // Single-process FFmpeg multi-seek + hstack: 5x faster than spawning 5 separate ffmpeg processes
     if duration_ms >= 800 {
-        let mut cmd = Command::new("ffmpeg");
+        let mut cmd = ffmpeg_command();
         cmd.args(["-v", "error"]);
         for i in 0..FILMSTRIP_TILES {
             let ts_ms = ((duration_ms.saturating_mul(u64::from(i))) / u64::from(FILMSTRIP_TILES))
@@ -862,7 +864,7 @@ impl ActivePipStream {
              crop={PIP_PREVIEW_W}:{PIP_PREVIEW_H},\
              fps={EDITOR_PLAYBACK_FPS}"
         );
-        let mut child = Command::new("ffmpeg")
+        let mut child = ffmpeg_command()
             .args(["-v", "error", "-ss", &seek_secs, "-i"])
             .arg(&path)
             .args([
@@ -925,7 +927,7 @@ fn extract_video_preview_frame_with_vf(
     vf: &str,
 ) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
     let seek_secs = format!("{:.3}", position_ms as f64 / 1000.0);
-    let out = Command::new("ffmpeg")
+    let out = ffmpeg_command()
         .args(["-v", "error", "-noaccurate_seek", "-ss", &seek_secs, "-i"])
         .arg(path)
         .args([
@@ -1162,7 +1164,7 @@ fn run_editor_player(
                         resolved.speed
                     );
 
-                    let Ok(mut child) = Command::new("ffmpeg")
+                    let Ok(mut child) = ffmpeg_command()
                         .args(["-v", "error", "-ss", &seek_secs, "-i"])
                         .arg(&resolved.path)
                         .args([
@@ -2269,29 +2271,38 @@ fn run_project_export_and_voiceover_worker(
                 }
             }
             Ok(ExportCommand::ImportVideo) => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .set_title("Selecionar Vídeo para Editar")
+                if let Some(paths) = rfd::FileDialog::new()
+                    .set_title("Selecionar Vídeos para Editar")
                     .add_filter("Vídeos", &["mp4", "mov", "mkv", "avi"])
-                    .pick_file()
+                    .pick_files()
                 {
-                    let duration_ms = probe_video_duration_ms(&path).unwrap_or(10_000);
-                    if let Some(buf) =
-                        extract_video_preview_frame_at(&path, 0, EDITOR_PREVIEW_W, EDITOR_PREVIEW_H)
-                    {
-                        let weak_ui = weak.clone();
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(win) = weak_ui.upgrade() {
-                                win.set_editor_frame(Image::from_rgb8(buf));
-                                win.set_has_editor_frame(true);
+                    let mut preview_pushed = false;
+                    for path in paths {
+                        let duration_ms = probe_video_duration_ms(&path).unwrap_or(10_000);
+                        if !preview_pushed {
+                            if let Some(buf) = extract_video_preview_frame_at(
+                                &path,
+                                0,
+                                EDITOR_PREVIEW_W,
+                                EDITOR_PREVIEW_H,
+                            ) {
+                                let weak_ui = weak.clone();
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(win) = weak_ui.upgrade() {
+                                        win.set_editor_frame(Image::from_rgb8(buf));
+                                        win.set_has_editor_frame(true);
+                                    }
+                                });
+                                preview_pushed = true;
                             }
+                        }
+                        let filmstrip = extract_clip_filmstrip(&path, duration_ms);
+                        let _ = ui_tx.send(BackendUiEvent::VideoImported {
+                            output_path: path,
+                            duration_ms,
+                            filmstrip,
                         });
                     }
-                    let filmstrip = extract_clip_filmstrip(&path, duration_ms);
-                    let _ = ui_tx.try_send(BackendUiEvent::VideoImported {
-                        output_path: path,
-                        duration_ms,
-                        filmstrip,
-                    });
                 }
             }
             Ok(ExportCommand::PickImageOverlay) => {

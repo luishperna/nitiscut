@@ -6,18 +6,19 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream};
 use crossbeam_channel::{bounded, Receiver};
+use nitiscut_media_io::ffmpeg_command;
 use std::collections::VecDeque;
 use std::io::Read;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
-/// Builds a valid FFmpeg audio filter chain (`atempo` + `volume`) for speeds in `[0.25, 4.0]`.
+/// Builds a valid FFmpeg audio filter chain (`atempo` + `volume`) for speeds in `[0.25, 16.0]`.
 pub fn build_audio_filter_chain(speed: f32, volume: f32) -> String {
     let mut parts: Vec<String> = Vec::new();
-    let mut remaining = speed.clamp(0.25, 4.0);
+    let mut remaining = speed.clamp(0.25, 16.0);
     while remaining > 2.0 + 0.001 {
         parts.push("atempo=2.0".to_owned());
         remaining /= 2.0;
@@ -70,7 +71,7 @@ impl ActiveAudioPlayer {
         let dur_secs = format!("{:.3}", remaining_ms as f64 / 1000.0);
         let af = build_audio_filter_chain(speed, volume);
 
-        let mut cmd = Command::new("ffmpeg");
+        let mut cmd = ffmpeg_command();
         cmd.args(["-v", "error", "-ss", &seek_secs, "-i"])
             .arg(path)
             .args(["-t", &dur_secs, "-vn", "-sn", "-dn"]);
@@ -235,6 +236,10 @@ mod tests {
         assert_eq!(
             build_audio_filter_chain(4.0, 0.5),
             "atempo=2.0,atempo=2.000,volume=0.500"
+        );
+        assert_eq!(
+            build_audio_filter_chain(16.0, 1.0),
+            "atempo=2.0,atempo=2.0,atempo=2.0,atempo=2.000"
         );
         assert_eq!(
             build_audio_filter_chain(0.5, 1.5),
