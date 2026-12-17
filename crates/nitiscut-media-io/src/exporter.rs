@@ -349,8 +349,9 @@ fn build_filter_complex_plan(
         let out_h = preset.height;
         let scaled_w = ((f64::from(out_w) * f64::from(zoom)).round() as u32).max(out_w);
         let scaled_h = ((f64::from(out_h) * f64::from(zoom)).round() as u32).max(out_h);
-        let pan_x_frac = (f64::from(clip.crop.pan_x()) + 1.0) * 0.5;
-        let pan_y_frac = (f64::from(clip.crop.pan_y()) + 1.0) * 0.5;
+        let pan_x = f64::from(clip.crop.pan_x());
+        let pan_y = f64::from(clip.crop.pan_y());
+        let has_free_pan = pan_x.abs() > 0.0005 || pan_y.abs() > 0.0005;
         let has_audio = clip_has_audio.get(idx).copied().unwrap_or(true);
 
         // Open source with input seeking (-ss / -t BEFORE -i) so long 3h+ videos jump directly
@@ -372,13 +373,30 @@ fn build_filter_complex_plan(
         // Video chain: hidden base track renders solid black canvas while keeping timing intact
         if base_visible {
             if let Some(i) = input_idx {
-                filter_parts.push(format!(
-                    "[{i}:v]setpts=(PTS-STARTPTS)/{speed:.3},\
-                     scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=increase,\
-                     crop={out_w}:{out_h}:(iw-{out_w})*{pan_x_frac:.3}:(ih-{out_h})*{pan_y_frac:.3},\
-                     fps={fps},setsar=1[v{idx}]",
-                    fps = preset.fps
-                ));
+                if has_free_pan {
+                    // Composite over a black canvas so the video can be freely positioned even partially outside bounds
+                    filter_parts.push(format!(
+                        "[{i}:v]setpts=(PTS-STARTPTS)/{speed:.3},\
+                         scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=increase,\
+                         fps={fps},setsar=1[vs{idx}]",
+                        fps = preset.fps
+                    ));
+                    filter_parts.push(format!(
+                        "color=c=black:s={out_w}x{out_h}:r={fps}:d={eff_dur_s},setsar=1[vbg{idx}]",
+                        fps = preset.fps
+                    ));
+                    filter_parts.push(format!(
+                        "[vbg{idx}][vs{idx}]overlay=x=(W-w)/2+W*({pan_x:.4}):y=(H-h)/2+H*({pan_y:.4}):shortest=1[v{idx}]"
+                    ));
+                } else {
+                    filter_parts.push(format!(
+                        "[{i}:v]setpts=(PTS-STARTPTS)/{speed:.3},\
+                         scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=increase,\
+                         crop={out_w}:{out_h}:(iw-{out_w})/2:(ih-{out_h})/2,\
+                         fps={fps},setsar=1[v{idx}]",
+                        fps = preset.fps
+                    ));
+                }
             }
         } else {
             filter_parts.push(format!(
