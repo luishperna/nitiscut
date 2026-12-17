@@ -619,4 +619,55 @@ impl EditorSession {
             self.playhead = TimecodeMs::new(max_ms);
         }
     }
+
+    /// Rewrites media paths in the active timeline and undo/redo history after renaming the project folder.
+    pub fn rebase_media_paths(&mut self, old_root: &std::path::Path, new_root: &std::path::Path) {
+        self.timeline.rebase_paths(old_root, new_root);
+        for snap in &mut self.undo_stack {
+            snap.timeline.rebase_paths(old_root, new_root);
+        }
+        for snap in &mut self.redo_stack {
+            snap.timeline.rebase_paths(old_root, new_root);
+        }
+    }
+
+    /// Toggles mute on an audio/voiceover clip by its 0-based index on the dedicated audio track.
+    pub fn toggle_audio_clip_muted_at(&mut self, index: usize) -> Result<bool, EditorError> {
+        if self.timeline.audio_track.locked {
+            return Err(EditorError::Domain(DomainError::PortFailure(
+                "audio track is locked".to_owned(),
+            )));
+        }
+        let Some(clip_id) = self.timeline.audio_track.clips().get(index).map(|c| c.id) else {
+            return Err(EditorError::NoClipsSelected);
+        };
+        let next_muted = !self
+            .timeline
+            .audio_track
+            .clips()
+            .get(index)
+            .map(|c| c.muted)
+            .unwrap_or(false);
+        self.push_undo_snapshot();
+        if let Some(clip) = self.timeline.audio_track.clip_mut(clip_id) {
+            clip.muted = next_muted;
+        }
+        Ok(next_muted)
+    }
+
+    /// Removes an audio/voiceover clip by its 0-based index on the dedicated audio track.
+    pub fn remove_audio_clip_at(&mut self, index: usize) -> Result<(), EditorError> {
+        if self.timeline.audio_track.locked {
+            return Err(EditorError::Domain(DomainError::PortFailure(
+                "audio track is locked".to_owned(),
+            )));
+        }
+        let Some(clip_id) = self.timeline.audio_track.clips().get(index).map(|c| c.id) else {
+            return Err(EditorError::NoClipsSelected);
+        };
+        self.push_undo_snapshot();
+        self.timeline.audio_track.remove_clip(clip_id)?;
+        self.clamp_playhead();
+        Ok(())
+    }
 }
