@@ -86,11 +86,9 @@ pub enum BackendUiEvent {
     },
     /// Informational or warning status message displayed in the Record controls bar.
     RecordingNotice { message: String, is_ok: bool },
-    /// User imported an external `.mp4` inside Edit mode.
-    VideoImported {
-        output_path: PathBuf,
-        duration_ms: u64,
-        filmstrip: Option<SharedPixelBuffer<Rgb8Pixel>>,
+    /// User imported one or more external videos inside Edit mode (batched for instant timeline open).
+    VideosImported {
+        clips: Vec<(PathBuf, u64, Option<SharedPixelBuffer<Rgb8Pixel>>)>,
     },
     /// User picked an image file for an upper overlay layer (RF05, RF06).
     ImageOverlayPicked { source_path: PathBuf },
@@ -1824,7 +1822,23 @@ fn spawn_parallel_clip_filmstrips(
                     {
                         break;
                     }
-                    let _ = ui_tx.try_send(BackendUiEvent::ClipFilmstripReady { path, filmstrip });
+                    let mut event = Some(BackendUiEvent::ClipFilmstripReady { path, filmstrip });
+                    while let Some(ev) = event.take() {
+                        if stop.load(Ordering::Relaxed)
+                            || current_gen.load(Ordering::Acquire) != gen_id
+                        {
+                            break;
+                        }
+                        match ui_tx.send_timeout(ev, Duration::from_millis(200)) {
+                            Ok(()) => break,
+                            Err(crossbeam_channel::SendTimeoutError::Timeout(unsent)) => {
+                                event = Some(unsent);
+                            }
+                            Err(crossbeam_channel::SendTimeoutError::Disconnected(_)) => {
+                                return;
+                            }
+                        }
+                    }
                 }
             });
     }
@@ -2276,33 +2290,101 @@ fn run_project_export_and_voiceover_worker(
                     .add_filter("Vídeos", &["mp4", "mov", "mkv", "avi"])
                     .pick_files()
                 {
-                    let mut preview_pushed = false;
-                    for path in paths {
-                        let duration_ms = probe_video_duration_ms(&path).unwrap_or(10_000);
-                        if !preview_pushed {
-                            if let Some(buf) = extract_video_preview_frame_at(
-                                &path,
-                                0,
-                                EDITOR_PREVIEW_W,
-                                EDITOR_PREVIEW_H,
-                            ) {
-                                let weak_ui = weak.clone();
-                                let _ = slint::invoke_from_event_loop(move || {
-                                    if let Some(win) = weak_ui.upgrade() {
-                                        win.set_editor_frame(Image::from_rgb8(buf));
-                                        win.set_has_editor_frame(true);
-                                    }
-                                });
-                                preview_pushed = true;
-                            }
-                        }
-                        let filmstrip = extract_clip_filmstrip(&path, duration_ms);
-                        let _ = ui_tx.send(BackendUiEvent::VideoImported {
-                            output_path: path,
-                            duration_ms,
-                            filmstrip,
-                        });
+                    if paths.is_empty() {
+                        continue;
                     }
+                    let gen_id = project_load_gen.load(Ordering::Acquire);
+                    let current_gen = Arc::clone(&project_load_gen);
+                    let stop_flag = Arc::clone(&stop);
+                    let ui_tx_bg = ui_tx.clone();
+                    let weak_ui = weak.clone();
+
+                    let _ = thread::Builder::new()
+                        .name("nitiscut-import-worker".to_owned())
+                        .spawn(move || {
+                            let total_w = FILMSTRIP_TILE_W * FILMSTRIP_TILES;
+                            let total_h = FILMSTRIP_TILE_H;
+                            let first_path = paths.first().cloned();
+
+                            let mut clips: Vec<(
+                                PathBuf,
+                                u64,
+                                Option<SharedPixelBuffer<Rgb8Pixel>>,
+                            )> = Vec::with_capacity(paths.len());
+                            let mut missing_filmstrips: Vec<(PathBuf, u64)> = Vec::new();
+
+                            for path in paths {
+                                if stop_flag.load(Ordering::Relaxed)
+                                    || current_gen.load(Ordering::Acquire) != gen_id
+                                {
+                                    return;
+                                }
+                                let duration_ms = probe_video_duration_ms(&path).unwrap_or(10_000);
+                                let cached_strip =
+                                    load_cached_rgb_buffer(&path, "clip_strip", total_w, total_h);
+                                if cached_strip.is_none() {
+                                    missing_filmstrips.push((path.clone(), duration_ms));
+                                }
+                                clips.push((path, duration_ms, cached_strip));
+                            }
+
+                            if clips.is_empty()
+                                || stop_flag.load(Ordering::Relaxed)
+                                || current_gen.load(Ordering::Acquire) != gen_id
+                            {
+                                return;
+                            }
+
+                            // Phase 1: Push all imported clips to the timeline in a single instant batch
+                            if ui_tx_bg
+                                .send(BackendUiEvent::VideosImported { clips })
+                                .is_err()
+                            {
+                                return;
+                            }
+
+                            // Phase 2a: Decode initial viewport preview frame off-thread
+                            if let Some(preview_path) = first_path {
+                                let preview_gen = Arc::clone(&current_gen);
+                                let preview_stop = Arc::clone(&stop_flag);
+                                let _ = thread::Builder::new()
+                                    .name("nitiscut-import-preview".to_owned())
+                                    .spawn(move || {
+                                        if preview_stop.load(Ordering::Relaxed)
+                                            || preview_gen.load(Ordering::Acquire) != gen_id
+                                        {
+                                            return;
+                                        }
+                                        if let Some(buf) = extract_video_preview_frame_at(
+                                            &preview_path,
+                                            0,
+                                            EDITOR_PREVIEW_W,
+                                            EDITOR_PREVIEW_H,
+                                        ) {
+                                            if preview_stop.load(Ordering::Relaxed)
+                                                || preview_gen.load(Ordering::Acquire) != gen_id
+                                            {
+                                                return;
+                                            }
+                                            let _ = slint::invoke_from_event_loop(move || {
+                                                if let Some(win) = weak_ui.upgrade() {
+                                                    win.set_editor_frame(Image::from_rgb8(buf));
+                                                    win.set_has_editor_frame(true);
+                                                }
+                                            });
+                                        }
+                                    });
+                            }
+
+                            // Phase 2b: Generate uncached filmstrips in parallel without blocking Play/Seek
+                            spawn_parallel_clip_filmstrips(
+                                missing_filmstrips,
+                                gen_id,
+                                current_gen,
+                                stop_flag,
+                                ui_tx_bg,
+                            );
+                        });
                 }
             }
             Ok(ExportCommand::PickImageOverlay) => {
@@ -2409,17 +2491,19 @@ pub fn drain_backend_events(
                 window.set_last_saved_label(SharedString::from(message));
                 window.set_last_saved_is_ok(is_ok);
             }
-            BackendUiEvent::VideoImported {
-                output_path,
-                duration_ms,
-                filmstrip,
-            } => {
-                if let Some(buf) = filmstrip {
-                    register_clip_filmstrip(output_path.clone(), Image::from_rgb8(buf));
+            BackendUiEvent::VideosImported { clips } => {
+                let mut ed = session.borrow_mut();
+                let mut added_any = false;
+                for (output_path, duration_ms, filmstrip) in clips {
+                    if let Some(buf) = filmstrip {
+                        register_clip_filmstrip(output_path.clone(), Image::from_rgb8(buf));
+                    }
+                    if let Ok(clip) = VideoClip::new(output_path, 0, duration_ms) {
+                        ed.append_video_clip(clip);
+                        added_any = true;
+                    }
                 }
-                if let Ok(clip) = VideoClip::new(output_path, 0, duration_ms) {
-                    let mut ed = session.borrow_mut();
-                    ed.append_video_clip(clip);
+                if added_any {
                     sync_editor_ui(window, &ed, &export_vm);
                 }
             }
