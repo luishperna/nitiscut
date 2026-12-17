@@ -35,8 +35,121 @@ fn init_tracing() {
         .init();
 }
 
+/// Attaches the current process to a Windows Job Object with `KILL_ON_JOB_CLOSE`
+/// so any child `ffmpeg`/`ffprobe` processes are automatically terminated by the OS
+/// if NitisCut closes or crashes abruptly.
+#[cfg(target_os = "windows")]
+struct ChildProcessJobGuard(*mut std::ffi::c_void);
+
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+impl Drop for ChildProcessJobGuard {
+    fn drop(&mut self) {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CloseHandle(h_object: *mut std::ffi::c_void) -> i32;
+        }
+        if !self.0.is_null() {
+            // SAFETY: Handle was returned by `CreateJobObjectW` and owned exclusively by this guard.
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+fn attach_kill_on_close_job() -> Option<ChildProcessJobGuard> {
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobObjectBasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobObjectExtendedLimitInformation {
+        basic_limit_information: JobObjectBasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateJobObjectW(
+            lp_job_attributes: *mut std::ffi::c_void,
+            lp_name: *const u16,
+        ) -> *mut std::ffi::c_void;
+        fn SetInformationJobObject(
+            h_job: *mut std::ffi::c_void,
+            job_object_info_class: u32,
+            lp_job_object_info: *const std::ffi::c_void,
+            cb_job_object_info_length: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(
+            h_job: *mut std::ffi::c_void,
+            h_process: *mut std::ffi::c_void,
+        ) -> i32;
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+    }
+
+    // SAFETY: Standard Win32 Job Object creation and assignment to the current process.
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+        if job.is_null() {
+            return None;
+        }
+        let guard = ChildProcessJobGuard(job);
+        let mut info = JobObjectExtendedLimitInformation::default();
+        info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let ok_set = SetInformationJobObject(
+            job,
+            JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+            (&raw const info).cast::<std::ffi::c_void>(),
+            std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+        );
+        if ok_set == 0 {
+            return None;
+        }
+        let ok_assign = AssignProcessToJobObject(job, GetCurrentProcess());
+        if ok_assign == 0 {
+            return None;
+        }
+        Some(guard)
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     init_tracing();
+
+    #[cfg(target_os = "windows")]
+    let _child_job_guard = attach_kill_on_close_job();
 
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
