@@ -115,3 +115,28 @@ fn builds_filter_complex_with_bottom_to_top_overlays_speed_9x16_crop_and_voiceov
     assert!(plan.args.contains(&"[v_ov1]".to_owned()));
     assert!(plan.args.contains(&"[a_mix]".to_owned()));
 }
+
+#[test]
+fn builds_four_stage_atempo_chain_for_16x_speed() {
+    let mut timeline = Timeline::new();
+    let id = timeline
+        .base_track
+        .append_clip(clip("timelapse.mp4", 0, 16_000));
+    timeline.base_track.clip_mut(id).unwrap().speed = PlaybackSpeed::new(16.0).unwrap();
+
+    let plan = build_export_plan(
+        &timeline,
+        &ExportPreset::youtube_1080p_60(),
+        Path::new("fast.mp4"),
+    )
+    .unwrap();
+
+    assert_eq!(plan.strategy, ExportStrategy::FilterComplex);
+    let fc_idx = plan
+        .args
+        .iter()
+        .position(|a| a == "-filter_complex")
+        .expect("filter_complex flag");
+    let fc = &plan.args[fc_idx + 1];
+    assert!(fc.contains("atempo=2.000,atempo=2.000,atempo=2.000,atempo=2.000"));
+}

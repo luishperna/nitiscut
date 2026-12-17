@@ -1,9 +1,14 @@
 //! Media I/O bounded context: FFmpeg HW recording, export planner, and live voiceover (RF10).
 
+pub mod binaries;
 pub mod exporter;
 pub mod recorder;
 pub mod voiceover;
 
+pub use binaries::{
+    background_command, ffmpeg_command, ffprobe_command, resolve_ffmpeg_binary,
+    resolve_ffprobe_binary,
+};
 pub use exporter::{build_export_plan, ExportPlan, ExportStrategy, FfmpegExporter};
 pub use recorder::{
     build_recorder_args, detect_hardware_encoder, select_best_encoder, FfmpegRecorder,

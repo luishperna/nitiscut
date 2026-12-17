@@ -1,11 +1,11 @@
 //! Pure FFmpeg export pipeline planner & executor (`-c copy` fast path vs `filter_complex`).
 
+use crate::binaries::{background_command, resolve_ffmpeg_binary};
 use nitiscut_domain::{
     DomainError, ExportPreset, ExportReport, MediaExporter, OverlayContent, Timeline, VideoCodec,
 };
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// Strategy chosen automatically by the export planner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,15 +48,17 @@ fn format_seconds(ms: u64) -> String {
     format!("{:.3}", ms as f64 / 1000.0)
 }
 
-/// Builds a valid FFmpeg `atempo` chain for any speed in `0.5x..=4.0x`.
-/// FFmpeg's `atempo` filter accepts `[0.5, 2.0]`, so speeds `> 2.0` chain two filters.
+/// Builds a valid FFmpeg `atempo` chain for any speed in `0.5x..=16.0x`.
+/// FFmpeg's `atempo` filter accepts `[0.5, 2.0]`, so speeds `> 2.0` chain multiple `atempo=2.000` stages.
 fn build_atempo_chain(speed: f32) -> String {
-    if speed <= 2.0 {
-        format!("atempo={speed:.3}")
-    } else {
-        let second = speed / 2.0;
-        format!("atempo=2.000,atempo={second:.3}")
+    let mut parts = Vec::new();
+    let mut remaining = speed.clamp(0.5, 16.0);
+    while remaining > 2.0 + 0.001 {
+        parts.push("atempo=2.000".to_owned());
+        remaining /= 2.0;
     }
+    parts.push(format!("atempo={remaining:.3}"));
+    parts.join(",")
 }
 
 fn escape_drawtext(input: &str) -> String {
@@ -319,7 +321,7 @@ pub struct FfmpegExporter {
 
 impl Default for FfmpegExporter {
     fn default() -> Self {
-        Self::new("ffmpeg")
+        Self::new(resolve_ffmpeg_binary())
     }
 }
 
@@ -363,7 +365,7 @@ impl MediaExporter for FfmpegExporter {
             "running ffmpeg export"
         );
 
-        let status = Command::new(&self.ffmpeg_binary)
+        let status = background_command(&self.ffmpeg_binary)
             .args(&plan.args)
             .status()
             .map_err(|err| DomainError::PortFailure(format!("failed to spawn ffmpeg: {err}")))?;

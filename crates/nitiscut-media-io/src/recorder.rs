@@ -1,10 +1,11 @@
 //! Hardware-accelerated `.mp4` live recorder via FFmpeg (`h264_nvenc` -> `h264_qsv` ->
 //! `h264_amf` -> `libx264` fallback).
 
+use crate::binaries::{background_command, resolve_ffmpeg_binary};
 use nitiscut_domain::{AudioChunk, CaptureProfile, DomainError, MediaRecorder, VideoFrame};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 
 /// Available H.264 encoder backends ordered by hardware preference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,7 +69,7 @@ pub fn detect_hardware_encoder(ffmpeg_binary: &Path) -> HardwareEncoder {
         HardwareEncoder::QuickSync,
         HardwareEncoder::Amf,
     ] {
-        let ok = Command::new(ffmpeg_binary)
+        let ok = background_command(ffmpeg_binary)
             .args([
                 "-v",
                 "error",
@@ -158,7 +159,7 @@ impl std::fmt::Debug for FfmpegRecorder {
 
 impl Default for FfmpegRecorder {
     fn default() -> Self {
-        Self::new("ffmpeg")
+        Self::new(resolve_ffmpeg_binary())
     }
 }
 
@@ -215,7 +216,7 @@ impl MediaRecorder for FfmpegRecorder {
             "starting live ffmpeg hardware recording"
         );
 
-        let mut child = Command::new(&self.ffmpeg_binary)
+        let mut child = background_command(&self.ffmpeg_binary)
             .args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
