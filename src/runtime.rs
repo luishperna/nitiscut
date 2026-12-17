@@ -1439,7 +1439,10 @@ fn run_editor_player(
                     }
                     let _ = child.kill();
                     let _ = child.wait();
-                    if interrupted_by_cmd {
+                    if interrupted_by_cmd
+                        || !playing_flag.load(Ordering::Acquire)
+                        || stop.load(Ordering::Relaxed)
+                    {
                         break;
                     }
                     cursor_ms = resolved.clip_end_ms;
@@ -2641,107 +2644,105 @@ fn run_project_export_and_voiceover_worker(
                 }
             }
             Ok(ExportCommand::ImportVideo) => {
-                if let Some(paths) = rfd::FileDialog::new()
-                    .set_title("Selecionar Vídeos para Editar")
-                    .add_filter("Vídeos", &["mp4", "mov", "mkv", "avi"])
-                    .pick_files()
-                {
-                    if paths.is_empty() {
-                        continue;
-                    }
-                    let gen_id = project_load_gen.load(Ordering::Acquire);
-                    let current_gen = Arc::clone(&project_load_gen);
-                    let stop_flag = Arc::clone(&stop);
-                    let ui_tx_bg = ui_tx.clone();
-                    let weak_ui = weak.clone();
+                let gen_id = project_load_gen.load(Ordering::Acquire);
+                let current_gen = Arc::clone(&project_load_gen);
+                let stop_flag = Arc::clone(&stop);
+                let ui_tx_bg = ui_tx.clone();
+                let weak_ui = weak.clone();
 
-                    let _ = thread::Builder::new()
-                        .name("nitiscut-import-worker".to_owned())
-                        .spawn(move || {
-                            let total_w = FILMSTRIP_TILE_W * FILMSTRIP_TILES;
-                            let total_h = FILMSTRIP_TILE_H;
-                            let first_path = paths.first().cloned();
+                let _ = thread::Builder::new()
+                    .name("nitiscut-import-worker".to_owned())
+                    .spawn(move || {
+                        let Some(paths) = rfd::FileDialog::new()
+                            .set_title("Selecionar Vídeos para Editar")
+                            .add_filter("Vídeos", &["mp4", "mov", "mkv", "avi"])
+                            .pick_files()
+                        else {
+                            return;
+                        };
+                        if paths.is_empty() {
+                            return;
+                        }
+                        let total_w = FILMSTRIP_TILE_W * FILMSTRIP_TILES;
+                        let total_h = FILMSTRIP_TILE_H;
+                        let first_path = paths.first().cloned();
 
-                            let mut clips: Vec<(
-                                PathBuf,
-                                u64,
-                                Option<SharedPixelBuffer<Rgb8Pixel>>,
-                            )> = Vec::with_capacity(paths.len());
-                            let mut missing_filmstrips: Vec<(PathBuf, u64)> = Vec::new();
+                        let mut clips: Vec<(PathBuf, u64, Option<SharedPixelBuffer<Rgb8Pixel>>)> =
+                            Vec::with_capacity(paths.len());
+                        let mut missing_filmstrips: Vec<(PathBuf, u64)> = Vec::new();
 
-                            for path in paths {
-                                if stop_flag.load(Ordering::Relaxed)
-                                    || current_gen.load(Ordering::Acquire) != gen_id
-                                {
-                                    return;
-                                }
-                                let duration_ms = probe_video_duration_ms(&path).unwrap_or(10_000);
-                                let cached_strip =
-                                    load_cached_rgb_buffer(&path, "clip_strip", total_w, total_h);
-                                if cached_strip.is_none() {
-                                    missing_filmstrips.push((path.clone(), duration_ms));
-                                }
-                                clips.push((path, duration_ms, cached_strip));
-                            }
-
-                            if clips.is_empty()
-                                || stop_flag.load(Ordering::Relaxed)
+                        for path in paths {
+                            if stop_flag.load(Ordering::Relaxed)
                                 || current_gen.load(Ordering::Acquire) != gen_id
                             {
                                 return;
                             }
-
-                            // Phase 1: Push all imported clips to the timeline in a single instant batch
-                            if ui_tx_bg
-                                .send(BackendUiEvent::VideosImported { clips })
-                                .is_err()
-                            {
-                                return;
+                            let duration_ms = probe_video_duration_ms(&path).unwrap_or(10_000);
+                            let cached_strip =
+                                load_cached_rgb_buffer(&path, "clip_strip", total_w, total_h);
+                            if cached_strip.is_none() {
+                                missing_filmstrips.push((path.clone(), duration_ms));
                             }
+                            clips.push((path, duration_ms, cached_strip));
+                        }
 
-                            // Phase 2a: Decode initial viewport preview frame off-thread
-                            if let Some(preview_path) = first_path {
-                                let preview_gen = Arc::clone(&current_gen);
-                                let preview_stop = Arc::clone(&stop_flag);
-                                let _ = thread::Builder::new()
-                                    .name("nitiscut-import-preview".to_owned())
-                                    .spawn(move || {
+                        if clips.is_empty()
+                            || stop_flag.load(Ordering::Relaxed)
+                            || current_gen.load(Ordering::Acquire) != gen_id
+                        {
+                            return;
+                        }
+
+                        // Phase 1: Push all imported clips to the timeline in a single instant batch
+                        if ui_tx_bg
+                            .send(BackendUiEvent::VideosImported { clips })
+                            .is_err()
+                        {
+                            return;
+                        }
+
+                        // Phase 2a: Decode initial viewport preview frame off-thread
+                        if let Some(preview_path) = first_path {
+                            let preview_gen = Arc::clone(&current_gen);
+                            let preview_stop = Arc::clone(&stop_flag);
+                            let _ = thread::Builder::new()
+                                .name("nitiscut-import-preview".to_owned())
+                                .spawn(move || {
+                                    if preview_stop.load(Ordering::Relaxed)
+                                        || preview_gen.load(Ordering::Acquire) != gen_id
+                                    {
+                                        return;
+                                    }
+                                    if let Some(buf) = extract_video_preview_frame_at(
+                                        &preview_path,
+                                        0,
+                                        EDITOR_PREVIEW_W,
+                                        EDITOR_PREVIEW_H,
+                                    ) {
                                         if preview_stop.load(Ordering::Relaxed)
                                             || preview_gen.load(Ordering::Acquire) != gen_id
                                         {
                                             return;
                                         }
-                                        if let Some(buf) = extract_video_preview_frame_at(
-                                            &preview_path,
-                                            0,
-                                            EDITOR_PREVIEW_W,
-                                            EDITOR_PREVIEW_H,
-                                        ) {
-                                            if preview_stop.load(Ordering::Relaxed)
-                                                || preview_gen.load(Ordering::Acquire) != gen_id
-                                            {
-                                                return;
+                                        let _ = slint::invoke_from_event_loop(move || {
+                                            if let Some(win) = weak_ui.upgrade() {
+                                                win.set_editor_frame(Image::from_rgb8(buf));
+                                                win.set_has_editor_frame(true);
                                             }
-                                            let _ = slint::invoke_from_event_loop(move || {
-                                                if let Some(win) = weak_ui.upgrade() {
-                                                    win.set_editor_frame(Image::from_rgb8(buf));
-                                                    win.set_has_editor_frame(true);
-                                                }
-                                            });
-                                        }
-                                    });
-                            }
+                                        });
+                                    }
+                                });
+                        }
 
-                            // Phase 2b: Generate uncached filmstrips in parallel without blocking Play/Seek
-                            spawn_parallel_clip_filmstrips(
-                                missing_filmstrips,
-                                gen_id,
-                                current_gen,
-                                stop_flag,
-                                ui_tx_bg,
-                            );
-                        });
-                }
+                        // Phase 2b: Generate uncached filmstrips in parallel without blocking Play/Seek
+                        spawn_parallel_clip_filmstrips(
+                            missing_filmstrips,
+                            gen_id,
+                            current_gen,
+                            stop_flag,
+                            ui_tx_bg,
+                        );
+                    });
             }
             Ok(ExportCommand::PickImageOverlay) => {
                 if let Some(path) = rfd::FileDialog::new()
