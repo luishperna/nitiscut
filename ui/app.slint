@@ -206,6 +206,9 @@ export component MainWindow inherits Window {
     callback toggle-overlay-locked(int);
     callback toggle-audio-locked();
     callback audio-clip-clicked(int);
+    callback audio-clip-moved(int, float);
+    callback audio-clip-trim-start(int, float);
+    callback audio-clip-trim-end(int, float);
     callback split-clicked();
     callback merge-clicked();
     callback delete-selected-clips();
@@ -296,7 +299,7 @@ export component MainWindow inherits Window {
                 }
                 if ((event.modifiers.control && (event.text == "b" || event.text == "B"))
                     || (!event.modifiers.control && !event.modifiers.alt && (event.text == "s" || event.text == "S"))) {
-                    if (root.base-clips.length > 0 && !root.is-recording) {
+                    if ((root.base-clips.length > 0 || root.has-selected-audio || root.has-selected-overlay) && !root.is-recording) {
                         root.split-clicked();
                     }
                     return accept;
@@ -601,6 +604,7 @@ export component MainWindow inherits Window {
                             timeline-duration-secs: root.timeline-duration-secs;
                             is-playing: root.is-playing;
                             ctrl-held: root.ctrl-held;
+                            has-selected-overlay: root.has-selected-overlay;
                             has-selected-audio: root.has-selected-audio;
                             external-zoom-cmd: root.timeline-zoom-cmd;
                             external-zoom-seq: root.timeline-zoom-seq;
@@ -622,6 +626,9 @@ export component MainWindow inherits Window {
                             toggle-overlay-locked(idx) => { root.toggle-overlay-locked(idx); }
                             toggle-audio-locked => { root.toggle-audio-locked(); }
                             audio-clip-clicked(idx) => { root.audio-clip-clicked(idx); }
+                            audio-clip-moved(idx, frac) => { root.audio-clip-moved(idx, frac); }
+                            audio-clip-trim-start(idx, delta) => { root.audio-clip-trim-start(idx, delta); }
+                            audio-clip-trim-end(idx, delta) => { root.audio-clip-trim-end(idx, delta); }
                             clear-selection => { root.clear-selection(); }
                             begin-edit-gesture => { root.begin-edit-gesture(); }
                             end-edit-gesture => { root.end-edit-gesture(); }

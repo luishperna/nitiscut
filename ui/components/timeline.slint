@@ -77,6 +77,7 @@ export component MagneticTimeline inherits Rectangle {
     in property <float> timeline-duration-secs: 10.0;
     in property <bool> is-playing: false;
     in property <bool> ctrl-held: false;
+    in property <bool> has-selected-overlay: false;
     in property <bool> has-selected-audio: false;
     in property <int> external-zoom-cmd: 0;
     in property <int> external-zoom-seq: 0;
@@ -110,6 +111,9 @@ export component MagneticTimeline inherits Rectangle {
     callback toggle-overlay-locked(int);
     callback toggle-audio-locked();
     callback audio-clip-clicked(int);
+    callback audio-clip-moved(int, float);
+    callback audio-clip-trim-start(int, float);
+    callback audio-clip-trim-end(int, float);
     callback clear-selection();
 
     property <length> header-w: 144px;
@@ -1295,31 +1299,22 @@ export component MagneticTimeline inherits Rectangle {
                                 width: root.content-w;
                                 height: parent.height;
 
-                                for audio in root.audio-clips : Rectangle {
+                                for audio in root.audio-clips : audio-block := Rectangle {
+                                    property <length> grab-offset-x: 0px;
+
                                     x: root.content-w * audio.start-fraction;
                                     y: 3px;
                                     width: Math.max(24px, root.content-w * audio.width-fraction);
                                     height: parent.height - 6px;
                                     border-radius: Theme.radius-sm;
-                                    background: Theme.timeline-audio;
+                                    background: audio.selected
+                                        ? Theme.surface-active
+                                        : (audio-clip-touch.has-hover && !root.audio-track-locked ? Theme.surface-hover : Theme.timeline-audio);
                                     border-width: audio.selected ? 2px : Theme.border-width;
                                     border-color: audio.selected
                                         ? Theme.timeline-focus
                                         : (audio.muted ? Theme.rec : (root.audio-track-locked ? Theme.standby : Theme.border-strong));
                                     clip: true;
-
-                                    audio-clip-touch := TouchArea {
-                                        mouse-cursor: root.audio-track-locked ? default : pointer;
-                                        scroll-event(ev) => {
-                                            root.apply-wheel-scroll(ev.delta-x, ev.delta-y);
-                                            return accept;
-                                        }
-                                        clicked => {
-                                            if (!root.audio-track-locked) {
-                                                root.audio-clip-clicked(audio.index);
-                                            }
-                                        }
-                                    }
 
                                     HorizontalLayout {
                                         padding-left: Theme.spacing-sm;
@@ -1349,6 +1344,7 @@ export component MagneticTimeline inherits Rectangle {
                                                 text: audio.label;
                                                 color: audio.muted ? Theme.ink-muted : Theme.ink;
                                                 font-size: 10px;
+                                                font-weight: audio.selected ? 600 : 400;
                                                 vertical-alignment: center;
                                                 overflow: elide;
                                             }
@@ -1371,6 +1367,109 @@ export component MagneticTimeline inherits Rectangle {
                                                 color: Theme.ink-muted;
                                                 font-size: 10px;
                                                 vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+
+                                    // Center body: click to select, drag horizontally to move along timeline
+                                    audio-clip-touch := TouchArea {
+                                        x: 7px;
+                                        width: Math.max(parent.width - 14px, 4px);
+                                        height: parent.height;
+                                        mouse-cursor: root.audio-track-locked ? default : (self.pressed ? grabbing : pointer);
+                                        changed has-hover => {
+                                            if (!self.has-hover) {
+                                                root.hover-active = false;
+                                            }
+                                        }
+                                        scroll-event(ev) => {
+                                            root.apply-wheel-scroll(ev.delta-x, ev.delta-y);
+                                            return accept;
+                                        }
+                                        pointer-event(ev) => {
+                                            if (ev.kind == PointerEventKind.move || ev.kind == PointerEventKind.down) {
+                                                root.update-hover(audio-block.x - root.effective-scroll-x + 7px + self.mouse-x);
+                                            }
+                                            if (root.audio-track-locked) {
+                                                return;
+                                            }
+                                            if (ev.kind == PointerEventKind.down) {
+                                                audio-block.grab-offset-x = self.mouse-x + 7px;
+                                                root.begin-edit-gesture();
+                                                root.audio-clip-clicked(audio.index);
+                                            } else if (ev.kind == PointerEventKind.move && self.pressed) {
+                                                if (root.content-w > 1px) {
+                                                    root.audio-clip-moved(
+                                                        audio.index,
+                                                        Math.clamp((audio-block.x + 7px + self.mouse-x - audio-block.grab-offset-x) / root.content-w, 0.0, 1.0)
+                                                    );
+                                                }
+                                            } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                                root.end-edit-gesture();
+                                            }
+                                        }
+                                    }
+
+                                    // Left edge trim handle for audio clip
+                                    Rectangle {
+                                        property <length> last-x: 0px;
+                                        x: 0px;
+                                        y: 0px;
+                                        width: 7px;
+                                        height: parent.height;
+                                        background: (aud-trim-l.has-hover || aud-trim-l.pressed) && !root.audio-track-locked ? Theme.timeline-focus : transparent;
+
+                                        aud-trim-l := TouchArea {
+                                            mouse-cursor: root.audio-track-locked ? default : col-resize;
+                                            pointer-event(ev) => {
+                                                if (root.audio-track-locked) { return; }
+                                                if (ev.kind == PointerEventKind.down) {
+                                                    parent.last-x = self.mouse-x;
+                                                    root.begin-edit-gesture();
+                                                    root.audio-clip-clicked(audio.index);
+                                                } else if (ev.kind == PointerEventKind.move && self.pressed) {
+                                                    if (root.content-w > 1px && Math.abs(self.mouse-x - parent.last-x) >= 2px) {
+                                                        root.audio-clip-trim-start(
+                                                            audio.index,
+                                                            (self.mouse-x - parent.last-x) / root.content-w
+                                                        );
+                                                        parent.last-x = self.mouse-x;
+                                                    }
+                                                } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                                    root.end-edit-gesture();
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Right edge trim handle for audio clip
+                                    Rectangle {
+                                        property <length> last-x: 0px;
+                                        x: parent.width - 7px;
+                                        y: 0px;
+                                        width: 7px;
+                                        height: parent.height;
+                                        background: (aud-trim-r.has-hover || aud-trim-r.pressed) && !root.audio-track-locked ? Theme.timeline-focus : transparent;
+
+                                        aud-trim-r := TouchArea {
+                                            mouse-cursor: root.audio-track-locked ? default : col-resize;
+                                            pointer-event(ev) => {
+                                                if (root.audio-track-locked) { return; }
+                                                if (ev.kind == PointerEventKind.down) {
+                                                    parent.last-x = self.mouse-x;
+                                                    root.begin-edit-gesture();
+                                                    root.audio-clip-clicked(audio.index);
+                                                } else if (ev.kind == PointerEventKind.move && self.pressed) {
+                                                    if (root.content-w > 1px && Math.abs(self.mouse-x - parent.last-x) >= 2px) {
+                                                        root.audio-clip-trim-end(
+                                                            audio.index,
+                                                            (self.mouse-x - parent.last-x) / root.content-w
+                                                        );
+                                                        parent.last-x = self.mouse-x;
+                                                    }
+                                                } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                                    root.end-edit-gesture();
+                                                }
                                             }
                                         }
                                     }
@@ -1597,7 +1696,7 @@ export component MagneticTimeline inherits Rectangle {
             }
 
             // Attached Quick-Split Button mounted on the playhead just below the ruler numbers (RF05)
-            if (root.base-clips.length > 0 && !root.base-track-locked) || root.has-selected-audio : Rectangle {
+            if (root.base-clips.length > 0 && !root.base-track-locked) || root.has-selected-audio || root.has-selected-overlay : Rectangle {
                 x: 0px;
                 y: 16px;
                 width: 24px;

@@ -90,7 +90,7 @@ export component EditToolbar inherits Rectangle {
                 IconButton {
                     icon: @image-url("../icons/scissors.svg");
                     tooltip: "Dividir na Agulha (S)";
-                    enabled: root.has-clips && !root.is-recording;
+                    enabled: (root.has-clips || root.has-selection) && !root.is-recording;
                     clicked => { root.split-clicked(); }
                 }
             }

@@ -795,7 +795,7 @@ pub fn wire_editor_and_export_controls(
         });
     }
 
-    // Split at playhead (video clip or selected audio clip, RF01, RF05, RF08)
+    // Split at playhead (selected overlay, selected audio clip, or base video clip, RF01, RF05, RF06, RF08)
     {
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
@@ -803,7 +803,9 @@ pub fn wire_editor_and_export_controls(
         let tx = export_tx.clone();
         window.on_split_clicked(move || {
             let mut ed = session.borrow_mut();
-            let split_ok = if ed.selected_audio_clip_id().is_some() {
+            let split_ok = if ed.selected_overlay().is_some() {
+                ed.split_selected_overlay_at_playhead().is_ok()
+            } else if ed.selected_audio_clip_id().is_some() {
                 ed.split_selected_audio_at_playhead().is_ok()
             } else {
                 ed.split_at_playhead().is_ok()
@@ -1563,6 +1565,66 @@ pub fn wire_editor_and_export_controls(
             }
             let mut ed = session.borrow_mut();
             if ed.select_audio_clip_at(idx as usize).is_ok() {
+                if let Some(win) = weak.upgrade() {
+                    sync_editor_ui(&win, &ed, &export_vm.borrow());
+                }
+            }
+        });
+    }
+
+    // Drag audio clip horizontally along timeline (RF08)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_audio_clip_moved(move |idx, frac| {
+            if idx < 0 {
+                return;
+            }
+            let mut ed = session.borrow_mut();
+            let (display_ms, _) = ed.timeline().ruler_scale_ms();
+            let target_ms = (display_ms as f64 * f64::from(frac.clamp(0.0, 1.0))).round() as u64;
+            if ed.move_audio_clip(idx as usize, target_ms).is_ok() {
+                if let Some(win) = weak.upgrade() {
+                    sync_editor_ui(&win, &ed, &export_vm.borrow());
+                }
+            }
+        });
+    }
+
+    // Trim left edge of an audio clip on timeline (RF08)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_audio_clip_trim_start(move |idx, delta_frac| {
+            if idx < 0 {
+                return;
+            }
+            let mut ed = session.borrow_mut();
+            let (display_ms, _) = ed.timeline().ruler_scale_ms();
+            let delta_ms = (display_ms as f64 * f64::from(delta_frac)).round() as i64;
+            if delta_ms != 0 && ed.trim_audio_clip_start(idx as usize, delta_ms).is_ok() {
+                if let Some(win) = weak.upgrade() {
+                    sync_editor_ui(&win, &ed, &export_vm.borrow());
+                }
+            }
+        });
+    }
+
+    // Trim right edge of an audio clip on timeline (RF08)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_audio_clip_trim_end(move |idx, delta_frac| {
+            if idx < 0 {
+                return;
+            }
+            let mut ed = session.borrow_mut();
+            let (display_ms, _) = ed.timeline().ruler_scale_ms();
+            let delta_ms = (display_ms as f64 * f64::from(delta_frac)).round() as i64;
+            if delta_ms != 0 && ed.trim_audio_clip_end(idx as usize, delta_ms).is_ok() {
                 if let Some(win) = weak.upgrade() {
                     sync_editor_ui(&win, &ed, &export_vm.borrow());
                 }
