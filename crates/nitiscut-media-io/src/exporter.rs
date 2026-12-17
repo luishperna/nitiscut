@@ -503,6 +503,8 @@ fn build_filter_complex_plan(
             args.push("-i".to_owned());
             args.push(audio.source_path.to_string_lossy().into_owned());
 
+            let start_s = audio.source_start_ms as f64 / 1000.0;
+            let dur_s = audio.duration_ms() as f64 / 1000.0;
             let delay_ms = audio.start_ms;
             let gain = if audio.muted {
                 0.0
@@ -511,7 +513,7 @@ fn build_filter_complex_plan(
             };
             let pad = format!("a_ext{idx}");
             filter_parts.push(format!(
-                "[{input_idx}:a]adelay={delay_ms}|{delay_ms},volume={gain:.3}[{pad}]"
+                "[{input_idx}:a]atrim=start={start_s:.3}:duration={dur_s:.3},asetpts=PTS-STARTPTS,adelay={delay_ms}|{delay_ms},volume={gain:.3}[{pad}]"
             ));
             let _ = write!(mix_inputs, "[{pad}]");
         }

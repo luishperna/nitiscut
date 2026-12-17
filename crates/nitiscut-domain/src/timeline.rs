@@ -685,6 +685,9 @@ pub struct AudioClip {
     pub source_path: PathBuf,
     /// Timeline start timestamp (ms).
     pub start_ms: u64,
+    /// Offset into the source audio file (ms), non-zero after splitting an audio clip.
+    #[serde(default)]
+    pub source_start_ms: u64,
     /// Audio duration (ms, strictly `> 0`).
     duration_ms: u64,
     /// Volume multiplier (`0.0`–`2.0`).
@@ -710,6 +713,7 @@ impl AudioClip {
             id: AudioClipId::new(),
             source_path,
             start_ms,
+            source_start_ms: 0,
             duration_ms,
             volume: VolumeLevel::normal(),
             muted: false,
@@ -727,6 +731,41 @@ impl AudioClip {
     #[must_use]
     pub const fn end_ms(&self) -> u64 {
         self.start_ms.saturating_add(self.duration_ms)
+    }
+
+    /// Splits this audio clip at a timeline timestamp `split_ms` into two contiguous clips,
+    /// preserving the exact source audio offset for the right-hand half.
+    pub fn split_at(&self, split_ms: u64) -> Result<(Self, Self), DomainError> {
+        let end = self.end_ms();
+        if split_ms <= self.start_ms || split_ms >= end {
+            return Err(DomainError::SplitOutOfBounds {
+                at_ms: split_ms,
+                duration_ms: self.duration_ms,
+            });
+        }
+        let left_dur = split_ms - self.start_ms;
+        let right_dur = end - split_ms;
+        let left = Self {
+            id: self.id,
+            source_path: self.source_path.clone(),
+            start_ms: self.start_ms,
+            source_start_ms: self.source_start_ms,
+            duration_ms: left_dur,
+            volume: self.volume,
+            muted: self.muted,
+            is_voiceover: self.is_voiceover,
+        };
+        let right = Self {
+            id: AudioClipId::new(),
+            source_path: self.source_path.clone(),
+            start_ms: split_ms,
+            source_start_ms: self.source_start_ms.saturating_add(left_dur),
+            duration_ms: right_dur,
+            volume: self.volume,
+            muted: self.muted,
+            is_voiceover: self.is_voiceover,
+        };
+        Ok((left, right))
     }
 }
 
@@ -780,6 +819,25 @@ impl AudioTrack {
     /// Returns a mutable reference to an audio clip by ID.
     pub fn clip_mut(&mut self, id: AudioClipId) -> Option<&mut AudioClip> {
         self.clips.iter_mut().find(|c| c.id == id)
+    }
+
+    /// Splits an audio clip by ID at timeline timestamp `split_ms` into two clips.
+    pub fn split_clip(
+        &mut self,
+        id: AudioClipId,
+        split_ms: u64,
+    ) -> Result<(AudioClipId, AudioClipId), DomainError> {
+        let pos = self
+            .clips
+            .iter()
+            .position(|c| c.id == id)
+            .ok_or(DomainError::AudioClipNotFound(id))?;
+        let (left, right) = self.clips[pos].split_at(split_ms)?;
+        let left_id = left.id;
+        let right_id = right.id;
+        self.clips[pos] = left;
+        self.clips.insert(pos + 1, right);
+        Ok((left_id, right_id))
     }
 
     /// Returns `true` when no external audio or voiceover clips have been added.
