@@ -5,7 +5,7 @@
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, Stream};
-use crossbeam_channel::{bounded, Receiver};
+use crossbeam_channel::{bounded, Receiver, SendTimeoutError};
 use nitiscut_media_io::ffmpeg_command;
 use std::collections::VecDeque;
 use std::io::Read;
@@ -14,6 +14,7 @@ use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 /// Builds a valid FFmpeg audio filter chain (`atempo` + `volume`) for speeds in `[0.25, 16.0]`.
 pub fn build_audio_filter_chain(speed: f32, volume: f32) -> String {
@@ -41,7 +42,7 @@ pub struct ActiveAudioPlayer {
     stop: Arc<AtomicBool>,
     child: Option<Child>,
     feeder: Option<JoinHandle<()>>,
-    _stream: Stream,
+    stream: Option<Stream>,
 }
 
 impl ActiveAudioPlayer {
@@ -114,8 +115,18 @@ impl ActiveAudioPlayer {
                             for &chunk in byte_buf[..sample_count * 4].as_chunks::<4>().0 {
                                 samples.push(f32::from_le_bytes(chunk));
                             }
-                            if tx.send(samples).is_err() {
-                                break;
+                            let mut pending_samples = samples;
+                            loop {
+                                if stop_feeder.load(Ordering::Relaxed) {
+                                    return;
+                                }
+                                match tx.send_timeout(pending_samples, Duration::from_millis(20)) {
+                                    Ok(()) => break,
+                                    Err(SendTimeoutError::Timeout(unsent)) => {
+                                        pending_samples = unsent;
+                                    }
+                                    Err(SendTimeoutError::Disconnected(_)) => return,
+                                }
                             }
                         }
                     }
@@ -123,11 +134,21 @@ impl ActiveAudioPlayer {
             })
             .ok()?;
 
-        let stream = build_stream(&device, &config, sample_format, rx)?;
+        let fade_samples = ((sample_rate as usize) * (channels as usize) / 200).max(64);
+        let stream = build_stream(
+            &device,
+            &config,
+            sample_format,
+            rx,
+            Arc::clone(&stop),
+            fade_samples,
+        )?;
         if stream.play().is_err() {
             stop.store(true, Ordering::Relaxed);
+            drop(stream);
             let _ = child.kill();
             let _ = child.wait();
+            let _ = feeder.join();
             return None;
         }
 
@@ -135,17 +156,20 @@ impl ActiveAudioPlayer {
             stop,
             child: Some(child),
             feeder: Some(feeder),
-            _stream: stream,
+            stream: Some(stream),
         })
     }
 
-    /// Immediately stops audio output and terminates the backing FFmpeg decoder.
+    /// Immediately stops audio output and terminates the backing FFmpeg decoder without deadlocking.
     pub fn stop(mut self) {
         self.shutdown_inner();
     }
 
     fn shutdown_inner(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        // Drop the cpal Stream FIRST so its Receiver disconnects immediately and unblocks
+        // any bounded send in the feeder thread before we join it.
+        drop(self.stream.take());
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
@@ -162,13 +186,29 @@ impl Drop for ActiveAudioPlayer {
     }
 }
 
-fn pull_sample(rx: &Receiver<Vec<f32>>, pending: &mut VecDeque<f32>) -> f32 {
+fn pull_sample(
+    rx: &Receiver<Vec<f32>>,
+    pending: &mut VecDeque<f32>,
+    stop: &AtomicBool,
+    fade_in_pos: &mut usize,
+    fade_samples: usize,
+) -> f32 {
+    if stop.load(Ordering::Relaxed) {
+        return 0.0;
+    }
     if pending.is_empty() {
         if let Ok(chunk) = rx.try_recv() {
             pending.extend(chunk);
         }
     }
-    pending.pop_front().unwrap_or(0.0)
+    let raw = pending.pop_front().unwrap_or(0.0);
+    if *fade_in_pos < fade_samples {
+        let gain = (*fade_in_pos as f32) / (fade_samples as f32);
+        *fade_in_pos += 1;
+        raw * gain
+    } else {
+        raw
+    }
 }
 
 fn build_stream(
@@ -176,8 +216,11 @@ fn build_stream(
     config: &cpal::StreamConfig,
     format: SampleFormat,
     rx: Receiver<Vec<f32>>,
+    stop: Arc<AtomicBool>,
+    fade_samples: usize,
 ) -> Option<Stream> {
     let mut pending: VecDeque<f32> = VecDeque::with_capacity(2048);
+    let mut fade_in_pos: usize = 0;
     let err_fn = |err| {
         tracing::debug!(error = %err, "cpal editor audio output stream error");
     };
@@ -188,7 +231,9 @@ fn build_stream(
                 config,
                 move |data: &mut [f32], _| {
                     for out in data.iter_mut() {
-                        *out = pull_sample(&rx, &mut pending).clamp(-1.0, 1.0);
+                        *out =
+                            pull_sample(&rx, &mut pending, &stop, &mut fade_in_pos, fade_samples)
+                                .clamp(-1.0, 1.0);
                     }
                 },
                 err_fn,
@@ -200,7 +245,9 @@ fn build_stream(
                 config,
                 move |data: &mut [i16], _| {
                     for out in data.iter_mut() {
-                        let s = pull_sample(&rx, &mut pending).clamp(-1.0, 1.0);
+                        let s =
+                            pull_sample(&rx, &mut pending, &stop, &mut fade_in_pos, fade_samples)
+                                .clamp(-1.0, 1.0);
                         *out = (s * f32::from(i16::MAX)) as i16;
                     }
                 },
@@ -213,7 +260,9 @@ fn build_stream(
                 config,
                 move |data: &mut [u16], _| {
                     for out in data.iter_mut() {
-                        let s = pull_sample(&rx, &mut pending).clamp(-1.0, 1.0);
+                        let s =
+                            pull_sample(&rx, &mut pending, &stop, &mut fade_in_pos, fade_samples)
+                                .clamp(-1.0, 1.0);
                         *out = ((s * 0.5 + 0.5) * f32::from(u16::MAX)) as u16;
                     }
                 },

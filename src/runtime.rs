@@ -9,7 +9,9 @@
 use crate::audio_player::ActiveAudioPlayer;
 use crate::media_cache::{load_cached_rgb_buffer, probe_mp4_metadata_fast, save_cached_rgb_buffer};
 use crossbeam_channel::{bounded, select, Receiver, Sender};
-use nitiscut_capture::{CpalAudioSource, FrameFanOut, NokhwaVideoSource};
+use nitiscut_capture::{
+    list_audio_input_devices, list_camera_devices, CpalAudioSource, FrameFanOut, NokhwaVideoSource,
+};
 use nitiscut_domain::{
     AspectRatio, AudioClip, AudioSource, CaptureProfile, CropFrame, DomainEvent, FrameAnalyzer,
     MediaRecorder, MotionConfig, MotionState, OverlayContent, OverlayItem, OverlayPosition,
@@ -18,7 +20,8 @@ use nitiscut_domain::{
 };
 use nitiscut_editor::EditorSession;
 use nitiscut_media_io::{
-    ffmpeg_command, ffprobe_command, CpalVoiceoverRecorder, FfmpegExporter, FfmpegRecorder,
+    ffmpeg_command, ffprobe_command, warm_up_hardware_encoder, CpalVoiceoverRecorder,
+    FfmpegExporter, FfmpegRecorder,
 };
 use nitiscut_motion::MotionDetector;
 use nitiscut_ui::export_vm::{ExportCommand, ExportViewModel};
@@ -703,7 +706,7 @@ fn extract_video_preview_frame_at(
         "scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black"
     );
     let out = ffmpeg_command()
-        .args(["-v", "error", "-noaccurate_seek", "-ss", &seek_secs, "-i"])
+        .args(["-v", "error", "-ss", &seek_secs, "-i"])
         .arg(path)
         .args([
             "-an",
@@ -933,7 +936,7 @@ fn extract_video_preview_frame_with_vf(
 ) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
     let seek_secs = format!("{:.3}", position_ms as f64 / 1000.0);
     let out = ffmpeg_command()
-        .args(["-v", "error", "-noaccurate_seek", "-ss", &seek_secs, "-i"])
+        .args(["-v", "error", "-ss", &seek_secs, "-i"])
         .arg(path)
         .args([
             "-an",
@@ -1043,6 +1046,52 @@ fn send_latest_player_cmd(
     }
 }
 
+fn spawn_clip_video_decoder(
+    resolved: &ResolvedClip,
+    remaining_ms: u64,
+) -> Option<(
+    std::process::Child,
+    std::process::ChildStdout,
+    u32,
+    u32,
+    bool,
+)> {
+    let seek_secs = format!("{:.3}", resolved.source_ms as f64 / 1000.0);
+    let dur_secs = format!("{:.3}", remaining_ms.max(40) as f64 / 1000.0);
+    let (frame_w, frame_h, crop_vf) = build_preview_crop_vf(resolved.crop);
+    let is_vertical = resolved.crop.aspect_ratio() == AspectRatio::Vertical9x16;
+    let vf = format!(
+        "setpts=(PTS-STARTPTS)/{:.3},{crop_vf},fps={EDITOR_PLAYBACK_FPS}",
+        resolved.speed
+    );
+
+    let mut child = ffmpeg_command()
+        .args(["-v", "error", "-ss", &seek_secs, "-i"])
+        .arg(&resolved.path)
+        .args([
+            "-an",
+            "-sn",
+            "-dn",
+            "-t",
+            &dur_secs,
+            "-sws_flags",
+            "fast_bilinear",
+            "-vf",
+            &vf,
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "pipe:1",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let stdout = child.stdout.take()?;
+    Some((child, stdout, frame_w, frame_h, is_vertical))
+}
+
 fn run_editor_player(
     weak: Weak<MainWindow>,
     stop: Arc<AtomicBool>,
@@ -1142,8 +1191,17 @@ fn run_editor_player(
                 }
 
                 let mut interrupted_by_cmd = false;
-                let mut active_pip: Option<ActivePipStream> = None;
+                let mut active_pips: std::collections::HashMap<i32, ActivePipStream> =
+                    std::collections::HashMap::new();
                 let mut active_vo_audio: Option<(usize, ActiveAudioPlayer)> = None;
+                let mut preloaded_next: Option<(
+                    u64,
+                    std::process::Child,
+                    std::process::ChildStdout,
+                    u32,
+                    u32,
+                    bool,
+                )> = None;
 
                 while !stop.load(Ordering::Relaxed)
                     && playing_flag.load(Ordering::Acquire)
@@ -1158,54 +1216,40 @@ fn run_editor_player(
                         break;
                     };
 
-                    let seek_secs = format!("{:.3}", resolved.source_ms as f64 / 1000.0);
                     let remaining_ms = resolved.clip_end_ms.saturating_sub(cursor_ms);
-                    let dur_secs = format!("{:.3}", remaining_ms as f64 / 1000.0);
-                    let (frame_w, frame_h, crop_vf) = build_preview_crop_vf(resolved.crop);
-                    let is_vertical = resolved.crop.aspect_ratio() == AspectRatio::Vertical9x16;
+                    let (mut child, mut stdout, frame_w, frame_h, is_vertical) =
+                        if let Some((pre_cursor, pre_child, pre_stdout, pw, ph, pvert)) =
+                            preloaded_next.take()
+                        {
+                            if pre_cursor == cursor_ms {
+                                (pre_child, pre_stdout, pw, ph, pvert)
+                            } else {
+                                let mut old_child = pre_child;
+                                let _ = old_child.kill();
+                                let _ = old_child.wait();
+                                let Some(spawned) =
+                                    spawn_clip_video_decoder(&resolved, remaining_ms)
+                                else {
+                                    tracing::error!("failed to spawn ffmpeg for editor playback");
+                                    break;
+                                };
+                                spawned
+                            }
+                        } else {
+                            let Some(spawned) = spawn_clip_video_decoder(&resolved, remaining_ms)
+                            else {
+                                tracing::error!("failed to spawn ffmpeg for editor playback");
+                                break;
+                            };
+                            spawned
+                        };
+
                     let frame_bytes = (frame_w as usize) * (frame_h as usize) * 3;
-                    let vf = format!(
-                        "setpts=(PTS-STARTPTS)/{:.3},{crop_vf},fps={EDITOR_PLAYBACK_FPS}",
-                        resolved.speed
-                    );
-
-                    let Ok(mut child) = ffmpeg_command()
-                        .args(["-v", "error", "-ss", &seek_secs, "-i"])
-                        .arg(&resolved.path)
-                        .args([
-                            "-an", "-sn", "-dn", "-t", &dur_secs, "-vf", &vf, "-f", "rawvideo",
-                            "-pix_fmt", "rgb24", "pipe:1",
-                        ])
-                        .stdout(Stdio::piped())
-                        .stderr(Stdio::null())
-                        .spawn()
-                    else {
-                        tracing::error!("failed to spawn ffmpeg for editor playback");
-                        break;
-                    };
-
-                    let Some(mut stdout) = child.stdout.take() else {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break;
-                    };
-
-                    // Start synchronized audio output for this base clip (if not muted)
-                    let base_audio = if !resolved.muted {
-                        ActiveAudioPlayer::spawn(
-                            &resolved.path,
-                            resolved.source_ms,
-                            remaining_ms,
-                            resolved.speed,
-                            resolved.volume,
-                        )
-                    } else {
-                        None
-                    };
-
                     let mut raw = vec![0_u8; frame_bytes];
-                    let clip_started_at = Instant::now();
                     let clip_start_cursor = cursor_ms;
+                    let mut base_audio: Option<ActiveAudioPlayer> = None;
+                    let mut clip_started_at: Option<Instant> = None;
+                    let mut frame_index: u64 = 0;
 
                     while !stop.load(Ordering::Relaxed) && playing_flag.load(Ordering::Acquire) {
                         if !rx.is_empty() {
@@ -1213,7 +1257,6 @@ fn run_editor_player(
                             break;
                         }
 
-                        let tick_start = Instant::now();
                         if stdout.read_exact(&mut raw).is_err() {
                             break;
                         }
@@ -1223,8 +1266,54 @@ fn run_editor_player(
                             break;
                         }
 
+                        // Start wall-clock & synchronized audio on the FIRST decoded frame so 4K
+                        // cold-start latency never desynchronizes audio from video.
+                        let started = *clip_started_at.get_or_insert_with(|| {
+                            if !resolved.muted {
+                                base_audio = ActiveAudioPlayer::spawn(
+                                    &resolved.path,
+                                    resolved.source_ms,
+                                    remaining_ms,
+                                    resolved.speed,
+                                    resolved.volume,
+                                );
+                            }
+                            Instant::now()
+                        });
+
+                        let frame_pts_ms = (frame_index * 1_000) / EDITOR_PLAYBACK_FPS;
+                        frame_index += 1;
+                        let elapsed_ms = started.elapsed().as_millis() as u64;
+
+                        // Pre-warm the next clip's FFmpeg decoder ~1.2s before this clip ends
+                        // to eliminate inter-clip stutter.
+                        if preloaded_next.is_none()
+                            && resolved.clip_end_ms < total_ms
+                            && remaining_ms.saturating_sub(elapsed_ms) <= 1_200
+                        {
+                            if let Some(next_resolved) =
+                                resolve_clip_at(&timeline, resolved.clip_end_ms)
+                            {
+                                let next_rem = next_resolved
+                                    .clip_end_ms
+                                    .saturating_sub(resolved.clip_end_ms);
+                                if let Some((nc, ns, nw, nh, nv)) =
+                                    spawn_clip_video_decoder(&next_resolved, next_rem)
+                                {
+                                    preloaded_next =
+                                        Some((resolved.clip_end_ms, nc, ns, nw, nh, nv));
+                                }
+                            }
+                        }
+
+                        // Drop UI presentation for frames that fell behind real-time (e.g. heavy 4K)
+                        // so video catches up cleanly without losing A/V sync.
+                        if frame_pts_ms.saturating_add(90) < elapsed_ms {
+                            continue;
+                        }
+
                         cursor_ms = clip_start_cursor
-                            .saturating_add(clip_started_at.elapsed().as_millis() as u64)
+                            .saturating_add(frame_pts_ms)
                             .min(resolved.clip_end_ms);
                         playback_cursor_ms.store(cursor_ms, Ordering::Release);
                         playback_cursor_dirty.store(true, Ordering::Release);
@@ -1257,51 +1346,53 @@ fn run_editor_player(
                             }
                         }
 
-                        // Synchronize top-most visible PiP video stream if present at cursor_ms
-                        let pip_frame_update: Option<(i32, PathBuf, SharedPixelBuffer<Rgb8Pixel>)> =
-                            match active_pip_overlays_at(&timeline, cursor_ms)
-                                .into_iter()
-                                .next()
-                            {
-                                Some((ui_idx, pip_path, pip_src_ms)) => {
-                                    let needs_spawn = active_pip
-                                        .as_ref()
-                                        .is_none_or(|p| p.ui_index != ui_idx || p.path != pip_path);
-                                    if needs_spawn {
-                                        if let Some(old) = active_pip.take() {
-                                            old.stop();
-                                        }
-                                        active_pip = ActivePipStream::spawn(
-                                            ui_idx,
-                                            pip_path.clone(),
-                                            pip_src_ms,
-                                        );
-                                    }
-                                    if let Some(pip) = active_pip.as_mut() {
-                                        if pip.stdout.read_exact(&mut pip.raw).is_ok() {
-                                            Some((
-                                                pip.ui_index,
-                                                pip.path.clone(),
-                                                SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
-                                                    &pip.raw,
-                                                    PIP_PREVIEW_W,
-                                                    PIP_PREVIEW_H,
-                                                ),
-                                            ))
-                                        } else {
-                                            None
-                                        }
-                                    } else {
-                                        None
-                                    }
+                        // Synchronize ALL visible PiP video streams active at cursor_ms simultaneously
+                        let desired_pips = active_pip_overlays_at(&timeline, cursor_ms);
+                        let desired_ids: std::collections::HashSet<i32> =
+                            desired_pips.iter().map(|(id, _, _)| *id).collect();
+                        let stale_ids: Vec<i32> = active_pips
+                            .keys()
+                            .copied()
+                            .filter(|id| !desired_ids.contains(id))
+                            .collect();
+                        for stale_id in stale_ids {
+                            if let Some(old) = active_pips.remove(&stale_id) {
+                                old.stop();
+                            }
+                        }
+
+                        let mut pip_frame_updates: Vec<(
+                            i32,
+                            PathBuf,
+                            SharedPixelBuffer<Rgb8Pixel>,
+                        )> = Vec::new();
+                        for (ui_idx, pip_path, pip_src_ms) in desired_pips {
+                            let needs_spawn =
+                                active_pips.get(&ui_idx).is_none_or(|p| p.path != pip_path);
+                            if needs_spawn {
+                                if let Some(old) = active_pips.remove(&ui_idx) {
+                                    old.stop();
                                 }
-                                None => {
-                                    if let Some(old) = active_pip.take() {
-                                        old.stop();
-                                    }
-                                    None
+                                if let Some(stream) =
+                                    ActivePipStream::spawn(ui_idx, pip_path.clone(), pip_src_ms)
+                                {
+                                    active_pips.insert(ui_idx, stream);
                                 }
-                            };
+                            }
+                            if let Some(pip) = active_pips.get_mut(&ui_idx) {
+                                if pip.stdout.read_exact(&mut pip.raw).is_ok() {
+                                    pip_frame_updates.push((
+                                        pip.ui_index,
+                                        pip.path.clone(),
+                                        SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
+                                            &pip.raw,
+                                            PIP_PREVIEW_W,
+                                            PIP_PREVIEW_H,
+                                        ),
+                                    ));
+                                }
+                            }
+                        }
 
                         if !ui_in_flight.swap(true, Ordering::AcqRel) {
                             let buf = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
@@ -1319,7 +1410,7 @@ fn run_editor_player(
                                     win.set_has_editor_frame(true);
                                     win.set_playhead_fraction(frac);
                                     win.set_timecode(SharedString::from(tc));
-                                    if let Some((pip_idx, pip_path, pip_buf)) = pip_frame_update {
+                                    for (pip_idx, pip_path, pip_buf) in pip_frame_updates {
                                         let img = Image::from_rgb8(pip_buf);
                                         register_pip_frame(pip_path, img.clone());
                                         update_pip_viewport_frame(&win, pip_idx, img);
@@ -1334,8 +1425,12 @@ fn run_editor_player(
                             break;
                         }
 
-                        if let Some(sleep_dur) = frame_interval.checked_sub(tick_start.elapsed()) {
-                            thread::sleep(sleep_dur);
+                        let next_pts_ms = (frame_index * 1_000) / EDITOR_PLAYBACK_FPS;
+                        let now_elapsed = started.elapsed().as_millis() as u64;
+                        if next_pts_ms > now_elapsed {
+                            thread::sleep(Duration::from_millis(
+                                (next_pts_ms - now_elapsed).min(frame_interval.as_millis() as u64),
+                            ));
                         }
                     }
 
@@ -1352,10 +1447,14 @@ fn run_editor_player(
                     playback_cursor_dirty.store(true, Ordering::Release);
                 }
 
+                if let Some((_, mut pre_child, _, _, _, _)) = preloaded_next.take() {
+                    let _ = pre_child.kill();
+                    let _ = pre_child.wait();
+                }
                 if let Some((_, old)) = active_vo_audio.take() {
                     old.stop();
                 }
-                if let Some(old) = active_pip.take() {
+                for (_, old) in active_pips.drain() {
                     old.stop();
                 }
 
@@ -1381,27 +1480,38 @@ fn finalize_take_into_project(
     if !recorder.is_recording() {
         return;
     }
-    match recorder.finish() {
-        Ok(path) => {
-            let dur = probe_video_duration_ms(&path)
-                .or_else(|| {
-                    take_started_at
-                        .take()
-                        .map(|t| (t.elapsed().as_millis() as u64).max(500))
-                })
-                .unwrap_or(1_000);
-            let filmstrip = extract_clip_filmstrip(&path, dur);
-            let _ = ui_tx.try_send(BackendUiEvent::TakeRecorded {
-                output_path: path,
-                duration_ms: dur,
-                filmstrip,
-            });
-        }
-        Err(err) => {
-            tracing::debug!(error = %err, "take finalized with no frames");
-            *take_started_at = None;
-        }
-    }
+    // Swap out the active recorder immediately and finalize in a background thread so
+    // motion detection and subsequent takes are NEVER blocked by FFmpeg mux/faststart/filmstrip.
+    let mut finished_recorder = std::mem::take(recorder);
+    let started = take_started_at.take();
+    let ui_tx = ui_tx.clone();
+    let _ = thread::Builder::new()
+        .name("nitiscut-take-finalizer".to_owned())
+        .spawn(move || match finished_recorder.finish() {
+            Ok(path) => {
+                let dur = probe_video_duration_ms(&path)
+                    .or_else(|| started.map(|t| (t.elapsed().as_millis() as u64).max(500)))
+                    .unwrap_or(1_000);
+                let filmstrip = extract_clip_filmstrip(&path, dur);
+                let _ = ui_tx.try_send(BackendUiEvent::TakeRecorded {
+                    output_path: path,
+                    duration_ms: dur,
+                    filmstrip,
+                });
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                if msg.contains("no frames") {
+                    tracing::debug!(error = %err, "take finalized with no frames");
+                } else {
+                    tracing::error!(error = %err, "failed finalizing recorded take");
+                    let _ = ui_tx.try_send(BackendUiEvent::RecordingNotice {
+                        message: format!("Falha ao salvar take: {msg}"),
+                        is_ok: false,
+                    });
+                }
+            }
+        });
 }
 
 fn run_capture_orchestrator(
@@ -1415,6 +1525,10 @@ fn run_capture_orchestrator(
 ) {
     let mut video_source = NokhwaVideoSource::new(0, fanout);
     let (mut audio_source, audio_rx) = CpalAudioSource::new(true);
+    let audio_level_handle = audio_source.level_handle();
+    let mut camera_devices: Vec<String> = Vec::new();
+    let mut mic_devices: Vec<String> = Vec::new();
+    let mut hw_warmed_up = false;
     let mut discovered_profiles: Vec<CaptureProfile> = Vec::new();
     let mut active_profile = CaptureProfile::fhd_1080p_30();
     let mut camera_active = false;
@@ -1435,9 +1549,10 @@ fn run_capture_orchestrator(
     let mut take_started_at: Option<Instant> = None;
     let mut last_frame_dims: Option<(u32, u32)> = None;
     // Buffers frames received during PostRoll so we ONLY write them if motion resumes;
-    // if PostRoll expires into Standby (or user stops), we drop them cleanly so no static tail is saved!
-    const MAX_POST_ROLL_FRAMES: usize = 300;
+    // capped by total bytes (~384 MB) so 4K60 never balloons RAM.
+    const MAX_POST_ROLL_BYTES: usize = 384 * 1024 * 1024;
     let mut post_roll_buffer: Vec<nitiscut_domain::VideoFrame> = Vec::new();
+    let mut post_roll_bytes: usize = 0;
 
     let allocate_take_path =
         |proj: &Option<ProjectWorkspace>, idx: &mut usize| -> Option<PathBuf> {
@@ -1458,6 +1573,28 @@ fn run_capture_orchestrator(
                 match cmd {
                     RecordCommand::SetCameraActive(enable) => {
                         if enable && !camera_active {
+                            if !hw_warmed_up {
+                                hw_warmed_up = true;
+                                warm_up_hardware_encoder();
+                            }
+                            if camera_devices.is_empty() {
+                                camera_devices = list_camera_devices();
+                                mic_devices = list_audio_input_devices();
+                                let cams = camera_devices.clone();
+                                let mics = mic_devices.clone();
+                                let weak_ui = weak.clone();
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(win) = weak_ui.upgrade() {
+                                        let cam_items: Vec<SharedString> =
+                                            cams.into_iter().map(SharedString::from).collect();
+                                        let mic_items: Vec<SharedString> =
+                                            mics.into_iter().map(SharedString::from).collect();
+                                        win.set_camera_devices(ModelRc::new(VecModel::from(cam_items)));
+                                        win.set_mic_devices(ModelRc::new(VecModel::from(mic_items)));
+                                    }
+                                });
+                            }
+
                             // Discover real hardware resolutions & FPS on first camera activation
                             if discovered_profiles.is_empty() {
                                 match video_source.list_profiles() {
@@ -1486,15 +1623,24 @@ fn run_capture_orchestrator(
                             camera_active = true;
                             if let Err(err) = video_source.start(active_profile) {
                                 tracing::warn!(error = %err, "could not start camera on Record mode entry");
+                                let _ = ui_tx.try_send(BackendUiEvent::RecordingNotice {
+                                    message: format!("Erro na câmera: {err}"),
+                                    is_ok: false,
+                                });
                             }
                             if let Err(err) = audio_source.start() {
                                 tracing::warn!(error = %err, "could not start microphone on Record mode entry");
+                                let _ = ui_tx.try_send(BackendUiEvent::RecordingNotice {
+                                    message: format!("Erro no microfone: {err}"),
+                                    is_ok: false,
+                                });
                             }
                         } else if !enable && camera_active {
                             // Stop any active recording cleanly before turning hardware OFF
                             if recording_armed {
                                 recording_armed = false;
                                 post_roll_buffer.clear();
+                                post_roll_bytes = 0;
                                 finalize_take_into_project(&mut recorder, &mut take_started_at, &ui_tx);
                             }
                             camera_active = false;
@@ -1551,6 +1697,14 @@ fn run_capture_orchestrator(
                                     if let Err(err) = recorder.start_recording(&path, rec_profile, audio_source.is_enabled()) {
                                         tracing::error!(error = %err, "failed starting manual recording take");
                                         recording_armed = false;
+                                        let weak_ui = weak.clone();
+                                        let _ = slint::invoke_from_event_loop(move || {
+                                            if let Some(win) = weak_ui.upgrade() {
+                                                win.set_is_recording(false);
+                                                win.set_status_kind(0);
+                                                win.set_status_label(SharedString::from("STANDBY"));
+                                            }
+                                        });
                                         let _ = ui_tx.try_send(BackendUiEvent::RecordingNotice {
                                             message: format!("Erro ao gravar: {err}"),
                                             is_ok: false,
@@ -1609,6 +1763,50 @@ fn run_capture_orchestrator(
                             }
                         }
                     }
+                    RecordCommand::SelectCameraDevice(idx) => {
+                        let was_active = camera_active;
+                        if was_active {
+                            let _ = video_source.stop();
+                            last_frame_dims = None;
+                        }
+                        video_source.set_camera_index(idx as u32);
+                        discovered_profiles.clear();
+                        if let Ok(profiles) = video_source.list_profiles() {
+                            if !profiles.is_empty() {
+                                let selected_idx =
+                                    profiles.iter().position(|p| p.fps() >= 30).unwrap_or(0);
+                                active_profile = profiles[selected_idx];
+                                discovered_profiles = profiles.clone();
+                                let _ = ui_tx.try_send(BackendUiEvent::CameraProfilesDiscovered {
+                                    profiles,
+                                    selected_index: selected_idx,
+                                });
+                            }
+                        }
+                        if was_active {
+                            if let Err(err) = video_source.start(active_profile) {
+                                tracing::warn!(error = %err, idx, "could not switch camera device");
+                                let _ = ui_tx.try_send(BackendUiEvent::RecordingNotice {
+                                    message: format!("Erro ao trocar câmera: {err}"),
+                                    is_ok: false,
+                                });
+                            }
+                        }
+                    }
+                    RecordCommand::SelectMicDevice(idx) => {
+                        let chosen = mic_devices.get(idx).cloned();
+                        audio_source.set_device_name(chosen);
+                        if camera_active {
+                            let _ = audio_source.stop();
+                            if let Err(err) = audio_source.start() {
+                                tracing::warn!(error = %err, idx, "could not switch mic device");
+                                let _ = ui_tx.try_send(BackendUiEvent::RecordingNotice {
+                                    message: format!("Erro ao trocar microfone: {err}"),
+                                    is_ok: false,
+                                });
+                            }
+                        }
+                    }
                     RecordCommand::UpdateMotionConfig(cfg) => {
                         let _ = detector.update_config(cfg);
                     }
@@ -1664,12 +1862,14 @@ fn run_capture_orchestrator(
 
                         let weak_ui = weak.clone();
                         let score = outcome.motion_score;
+                        let vu = f32::from_bits(audio_level_handle.load(Ordering::Relaxed));
                         let state = outcome.state;
                         let armed = recording_armed;
                         let auto = motion_auto_cut;
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(win) = weak_ui.upgrade() {
                                 win.set_motion_level(score);
+                                win.set_audio_level(vu);
                                 if armed {
                                     let (kind, label) = if !auto {
                                         (1, "REC")
@@ -1695,25 +1895,58 @@ fn run_capture_orchestrator(
                     }
                     last_frame_dims = Some((frame.width, frame.height));
                     if recording_armed && recorder.is_recording() {
+                        let mut write_failed: Option<String> = None;
                         if !motion_auto_cut {
-                            let _ = recorder.push_video_frame(&frame);
+                            if let Err(err) = recorder.push_video_frame(&frame) {
+                                write_failed = Some(err.to_string());
+                            }
                         } else {
                             match detector.state() {
                                 MotionState::Recording => {
                                     if !post_roll_buffer.is_empty() {
                                         for buffered in post_roll_buffer.drain(..) {
-                                            let _ = recorder.push_video_frame(&buffered);
+                                            if let Err(err) = recorder.push_video_frame(&buffered) {
+                                                write_failed = Some(err.to_string());
+                                                break;
+                                            }
+                                        }
+                                        post_roll_bytes = 0;
+                                    }
+                                    if write_failed.is_none() {
+                                        if let Err(err) = recorder.push_video_frame(&frame) {
+                                            write_failed = Some(err.to_string());
                                         }
                                     }
-                                    let _ = recorder.push_video_frame(&frame);
                                 }
                                 MotionState::PostRoll => {
-                                    if post_roll_buffer.len() < MAX_POST_ROLL_FRAMES {
+                                    let frame_bytes = frame.data.len();
+                                    if post_roll_bytes.saturating_add(frame_bytes) <= MAX_POST_ROLL_BYTES {
+                                        post_roll_bytes = post_roll_bytes.saturating_add(frame_bytes);
                                         post_roll_buffer.push(frame);
                                     }
                                 }
                                 MotionState::Standby => {}
                             }
+                        }
+                        if let Some(err_msg) = write_failed {
+                            tracing::error!(error = %err_msg, "recording video write failed");
+                            recording_armed = false;
+                            post_roll_buffer.clear();
+                            post_roll_bytes = 0;
+                            let _ = recorder.finish();
+                            take_started_at = None;
+                            let weak_ui = weak.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(win) = weak_ui.upgrade() {
+                                    win.set_is_recording(false);
+                                    win.set_status_kind(0);
+                                    win.set_status_label(SharedString::from("STANDBY"));
+                                }
+                            });
+                            let _ = ui_tx.try_send(BackendUiEvent::RecordingNotice {
+                                message: format!("Erro na gravação (disco/encoder): {err_msg}"),
+                                is_ok: false,
+                            });
                         }
                     }
                 }
@@ -2246,8 +2479,13 @@ fn run_project_export_and_voiceover_worker(
                 if let Some(ws) = &active_project {
                     open_folder_in_file_manager(&ws.takes_dir());
                 } else {
+                    let _ = std::fs::create_dir_all(&projects_root);
                     open_folder_in_file_manager(&projects_root);
                 }
+            }
+            Ok(ExportCommand::OpenProjectsRootInExplorer) => {
+                let _ = std::fs::create_dir_all(&projects_root);
+                open_folder_in_file_manager(&projects_root);
             }
             Ok(ExportCommand::StopPlayback) => {
                 editor_playing.store(false, Ordering::Release);
@@ -2318,22 +2556,60 @@ fn run_project_export_and_voiceover_worker(
                 };
                 if let Err(err) = voiceover.start(&vo_path) {
                     tracing::error!(error = %err, "failed to start live voiceover (RF10)");
+                    let _ = ui_tx.try_send(BackendUiEvent::RecordingNotice {
+                        message: format!("Erro na narração: {err}"),
+                        is_ok: false,
+                    });
                     let weak_ui = weak.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(win) = weak_ui.upgrade() {
                             win.set_voiceover_phase(0);
+                            win.set_voiceover_audio_level(0.0);
                             win.set_status_kind(0);
                             win.set_status_label(SharedString::from("PRONTO"));
                         }
                     });
-                } else if !timeline.base_track.is_empty() {
-                    // RF10: Play the timeline video in real time while recording synchronized narration
-                    editor_playing.store(true, Ordering::Release);
-                    send_latest_player_cmd(
-                        &player_tx,
-                        &player_rx_evict,
-                        PlayerCmd::Play { timeline, start_ms },
-                    );
+                } else {
+                    // Spawn a lightweight VU poller while voiceover is recording
+                    let vu_handle = voiceover.level_handle();
+                    let stop_vu = Arc::clone(&stop);
+                    let weak_vu = weak.clone();
+                    let _ = thread::Builder::new()
+                        .name("nitiscut-vo-vu".to_owned())
+                        .spawn(move || {
+                            while !stop_vu.load(Ordering::Relaxed) {
+                                let vu = f32::from_bits(vu_handle.load(Ordering::Relaxed));
+                                let weak_ui = weak_vu.clone();
+                                let still_active = Arc::new(AtomicBool::new(true));
+                                let flag = Arc::clone(&still_active);
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(win) = weak_ui.upgrade() {
+                                        if win.get_voiceover_phase() < 0 {
+                                            win.set_voiceover_audio_level(vu);
+                                        } else {
+                                            win.set_voiceover_audio_level(0.0);
+                                            flag.store(false, Ordering::Release);
+                                        }
+                                    } else {
+                                        flag.store(false, Ordering::Release);
+                                    }
+                                });
+                                thread::sleep(Duration::from_millis(50));
+                                if !still_active.load(Ordering::Acquire) {
+                                    break;
+                                }
+                            }
+                        });
+
+                    if !timeline.base_track.is_empty() {
+                        // RF10: Play the timeline video in real time while recording synchronized narration
+                        editor_playing.store(true, Ordering::Release);
+                        send_latest_player_cmd(
+                            &player_tx,
+                            &player_rx_evict,
+                            PlayerCmd::Play { timeline, start_ms },
+                        );
+                    }
                 }
             }
             Ok(ExportCommand::StopVoiceover) => {
@@ -2349,12 +2625,17 @@ fn run_project_export_and_voiceover_worker(
                         }
                         Err(err) => {
                             tracing::error!(error = %err, "failed to finalize live voiceover");
+                            let _ = ui_tx.try_send(BackendUiEvent::RecordingNotice {
+                                message: format!("Erro ao salvar narração: {err}"),
+                                is_ok: false,
+                            });
                         }
                     }
                     let weak_ui = weak.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(win) = weak_ui.upgrade() {
                             win.set_is_playing(false);
+                            win.set_voiceover_audio_level(0.0);
                         }
                     });
                 }
