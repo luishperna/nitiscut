@@ -244,3 +244,35 @@ fn clip_edge_trim_and_magnetic_reorder_preserve_zero_gaps() {
     assert_eq!(editor.timeline().base_track.placements()[0].start_ms, 0);
     assert_eq!(editor.timeline().base_track.placements()[1].start_ms, 6_000);
 }
+
+#[test]
+fn ctrl_and_shift_multi_select_edits_only_selected_takes() {
+    let mut editor = EditorSession::default();
+    let id0 = editor.append_video_clip(make_clip(4_000));
+    let id1 = editor.append_video_clip(make_clip(4_000));
+    let id2 = editor.append_video_clip(make_clip(4_000));
+    let id3 = editor.append_video_clip(make_clip(4_000));
+
+    // Shift+Click range from index 1 to index 3 selects clips 1, 2, 3
+    editor.select_clip(id1).unwrap();
+    assert_eq!(editor.select_clip_range(3).unwrap(), 3);
+    assert!(!editor.selection().is_selected(id0));
+    assert!(editor.selection().is_selected(id1));
+    assert!(editor.selection().is_selected(id2));
+    assert!(editor.selection().is_selected(id3));
+
+    // Ctrl+Click removes clip 2 from selection, leaving clips 1 and 3
+    editor.toggle_clip_selection(id2).unwrap();
+    assert_eq!(editor.selection().len(), 2);
+    assert!(!editor.selection().is_selected(id2));
+
+    // Batch edit applies speed 2.0x only to selected takes (1 and 3)
+    editor
+        .set_selected_speed(PlaybackSpeed::new(2.0).unwrap())
+        .unwrap();
+    let clips = editor.timeline().base_track.clips();
+    assert!((clips[0].speed.value() - 1.0).abs() < 1e-4);
+    assert!((clips[1].speed.value() - 2.0).abs() < 1e-4);
+    assert!((clips[2].speed.value() - 1.0).abs() < 1e-4);
+    assert!((clips[3].speed.value() - 2.0).abs() < 1e-4);
+}

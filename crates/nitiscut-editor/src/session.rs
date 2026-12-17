@@ -27,6 +27,7 @@ struct EditorSnapshot {
 pub struct EditorSession {
     timeline: Timeline,
     selection: SelectionState,
+    selection_anchor: Option<ClipId>,
     selected_overlay: Option<OverlayId>,
     playhead: TimecodeMs,
     undo_stack: Vec<EditorSnapshot>,
@@ -50,6 +51,7 @@ impl EditorSession {
         Self {
             timeline,
             selection: SelectionState::new(),
+            selection_anchor: None,
             selected_overlay: None,
             playhead: TimecodeMs::ZERO,
             undo_stack: Vec::new(),
@@ -131,10 +133,11 @@ impl EditorSession {
         }
         self.selected_overlay = None;
         self.selection.select_single(id);
+        self.selection_anchor = Some(id);
         Ok(())
     }
 
-    /// Toggles selection state for a clip.
+    /// Toggles selection state for a clip (`Ctrl+Click`).
     pub fn toggle_clip_selection(&mut self, id: ClipId) -> Result<(), EditorError> {
         if self.timeline.base_track.locked {
             return Ok(());
@@ -144,7 +147,34 @@ impl EditorSession {
         }
         self.selected_overlay = None;
         self.selection.toggle(id);
+        self.selection_anchor = Some(id);
         Ok(())
+    }
+
+    /// Selects a contiguous range of clips between the last anchor clip and `to_index` (`Shift+Click`).
+    pub fn select_clip_range(&mut self, to_index: usize) -> Result<usize, EditorError> {
+        if self.timeline.base_track.locked {
+            return Ok(0);
+        }
+        let clips = self.timeline.base_track.clips();
+        if to_index >= clips.len() {
+            return Ok(0);
+        }
+        let anchor_index = self
+            .selection_anchor
+            .and_then(|aid| clips.iter().position(|c| c.id == aid))
+            .or_else(|| clips.iter().position(|c| self.selection.is_selected(c.id)))
+            .unwrap_or(to_index);
+        let start = anchor_index.min(to_index);
+        let end = anchor_index.max(to_index);
+        let ids: Vec<ClipId> = clips[start..=end].iter().map(|c| c.id).collect();
+        let count = ids.len();
+        self.selected_overlay = None;
+        self.selection.select_all(ids);
+        if self.selection_anchor.is_none() {
+            self.selection_anchor = Some(clips[anchor_index].id);
+        }
+        Ok(count)
     }
 
     /// Selects all clips on the magnetic base track simultaneously (`Ctrl+A`, RF04).
@@ -168,6 +198,7 @@ impl EditorSession {
     /// Clears the current clip and overlay selection.
     pub fn clear_selection(&mut self) {
         self.selection.clear();
+        self.selection_anchor = None;
         self.selected_overlay = None;
     }
 
