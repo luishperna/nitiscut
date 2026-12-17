@@ -89,10 +89,35 @@ export component MagneticTimeline inherits Rectangle {
     callback toggle-audio-locked();
 
     property <length> header-w: 144px;
-    property <length> scrollbar-h: 14px;
-    // Fixed timeline scale: 1 second always equals 16px regardless of total video length
-    property <length> px-per-sec: 16px;
-    property <int> tick-step-secs: 5;
+    property <length> scrollbar-h: 10px;
+    // Fixed timeline scale controlled explicitly by the user (zoom-level 0..=7, default 4 = 16px/s)
+    property <int> zoom-level: 4;
+    property <length> px-per-sec:
+        root.zoom-level == 0 ? 1px
+        : root.zoom-level == 1 ? 2px
+        : root.zoom-level == 2 ? 4px
+        : root.zoom-level == 3 ? 8px
+        : root.zoom-level == 4 ? 16px
+        : root.zoom-level == 5 ? 32px
+        : root.zoom-level == 6 ? 64px
+        : 120px;
+    property <int> tick-step-secs:
+        root.zoom-level == 0 ? 120
+        : root.zoom-level == 1 ? 60
+        : root.zoom-level == 2 ? 30
+        : root.zoom-level == 3 ? 10
+        : root.zoom-level == 4 ? 5
+        : root.zoom-level == 5 ? 2
+        : 1;
+    property <string> zoom-label:
+        root.zoom-level == 0 ? "6%"
+        : root.zoom-level == 1 ? "12%"
+        : root.zoom-level == 2 ? "25%"
+        : root.zoom-level == 3 ? "50%"
+        : root.zoom-level == 4 ? "100%"
+        : root.zoom-level == 5 ? "200%"
+        : root.zoom-level == 6 ? "400%"
+        : "750%";
     property <length> tick-px: root.px-per-sec * root.tick-step-secs;
     property <length> lane-viewport-w: Math.max(1px, root.width - root.header-w);
     property <length> content-w: Math.max(1px, root.timeline-duration-secs * root.px-per-sec);
@@ -118,6 +143,34 @@ export component MagneticTimeline inherits Rectangle {
             : total-secs >= 3600
                 ? root.pad2(total-secs / 3600) + ":" + root.pad2(Math.mod(total-secs / 60, 60)) + ":" + root.pad2(Math.mod(total-secs, 60))
                 : root.pad2(total-secs / 60) + ":" + root.pad2(Math.mod(total-secs, 60))
+    }
+
+    pure function px-per-sec-for-level(lvl: int) -> length {
+        lvl <= 0 ? 1px
+        : lvl == 1 ? 2px
+        : lvl == 2 ? 4px
+        : lvl == 3 ? 8px
+        : lvl == 4 ? 16px
+        : lvl == 5 ? 32px
+        : lvl == 6 ? 64px
+        : 120px
+    }
+
+    // Changes zoom level while keeping the active playhead anchored at its current screen position
+    function set-zoom-level(next-lvl: int) {
+        if (Math.clamp(next-lvl, 0, 7) == root.zoom-level) {
+            return;
+        }
+        // Keep playhead anchored where it currently appears in the viewport (or center if off-screen)
+        if (root.content-w > 1px) {
+            root.scroll-x = Math.clamp(
+                Math.max(1px, root.timeline-duration-secs * root.px-per-sec-for-level(Math.clamp(next-lvl, 0, 7))) * root.playhead-fraction
+                    - Math.clamp(root.content-w * root.playhead-fraction - root.effective-scroll-x, 40px, Math.max(40px, root.lane-viewport-w - 40px)),
+                0px,
+                Math.max(0px, Math.max(1px, root.timeline-duration-secs * root.px-per-sec-for-level(Math.clamp(next-lvl, 0, 7))) - root.lane-viewport-w)
+            );
+        }
+        root.zoom-level = Math.clamp(next-lvl, 0, 7);
     }
 
     function apply-wheel-scroll(dx: length, dy: length) {
@@ -184,6 +237,8 @@ export component MagneticTimeline inherits Rectangle {
     }
 
     height: 224px;
+    min-width: 0px;
+    clip: true;
     background: Theme.canvas;
 
     VerticalLayout {
@@ -194,13 +249,92 @@ export component MagneticTimeline inherits Rectangle {
             height: 26px;
             background: Theme.surface;
 
-            // Left corner above track headers
+            // Left corner above track headers: Timeline Zoom Controls (- / reset / +)
             Rectangle {
                 x: 0px;
                 y: 0px;
                 width: root.header-w;
                 height: parent.height;
                 background: Theme.surface;
+
+                HorizontalLayout {
+                    padding-left: Theme.spacing-sm;
+                    padding-right: Theme.spacing-sm;
+                    spacing: 4px;
+                    alignment: center;
+
+                    // Zoom Out (-)
+                    Rectangle {
+                        width: 22px;
+                        height: 18px;
+                        border-radius: Theme.radius-sm;
+                        background: root.zoom-level > 0 && zoom-out-touch.has-hover ? Theme.surface-hover : Theme.surface-elevated;
+                        border-width: Theme.border-width;
+                        border-color: Theme.border-subtle;
+                        opacity: root.zoom-level > 0 ? 1.0 : 0.4;
+
+                        Image {
+                            width: 10px;
+                            height: 10px;
+                            source: @image-url("../icons/minus.svg");
+                            image-fit: contain;
+                            colorize: Theme.ink;
+                        }
+
+                        zoom-out-touch := TouchArea {
+                            mouse-cursor: root.zoom-level > 0 ? pointer : default;
+                            clicked => { root.set-zoom-level(root.zoom-level - 1); }
+                        }
+                    }
+
+                    // Current zoom readout (click to reset to 100%)
+                    Rectangle {
+                        width: 48px;
+                        height: 18px;
+                        border-radius: Theme.radius-sm;
+                        background: zoom-reset-touch.has-hover ? Theme.surface-hover : Theme.code-bg;
+                        border-width: Theme.border-width;
+                        border-color: Theme.border-subtle;
+
+                        Text {
+                            text: root.zoom-label;
+                            color: root.zoom-level == 4 ? Theme.ink-muted : Theme.timeline-focus;
+                            font-size: 9px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        zoom-reset-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.set-zoom-level(4); }
+                        }
+                    }
+
+                    // Zoom In (+)
+                    Rectangle {
+                        width: 22px;
+                        height: 18px;
+                        border-radius: Theme.radius-sm;
+                        background: root.zoom-level < 7 && zoom-in-touch.has-hover ? Theme.surface-hover : Theme.surface-elevated;
+                        border-width: Theme.border-width;
+                        border-color: Theme.border-subtle;
+                        opacity: root.zoom-level < 7 ? 1.0 : 0.4;
+
+                        Image {
+                            width: 10px;
+                            height: 10px;
+                            source: @image-url("../icons/plus.svg");
+                            image-fit: contain;
+                            colorize: Theme.ink;
+                        }
+
+                        zoom-in-touch := TouchArea {
+                            mouse-cursor: root.zoom-level < 7 ? pointer : default;
+                            clicked => { root.set-zoom-level(root.zoom-level + 1); }
+                        }
+                    }
+                }
 
                 Rectangle {
                     x: parent.width - Theme.border-width;
@@ -285,11 +419,28 @@ export component MagneticTimeline inherits Rectangle {
             background: Theme.border-subtle;
         }
 
-        // Tracks stack + vertical grid + playhead overlay
+        // Tracks stack + vertical grid + playhead overlay (fills full height down to bottom scrollbar)
         tracks-area := Rectangle {
-            vertical-stretch: 1;
+            height: Math.max(80px, root.height - 26px - Theme.border-width - root.scrollbar-h - Theme.border-width);
             background: Theme.canvas;
             clip: true;
+
+            // Continuous left track-header rail background all the way to the bottom scrollbar
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: root.header-w;
+                height: parent.height;
+                background: Theme.surface;
+
+                Rectangle {
+                    x: parent.width - Theme.border-width;
+                    y: 0px;
+                    width: Theme.border-width;
+                    height: parent.height;
+                    background: Theme.border-subtle;
+                }
+            }
 
             // Subtle vertical timecode grid lines aligned with fixed-scale ticks + background hover/scroll handler
             Rectangle {
@@ -332,6 +483,7 @@ export component MagneticTimeline inherits Rectangle {
             }
 
             VerticalLayout {
+                alignment: start;
                 padding-top: Theme.spacing-xs;
                 padding-bottom: Theme.spacing-xs;
                 spacing: Theme.spacing-xs;
@@ -395,6 +547,7 @@ export component MagneticTimeline inherits Rectangle {
 
                         Rectangle {
                             horizontal-stretch: 1;
+                            min-width: 0px;
                             clip: true;
 
                             ov-lane-bg-touch := TouchArea {
@@ -552,6 +705,7 @@ export component MagneticTimeline inherits Rectangle {
 
                         Rectangle {
                             horizontal-stretch: 1;
+                            min-width: 0px;
                             clip: true;
 
                             base-lane-bg-touch := TouchArea {
@@ -931,6 +1085,7 @@ export component MagneticTimeline inherits Rectangle {
 
                         Rectangle {
                             horizontal-stretch: 1;
+                            min-width: 0px;
                             clip: true;
 
                             audio-lane-touch := TouchArea {
@@ -1061,8 +1216,8 @@ export component MagneticTimeline inherits Rectangle {
                     x: parent.thumb-x;
                     y: 3px;
                     width: parent.thumb-w;
-                    height: parent.height - 6px;
-                    border-radius: 4px;
+                    height: 4px;
+                    border-radius: 2px;
                     background: root.max-scroll-x <= 0px
                         ? Theme.surface-elevated
                         : (hscroll-touch.pressed ? Theme.ink-muted : (hscroll-touch.has-hover ? Theme.border-strong : Theme.surface-active));
