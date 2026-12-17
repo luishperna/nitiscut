@@ -34,6 +34,7 @@ export struct AudioClipItem {
     duration-label: string,
     is-voiceover: bool,
     muted: bool,
+    selected: bool,
     start-fraction: float,
     width-fraction: float,
 }
@@ -75,6 +76,8 @@ export component MagneticTimeline inherits Rectangle {
     in property <string> total-duration-label: "00:00:00:00";
     in property <float> timeline-duration-secs: 10.0;
     in property <bool> is-playing: false;
+    in property <bool> ctrl-held: false;
+    in property <bool> has-selected-audio: false;
     in property <int> external-zoom-cmd: 0;
     in property <int> external-zoom-seq: 0;
 
@@ -106,8 +109,7 @@ export component MagneticTimeline inherits Rectangle {
     callback toggle-overlay-visible(int);
     callback toggle-overlay-locked(int);
     callback toggle-audio-locked();
-    callback audio-clip-toggle-mute(int);
-    callback audio-clip-delete(int);
+    callback audio-clip-clicked(int);
     callback clear-selection();
 
     property <length> header-w: 144px;
@@ -218,6 +220,14 @@ export component MagneticTimeline inherits Rectangle {
     }
 
     function apply-wheel-scroll(dx: length, dy: length) {
+        if (root.ctrl-held) {
+            if (dy > 0px) {
+                root.zoom-in();
+            } else if (dy < 0px) {
+                root.zoom-out();
+            }
+            return;
+        }
         if (root.max-scroll-x > 0px) {
             root.scroll-x = Math.clamp(root.scroll-x - dx - dy, 0px, root.max-scroll-x);
         }
@@ -329,12 +339,12 @@ export component MagneticTimeline inherits Rectangle {
                             mouse-cursor: root.px-per-sec-val > 0.06 ? pointer : default;
                             changed has-hover => {
                                 if (self.has-hover) {
-                                    TooltipState.text = "Reduzir Zoom (Ctrl+-)";
+                                    TooltipState.text = "Reduzir Zoom (Ctrl+- / Ctrl+Scroll)";
                                     TooltipState.anchor-x = parent.absolute-position.x + parent.width / 2;
                                     TooltipState.anchor-y = parent.absolute-position.y - 6px;
                                     TooltipState.below = false;
                                     TooltipState.visible = true;
-                                } else if (TooltipState.text == "Reduzir Zoom (Ctrl+-)") {
+                                } else if (TooltipState.text == "Reduzir Zoom (Ctrl+- / Ctrl+Scroll)") {
                                     TooltipState.visible = false;
                                 }
                             }
@@ -406,12 +416,12 @@ export component MagneticTimeline inherits Rectangle {
                             mouse-cursor: root.px-per-sec-val < 239.0 ? pointer : default;
                             changed has-hover => {
                                 if (self.has-hover) {
-                                    TooltipState.text = "Aumentar Zoom (Ctrl++)";
+                                    TooltipState.text = "Aumentar Zoom (Ctrl++ / Ctrl+Scroll)";
                                     TooltipState.anchor-x = parent.absolute-position.x + parent.width / 2;
                                     TooltipState.anchor-y = parent.absolute-position.y - 6px;
                                     TooltipState.below = false;
                                     TooltipState.visible = true;
-                                } else if (TooltipState.text == "Aumentar Zoom (Ctrl++)") {
+                                } else if (TooltipState.text == "Aumentar Zoom (Ctrl++ / Ctrl+Scroll)") {
                                     TooltipState.visible = false;
                                 }
                             }
@@ -1292,8 +1302,24 @@ export component MagneticTimeline inherits Rectangle {
                                     height: parent.height - 6px;
                                     border-radius: Theme.radius-sm;
                                     background: Theme.timeline-audio;
-                                    border-width: Theme.border-width;
-                                    border-color: audio.muted ? Theme.rec : (root.audio-track-locked ? Theme.standby : Theme.border-strong);
+                                    border-width: audio.selected ? 2px : Theme.border-width;
+                                    border-color: audio.selected
+                                        ? Theme.timeline-focus
+                                        : (audio.muted ? Theme.rec : (root.audio-track-locked ? Theme.standby : Theme.border-strong));
+                                    clip: true;
+
+                                    audio-clip-touch := TouchArea {
+                                        mouse-cursor: root.audio-track-locked ? default : pointer;
+                                        scroll-event(ev) => {
+                                            root.apply-wheel-scroll(ev.delta-x, ev.delta-y);
+                                            return accept;
+                                        }
+                                        clicked => {
+                                            if (!root.audio-track-locked) {
+                                                root.audio-clip-clicked(audio.index);
+                                            }
+                                        }
+                                    }
 
                                     HorizontalLayout {
                                         padding-left: Theme.spacing-sm;
@@ -1304,6 +1330,7 @@ export component MagneticTimeline inherits Rectangle {
                                         HorizontalLayout {
                                             spacing: 5px;
                                             alignment: start;
+                                            horizontal-stretch: 1;
 
                                             if audio.is-voiceover : VerticalLayout {
                                                 alignment: center;
@@ -1312,13 +1339,15 @@ export component MagneticTimeline inherits Rectangle {
                                                     height: 11px;
                                                     source: @image-url("../icons/mic.svg");
                                                     image-fit: contain;
-                                                    colorize: Theme.ink;
+                                                    colorize: audio.muted ? Theme.rec : Theme.ink;
                                                 }
                                             }
 
                                             Text {
+                                                min-width: 0px;
+                                                horizontal-stretch: 1;
                                                 text: audio.label;
-                                                color: Theme.ink;
+                                                color: audio.muted ? Theme.ink-muted : Theme.ink;
                                                 font-size: 10px;
                                                 vertical-alignment: center;
                                                 overflow: elide;
@@ -1326,28 +1355,22 @@ export component MagneticTimeline inherits Rectangle {
                                         }
 
                                         HorizontalLayout {
-                                            spacing: 4px;
+                                            spacing: 5px;
                                             alignment: end;
+
+                                            if audio.muted : Text {
+                                                text: "MUDO";
+                                                color: Theme.rec;
+                                                font-size: 9px;
+                                                font-weight: 700;
+                                                vertical-alignment: center;
+                                            }
 
                                             Text {
                                                 text: audio.duration-label;
                                                 color: Theme.ink-muted;
                                                 font-size: 10px;
                                                 vertical-alignment: center;
-                                            }
-
-                                            if !root.audio-track-locked : TrackMiniToggle {
-                                                icon: audio.muted ? @image-url("../icons/volume-x.svg") : @image-url("../icons/volume-2.svg");
-                                                active: audio.muted;
-                                                danger: true;
-                                                clicked => { root.audio-clip-toggle-mute(audio.index); }
-                                            }
-
-                                            if !root.audio-track-locked : TrackMiniToggle {
-                                                icon: @image-url("../icons/trash.svg");
-                                                active: true;
-                                                danger: true;
-                                                clicked => { root.audio-clip-delete(audio.index); }
                                             }
                                         }
                                     }
@@ -1573,11 +1596,10 @@ export component MagneticTimeline inherits Rectangle {
                 background: Theme.timeline-focus;
             }
 
-            // Attached Quick-Split Button mounted cleanly in the ruler bar (RF05)
-            // Placed at y: 2px so it never overlaps the top overlay track below the ruler.
-            if root.base-clips.length > 0 && !root.base-track-locked : Rectangle {
+            // Attached Quick-Split Button mounted on the playhead just below the ruler numbers (RF05)
+            if (root.base-clips.length > 0 && !root.base-track-locked) || root.has-selected-audio : Rectangle {
                 x: 0px;
-                y: 2px;
+                y: 16px;
                 width: 24px;
                 height: 22px;
                 border-radius: Theme.radius-sm;

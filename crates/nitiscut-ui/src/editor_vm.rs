@@ -44,6 +44,12 @@ pub struct ClipInspectorState {
     pub selected_overlay_scale_label: String,
     /// Formatted X/Y position (e.g., `"50% · 50%"`).
     pub selected_overlay_pos_label: String,
+    /// Whether an audio/voiceover clip on the bottom track is currently selected.
+    pub has_selected_audio: bool,
+    /// Filename/label of the selected audio clip.
+    pub selected_audio_label: String,
+    /// Formatted duration label of the selected audio clip (e.g., `"8.0s"`).
+    pub selected_audio_duration_label: String,
     /// Undo availability.
     pub can_undo: bool,
     /// Redo availability.
@@ -72,6 +78,9 @@ impl Default for ClipInspectorState {
             selected_overlay_duration_label: "3.0s".to_owned(),
             selected_overlay_scale_label: "100%".to_owned(),
             selected_overlay_pos_label: "50% · 50%".to_owned(),
+            has_selected_audio: false,
+            selected_audio_label: String::new(),
+            selected_audio_duration_label: "0.0s".to_owned(),
             can_undo: false,
             can_redo: false,
         }
@@ -120,6 +129,22 @@ pub fn build_inspector_state(session: &EditorSession) -> ClipInspectorState {
                     .unwrap_or_else(|| "PiP".to_owned());
             }
         }
+        return state;
+    }
+
+    if let Some(audio) = session.selected_audio_clip() {
+        let vol = audio.volume.value();
+        state.has_selected_audio = true;
+        state.selected_audio_label = audio
+            .source_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Áudio".to_owned());
+        state.selected_audio_duration_label =
+            format!("{:.1}s", audio.duration_ms() as f64 / 1000.0);
+        state.clip_muted = audio.muted;
+        state.volume_value = vol;
+        state.volume_label = format!("{}%", (vol * 100.0).round() as u32);
         return state;
     }
 

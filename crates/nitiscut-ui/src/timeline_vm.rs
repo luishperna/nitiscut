@@ -93,6 +93,8 @@ pub struct AudioClipDto {
     pub is_voiceover: bool,
     /// Whether muted.
     pub muted: bool,
+    /// Whether this audio clip is currently selected.
+    pub selected: bool,
     /// Normalized start position (`0.0..=1.0`).
     pub start_fraction: f32,
     /// Normalized width (`0.0..=1.0`).
@@ -255,6 +257,7 @@ pub fn build_timeline_snapshot(session: &EditorSession) -> TimelineSnapshot {
     viewport_overlays_top_down.reverse();
     let viewport_overlays = viewport_overlays_top_down;
 
+    let selected_audio = session.selected_audio_clip_id();
     let audio_clips: Vec<AudioClipDto> = timeline
         .audio_track
         .clips()
@@ -273,6 +276,7 @@ pub fn build_timeline_snapshot(session: &EditorSession) -> TimelineSnapshot {
                 duration_label: format_whole_seconds(clip.duration_ms()),
                 is_voiceover: clip.is_voiceover,
                 muted: clip.muted,
+                selected: selected_audio == Some(clip.id),
                 start_fraction: (clip.start_ms as f64 / denom) as f32,
                 width_fraction: (clip.duration_ms() as f64 / denom) as f32,
             }

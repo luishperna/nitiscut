@@ -42,6 +42,11 @@ export component InspectorShell inherits Rectangle {
     in property <string> selected-overlay-scale-label: "100%";
     in property <string> selected-overlay-pos-label: "50% · 50%";
 
+    // Contextual Audio Clip Inspector bindings (RF08, RF10)
+    in property <bool> has-selected-audio: false;
+    in property <string> selected-audio-label: "";
+    in property <string> selected-audio-duration-label: "0.0s";
+
     callback close-requested();
     callback select-camera-device(int);
     callback select-mic-device(int);
@@ -57,6 +62,7 @@ export component InspectorShell inherits Rectangle {
     callback toggle-clip-muted();
     callback adjust-clip-volume(int);
     callback set-clip-volume(float);
+    callback split-clicked();
     callback delete-selected-clips();
 
     callback overlay-text-changed(string);
@@ -211,6 +217,10 @@ export component InspectorShell inherits Rectangle {
                         selected-overlay-scale-label: root.selected-overlay-scale-label;
                         selected-overlay-pos-label: root.selected-overlay-pos-label;
 
+                        has-selected-audio: root.has-selected-audio;
+                        selected-audio-label: root.selected-audio-label;
+                        selected-audio-duration-label: root.selected-audio-duration-label;
+
                         set-speed(s) => { root.set-clip-speed(s); }
                         set-aspect-vertical(v) => { root.set-clip-aspect-vertical(v); }
                         adjust-zoom(d) => { root.adjust-clip-zoom(d); }
@@ -218,6 +228,7 @@ export component InspectorShell inherits Rectangle {
                         toggle-clip-muted => { root.toggle-clip-muted(); }
                         adjust-volume(d) => { root.adjust-clip-volume(d); }
                         set-volume(v) => { root.set-clip-volume(v); }
+                        split-selected => { root.split-clicked(); }
                         delete-selected => { root.delete-selected-clips(); }
 
                         overlay-text-changed(t) => { root.overlay-text-changed(t); }

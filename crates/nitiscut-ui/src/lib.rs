@@ -210,6 +210,7 @@ pub fn apply_timeline_snapshot(window: &MainWindow, snap: &TimelineSnapshot) {
             duration_label: SharedString::from(a.duration_label.as_str()),
             is_voiceover: a.is_voiceover,
             muted: a.muted,
+            selected: a.selected,
             start_fraction: a.start_fraction,
             width_fraction: a.width_fraction,
         })
@@ -277,6 +278,10 @@ pub fn sync_editor_ui(window: &MainWindow, session: &EditorSession, export_vm: &
     ));
     window.set_selected_overlay_scale_label(SharedString::from(insp.selected_overlay_scale_label));
     window.set_selected_overlay_pos_label(SharedString::from(insp.selected_overlay_pos_label));
+    window.set_has_selected_audio(insp.has_selected_audio);
+    window.set_selected_audio_label(SharedString::from(insp.selected_audio_label));
+    window
+        .set_selected_audio_duration_label(SharedString::from(insp.selected_audio_duration_label));
     window.set_can_undo(insp.can_undo);
     window.set_can_redo(insp.can_redo);
     window.set_export_strategy_hint(SharedString::from(
@@ -506,6 +511,104 @@ pub fn wire_editor_and_export_controls(
         });
     }
 
+    // Seek playhead from editable timecode input (HH:MM:SS:FF, HH:MM:SS, MM:SS, or seconds)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        let tx = export_tx.clone();
+        window.on_seek_timecode(move |raw| {
+            let mut ed = session.borrow_mut();
+            if let Some(target_ms) = parse_timecode_input(raw.as_str(), 30) {
+                ed.seek(TimecodeMs::new(target_ms));
+            }
+            let clamped_ms = ed.playhead().as_u64();
+            if let Some(win) = weak.upgrade() {
+                sync_editor_ui(&win, &ed, &export_vm.borrow());
+            }
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::SeekPreview {
+                    timeline: ed.timeline().clone(),
+                    position_ms: clamped_ms,
+                });
+            }
+        });
+    }
+
+    // Jump playhead to the start of the previous take
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        let tx = export_tx.clone();
+        window.on_prev_take_clicked(move || {
+            let mut ed = session.borrow_mut();
+            let target_ms = ed.seek_previous_take().as_u64();
+            if let Some(win) = weak.upgrade() {
+                sync_editor_ui(&win, &ed, &export_vm.borrow());
+            }
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::SeekPreview {
+                    timeline: ed.timeline().clone(),
+                    position_ms: target_ms,
+                });
+            }
+        });
+    }
+
+    // Jump playhead to the start of the next take
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        let tx = export_tx.clone();
+        window.on_next_take_clicked(move || {
+            let mut ed = session.borrow_mut();
+            let target_ms = ed.seek_next_take().as_u64();
+            if let Some(win) = weak.upgrade() {
+                sync_editor_ui(&win, &ed, &export_vm.borrow());
+            }
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::SeekPreview {
+                    timeline: ed.timeline().clone(),
+                    position_ms: target_ms,
+                });
+            }
+        });
+    }
+
+    // Switch project orientation (16:9 Horizontal vs 9:16 Vertical) from the Edit toolbar
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        let tx = export_tx.clone();
+        window.on_set_orientation_vertical(move |vertical| {
+            let aspect = if vertical {
+                AspectRatio::Vertical9x16
+            } else {
+                AspectRatio::Landscape16x9
+            };
+            {
+                let mut evm = export_vm.borrow_mut();
+                let prefer_30fps = evm.preset_index % 2 == 1;
+                if vertical && evm.preset_index < 4 {
+                    evm.preset_index = if prefer_30fps { 5 } else { 4 };
+                } else if !vertical && evm.preset_index >= 4 {
+                    evm.preset_index = if prefer_30fps { 1 } else { 0 };
+                }
+            }
+            let mut ed = session.borrow_mut();
+            let _ = ed.set_all_clips_aspect_ratio(aspect);
+            if let Some(win) = weak.upgrade() {
+                let evm = export_vm.borrow();
+                win.set_export_preset_index(evm.preset_index);
+                sync_editor_ui(&win, &ed, &evm);
+                notify_player_preview(&win, &ed, &tx);
+            }
+        });
+    }
+
     // Select clip by index with optional Ctrl (toggle) or Shift (range) multi-selection (RF03, RF04)
     {
         let session = Rc::clone(&session);
@@ -657,7 +760,7 @@ pub fn wire_editor_and_export_controls(
         });
     }
 
-    // Split at playhead (RF01, RF05)
+    // Split at playhead (video clip or selected audio clip, RF01, RF05, RF08)
     {
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
@@ -665,7 +768,12 @@ pub fn wire_editor_and_export_controls(
         let tx = export_tx.clone();
         window.on_split_clicked(move || {
             let mut ed = session.borrow_mut();
-            if ed.split_at_playhead().is_ok() {
+            let split_ok = if ed.selected_audio_clip_id().is_some() {
+                ed.split_selected_audio_at_playhead().is_ok()
+            } else {
+                ed.split_at_playhead().is_ok()
+            };
+            if split_ok {
                 if let Some(win) = weak.upgrade() {
                     sync_editor_ui(&win, &ed, &export_vm.borrow());
                     notify_player_preview(&win, &ed, &tx);
@@ -674,7 +782,7 @@ pub fn wire_editor_and_export_controls(
         });
     }
 
-    // Delete selected clips (RF01, RF03, RF04)
+    // Delete selected clips or selected audio clip (RF01, RF03, RF04, RF08)
     {
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
@@ -682,7 +790,12 @@ pub fn wire_editor_and_export_controls(
         let tx = export_tx.clone();
         window.on_delete_selected_clips(move || {
             let mut ed = session.borrow_mut();
-            if ed.delete_selected_clips().is_ok() {
+            let deleted_ok = if ed.selected_audio_clip_id().is_some() {
+                ed.remove_selected_audio_clip().is_ok()
+            } else {
+                ed.delete_selected_clips().is_ok()
+            };
+            if deleted_ok {
                 if let Some(win) = weak.upgrade() {
                     sync_editor_ui(&win, &ed, &export_vm.borrow());
                     notify_player_preview(&win, &ed, &tx);
@@ -795,7 +908,7 @@ pub fn wire_editor_and_export_controls(
         });
     }
 
-    // Clip mute toggle (RF03, RF05)
+    // Clip or selected audio mute toggle (RF03, RF05, RF08)
     {
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
@@ -804,7 +917,12 @@ pub fn wire_editor_and_export_controls(
         window.on_toggle_clip_muted(move || {
             let mut ed = session.borrow_mut();
             let next = !build_inspector_state(&ed).clip_muted;
-            if ed.set_selected_muted(next).is_ok() {
+            let updated = if ed.selected_audio_clip_id().is_some() {
+                ed.set_selected_audio_muted(next).is_ok()
+            } else {
+                ed.set_selected_muted(next).is_ok()
+            };
+            if updated {
                 if let Some(win) = weak.upgrade() {
                     sync_editor_ui(&win, &ed, &export_vm.borrow());
                     notify_player_preview(&win, &ed, &tx);
@@ -813,7 +931,7 @@ pub fn wire_editor_and_export_controls(
         });
     }
 
-    // Clip volume stepper & direct slider (RF03, RF05)
+    // Clip or selected audio volume stepper & direct slider (RF03, RF05, RF08)
     {
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
@@ -827,7 +945,12 @@ pub fn wire_editor_and_export_controls(
             }
             let next_vol = (current.volume_value + (delta as f32) * 0.1).clamp(0.0, 2.0);
             if let Ok(vol) = VolumeLevel::new(next_vol) {
-                if ed.set_selected_volume(vol).is_ok() {
+                let updated = if ed.selected_audio_clip_id().is_some() {
+                    ed.set_selected_audio_volume(vol).is_ok()
+                } else {
+                    ed.set_selected_volume(vol).is_ok()
+                };
+                if updated {
                     if let Some(win) = weak.upgrade() {
                         sync_editor_ui(&win, &ed, &export_vm.borrow());
                         notify_player_preview(&win, &ed, &tx);
@@ -849,7 +972,12 @@ pub fn wire_editor_and_export_controls(
                 return;
             }
             if let Ok(vol) = VolumeLevel::new(raw_vol.clamp(0.0, 2.0)) {
-                if ed.set_selected_volume(vol).is_ok() {
+                let updated = if ed.selected_audio_clip_id().is_some() {
+                    ed.set_selected_audio_volume(vol).is_ok()
+                } else {
+                    ed.set_selected_volume(vol).is_ok()
+                };
+                if updated {
                     if let Some(win) = weak.upgrade() {
                         sync_editor_ui(&win, &ed, &export_vm.borrow());
                         notify_player_preview(&win, &ed, &tx);
@@ -1357,33 +1485,17 @@ pub fn wire_editor_and_export_controls(
         });
     }
 
+    // Select audio clip on the dedicated bottom audio track (RF08, RF10)
     {
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
-        window.on_audio_clip_toggle_mute(move |idx| {
+        window.on_audio_clip_clicked(move |idx| {
             if idx < 0 {
                 return;
             }
             let mut ed = session.borrow_mut();
-            if ed.toggle_audio_clip_muted_at(idx as usize).is_ok() {
-                if let Some(win) = weak.upgrade() {
-                    sync_editor_ui(&win, &ed, &export_vm.borrow());
-                }
-            }
-        });
-    }
-
-    {
-        let session = Rc::clone(&session);
-        let export_vm = Rc::clone(&export_vm);
-        let weak = window.as_weak();
-        window.on_audio_clip_delete(move |idx| {
-            if idx < 0 {
-                return;
-            }
-            let mut ed = session.borrow_mut();
-            if ed.remove_audio_clip_at(idx as usize).is_ok() {
+            if ed.select_audio_clip_at(idx as usize).is_ok() {
                 if let Some(win) = weak.upgrade() {
                     sync_editor_ui(&win, &ed, &export_vm.borrow());
                 }
@@ -1491,6 +1603,30 @@ pub fn wire_editor_and_export_controls(
                     timer_inner.stop();
                 }
             });
+        });
+    }
+
+    // Ensure the Export Modal opens with a quality preset matching the active editing orientation
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_request_export(move || {
+            let Some(win) = weak.upgrade() else {
+                return;
+            };
+            let vertical = win.get_editor_aspect_vertical();
+            let mut evm = export_vm.borrow_mut();
+            let prefer_30fps = evm.preset_index % 2 == 1;
+            if vertical && evm.preset_index < 4 {
+                evm.preset_index = if prefer_30fps { 5 } else { 4 };
+            } else if !vertical && evm.preset_index >= 4 {
+                evm.preset_index = if prefer_30fps { 1 } else { 0 };
+            }
+            win.set_export_preset_index(evm.preset_index);
+            win.set_export_strategy_hint(SharedString::from(
+                evm.strategy_hint(session.borrow().timeline()),
+            ));
         });
     }
 
@@ -1694,6 +1830,15 @@ pub fn wire_editor_and_export_controls(
         window.on_open_projects_root_folder(move || {
             if let Some(sender) = &tx {
                 let _ = sender.try_send(ExportCommand::OpenProjectsRootInExplorer);
+            }
+        });
+    }
+
+    {
+        let tx = export_tx.clone();
+        window.on_change_projects_root_folder(move || {
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::ChangeProjectsRoot);
             }
         });
     }
@@ -1925,4 +2070,81 @@ pub fn run_app() -> Result<(), UiError> {
 
     window.run()?;
     Ok(())
+}
+
+/// Parses a user-typed timecode string into milliseconds (`HH:MM:SS:FF`, `HH:MM:SS`, `MM:SS`, or seconds).
+#[must_use]
+pub fn parse_timecode_input(raw: &str, fps: u32) -> Option<u64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized = trimmed.replace(',', ".");
+    let parts: Vec<&str> = normalized.split(':').collect();
+    let fps_u64 = u64::from(fps.max(1));
+
+    match parts.as_slice() {
+        [secs_str] => {
+            let secs: f64 = secs_str.trim().parse().ok()?;
+            if !secs.is_finite() || secs < 0.0 {
+                return None;
+            }
+            Some((secs * 1000.0).round() as u64)
+        }
+        [mins_str, secs_str] => {
+            let mins: u64 = mins_str.trim().parse().ok()?;
+            let secs: f64 = secs_str.trim().parse().ok()?;
+            if !secs.is_finite() || secs < 0.0 {
+                return None;
+            }
+            Some(
+                mins.saturating_mul(60_000)
+                    .saturating_add((secs * 1000.0).round() as u64),
+            )
+        }
+        [hours_str, mins_str, secs_str] => {
+            let hours: u64 = hours_str.trim().parse().ok()?;
+            let mins: u64 = mins_str.trim().parse().ok()?;
+            let secs: f64 = secs_str.trim().parse().ok()?;
+            if !secs.is_finite() || secs < 0.0 {
+                return None;
+            }
+            Some(
+                hours
+                    .saturating_mul(3_600_000)
+                    .saturating_add(mins.saturating_mul(60_000))
+                    .saturating_add((secs * 1000.0).round() as u64),
+            )
+        }
+        [hours_str, mins_str, secs_str, frames_str] => {
+            let hours: u64 = hours_str.trim().parse().ok()?;
+            let mins: u64 = mins_str.trim().parse().ok()?;
+            let secs: u64 = secs_str.trim().parse().ok()?;
+            let frames: u64 = frames_str.trim().parse().ok()?;
+            let frame_ms = frames.saturating_mul(1_000) / fps_u64;
+            Some(
+                hours
+                    .saturating_mul(3_600_000)
+                    .saturating_add(mins.saturating_mul(60_000))
+                    .saturating_add(secs.saturating_mul(1_000))
+                    .saturating_add(frame_ms),
+            )
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod timecode_tests {
+    use super::parse_timecode_input;
+
+    #[test]
+    fn parses_smpte_hms_ms_and_seconds() {
+        assert_eq!(parse_timecode_input("00:01:23:15", 30), Some(83_500));
+        assert_eq!(parse_timecode_input("01:02:03", 30), Some(3_723_000));
+        assert_eq!(parse_timecode_input("02:30", 30), Some(150_000));
+        assert_eq!(parse_timecode_input("12.5", 30), Some(12_500));
+        assert_eq!(parse_timecode_input("12,5", 30), Some(12_500));
+        assert_eq!(parse_timecode_input("invalid", 30), None);
+    }
 }

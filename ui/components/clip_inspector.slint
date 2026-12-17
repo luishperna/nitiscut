@@ -51,6 +51,11 @@ export component ClipInspectorContent inherits VerticalLayout {
     in property <string> selected-overlay-scale-label: "100%";
     in property <string> selected-overlay-pos-label: "50% · 50%";
 
+    // Contextual Audio Clip Inspector (RF08, RF10)
+    in property <bool> has-selected-audio: false;
+    in property <string> selected-audio-label: "";
+    in property <string> selected-audio-duration-label: "0.0s";
+
     callback set-speed(float);
     callback set-aspect-vertical(bool);
     callback adjust-zoom(int);
@@ -58,6 +63,7 @@ export component ClipInspectorContent inherits VerticalLayout {
     callback toggle-clip-muted();
     callback adjust-volume(int);
     callback set-volume(float);
+    callback split-selected();
     callback delete-selected();
 
     callback overlay-text-changed(string);
@@ -70,21 +76,23 @@ export component ClipInspectorContent inherits VerticalLayout {
 
     spacing: Theme.spacing-md;
 
-    // Selection Context Banner (RF03 / RF04 / Overlays)
+    // Selection Context Banner (RF03 / RF04 / Overlays / Audio)
     Rectangle {
         height: 32px;
         border-radius: Theme.radius-sm;
         background: root.selected-count > 1 ? Theme.accent-soft : Theme.surface-elevated;
         border-width: Theme.border-width;
-        border-color: (root.selected-count > 0 || root.has-selected-overlay) ? Theme.timeline-focus : Theme.border-subtle;
+        border-color: (root.selected-count > 0 || root.has-selected-overlay || root.has-selected-audio) ? Theme.timeline-focus : Theme.border-subtle;
 
         Text {
             text: root.has-selected-overlay
                 ? ("Editando " + root.selected-overlay-layer-name)
-                : (root.selected-count == 0 ? "Nenhum item selecionado" : (
-                    root.selected-count == 1 ? "Editando 1 clipe selecionado" : "Edição em Lote (" + root.selected-count + " clipes)"
-                ));
-            color: (root.selected-count > 0 || root.has-selected-overlay) ? Theme.ink : Theme.ink-muted;
+                : (root.has-selected-audio
+                    ? "Editando Áudio Selecionado"
+                    : (root.selected-count == 0 ? "Nenhum item selecionado" : (
+                        root.selected-count == 1 ? "Editando 1 clipe selecionado" : "Edição em Lote (" + root.selected-count + " clipes)"
+                    )));
+            color: (root.selected-count > 0 || root.has-selected-overlay || root.has-selected-audio) ? Theme.ink : Theme.ink-muted;
             font-size: 11px;
             font-weight: 600;
             horizontal-alignment: center;
@@ -92,7 +100,7 @@ export component ClipInspectorContent inherits VerticalLayout {
         }
     }
 
-    if root.selected-count == 0 && !root.has-selected-overlay : Rectangle {
+    if root.selected-count == 0 && !root.has-selected-overlay && !root.has-selected-audio : Rectangle {
         border-radius: Theme.radius-md;
         background: Theme.surface-elevated;
         border-width: Theme.border-width;
@@ -102,11 +110,282 @@ export component ClipInspectorContent inherits VerticalLayout {
             padding: Theme.spacing-md;
 
             Text {
-                text: "Selecione um clipe ou camada na timeline";
+                text: "Selecione um clipe, camada ou áudio na timeline";
                 color: Theme.ink-muted;
                 font-size: 12px;
                 font-weight: 500;
                 horizontal-alignment: center;
+            }
+        }
+    }
+
+    // AUDIO CLIP INSPECTOR (RF08, RF10)
+    if root.has-selected-audio : VerticalLayout {
+        spacing: Theme.spacing-md;
+
+        Rectangle {
+            border-radius: Theme.radius-md;
+            background: Theme.surface-elevated;
+            border-width: Theme.border-width;
+            border-color: Theme.border-subtle;
+
+            VerticalLayout {
+                padding: Theme.spacing-md;
+                spacing: Theme.spacing-sm;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: Theme.spacing-sm;
+
+                    Text {
+                        min-width: 0px;
+                        horizontal-stretch: 1;
+                        text: root.selected-audio-label;
+                        color: Theme.ink;
+                        font-size: 12px;
+                        font-weight: 600;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+
+                    Text {
+                        text: root.selected-audio-duration-label;
+                        color: Theme.ink-muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "Áudio";
+                        color: Theme.ink-muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        height: 24px;
+                        min-width: 72px;
+                        border-radius: Theme.radius-sm;
+                        background: root.clip-muted ? Theme.rec-soft : Theme.surface-active;
+                        border-width: Theme.border-width;
+                        border-color: root.clip-muted ? Theme.rec : Theme.border-strong;
+
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 5px;
+                            alignment: center;
+
+                            VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    width: 12px;
+                                    height: 12px;
+                                    source: root.clip-muted ? @image-url("../icons/volume-x.svg") : @image-url("../icons/volume-2.svg");
+                                    image-fit: contain;
+                                    colorize: root.clip-muted ? Theme.rec : Theme.ink;
+                                }
+                            }
+
+                            Text {
+                                text: root.clip-muted ? "MUTADO" : "Ativo";
+                                color: root.clip-muted ? Theme.rec : Theme.ink;
+                                font-size: 10px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        TouchArea { mouse-cursor: pointer; clicked => { root.toggle-clip-muted(); } }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: Theme.spacing-xs;
+                    opacity: root.clip-muted ? 0.4 : 1.0;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text {
+                            text: "Volume";
+                            color: Theme.ink-muted;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            min-width: 52px;
+                            height: 22px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.code-bg;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-subtle;
+                            Text { text: root.volume-label; color: Theme.ink; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.spacing-xs;
+                        alignment: stretch;
+
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: (!root.clip-muted && av-dec.has-hover) ? Theme.surface-hover : Theme.surface-active;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-strong;
+                            Image { width: 12px; height: 12px; source: @image-url("../icons/minus.svg"); image-fit: contain; colorize: Theme.ink; }
+                            av-dec := TouchArea {
+                                enabled: !root.clip-muted;
+                                mouse-cursor: root.clip-muted ? default : pointer;
+                                clicked => { root.adjust-volume(-1); }
+                            }
+                        }
+
+                        avol-track := Rectangle {
+                            horizontal-stretch: 1;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.code-bg;
+                            border-width: Theme.border-width;
+                            border-color: (!root.clip-muted && (avol-slider-ta.has-hover || avol-slider-ta.pressed)) ? Theme.timeline-focus : Theme.border-subtle;
+                            clip: true;
+
+                            property <float> norm: Math.clamp(root.volume-value / 2.0, 0.0, 1.0);
+
+                            Rectangle {
+                                x: 0px;
+                                y: 0px;
+                                height: parent.height;
+                                width: parent.width * parent.norm;
+                                background: Theme.timeline-focus;
+                                opacity: 0.28;
+                            }
+
+                            Rectangle {
+                                x: Math.clamp(parent.width * parent.norm - 3px, 2px, parent.width - 8px);
+                                y: 4px;
+                                width: 6px;
+                                height: parent.height - 8px;
+                                border-radius: 3px;
+                                background: Theme.timeline-focus;
+                            }
+
+                            avol-slider-ta := TouchArea {
+                                enabled: !root.clip-muted;
+                                mouse-cursor: root.clip-muted ? default : pointer;
+                                pointer-event(ev) => {
+                                    if (ev.kind == PointerEventKind.down) {
+                                        root.begin-edit-gesture();
+                                    }
+                                    if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
+                                        if (avol-track.width > 1px) {
+                                            root.set-volume(
+                                                Math.round((Math.clamp(self.mouse-x / avol-track.width, 0.0, 1.0) * 2.0) * 20.0) / 20.0
+                                            );
+                                        }
+                                    }
+                                    if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                        root.end-edit-gesture();
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: (!root.clip-muted && av-inc.has-hover) ? Theme.surface-hover : Theme.surface-active;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-strong;
+                            Image { width: 12px; height: 12px; source: @image-url("../icons/plus.svg"); image-fit: contain; colorize: Theme.ink; }
+                            av-inc := TouchArea {
+                                enabled: !root.clip-muted;
+                                mouse-cursor: root.clip-muted ? default : pointer;
+                                clicked => { root.adjust-volume(1); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Split Audio at Playhead (S)
+        Rectangle {
+            height: 32px;
+            border-radius: Theme.radius-md;
+            background: split-audio-touch.has-hover ? Theme.surface-hover : Theme.surface-elevated;
+            border-width: Theme.border-width;
+            border-color: Theme.border-strong;
+
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: center;
+
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        width: 13px;
+                        height: 13px;
+                        source: @image-url("../icons/scissors.svg");
+                        image-fit: contain;
+                        colorize: Theme.ink;
+                    }
+                }
+
+                Text {
+                    text: "Dividir Áudio na Agulha (S)";
+                    color: Theme.ink;
+                    font-size: 11px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+
+            split-audio-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.split-selected(); }
+            }
+        }
+
+        // Delete Selected Audio (Del)
+        Rectangle {
+            height: 32px;
+            border-radius: Theme.radius-md;
+            background: del-audio-touch.has-hover ? Theme.rec : Theme.rec-soft;
+            border-width: Theme.border-width;
+            border-color: Theme.rec;
+
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: center;
+
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        width: 13px;
+                        height: 13px;
+                        source: @image-url("../icons/trash.svg");
+                        image-fit: contain;
+                        colorize: Theme.ink;
+                    }
+                }
+
+                Text {
+                    text: "Excluir Áudio";
+                    color: Theme.ink;
+                    font-size: 11px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+
+            del-audio-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.delete-selected(); }
             }
         }
     }

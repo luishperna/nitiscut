@@ -109,6 +109,9 @@ export component MainWindow inherits Window {
     in-out property <string> selected-overlay-duration-label: "3.0s";
     in-out property <string> selected-overlay-scale-label: "100%";
     in-out property <string> selected-overlay-pos-label: "50% · 50%";
+    in-out property <bool> has-selected-audio: false;
+    in-out property <string> selected-audio-label: "";
+    in-out property <string> selected-audio-duration-label: "0.0s";
     in-out property <bool> can-undo: false;
     in-out property <bool> can-redo: false;
     in-out property <bool> is-playing: false;
@@ -145,6 +148,7 @@ export component MainWindow inherits Window {
     callback open-project-folder();
     callback open-active-project-folder();
     callback open-projects-root-folder();
+    callback change-projects-root-folder();
     callback project-search-changed(string);
     callback project-sort-changed(int);
     callback refresh-projects();
@@ -165,7 +169,11 @@ export component MainWindow inherits Window {
     // Edit Mode Callbacks (TASK-10, TASK-11)
     callback import-video-clicked();
     callback toggle-playback();
+    callback prev-take-clicked();
+    callback next-take-clicked();
     callback seek-fraction(float);
+    callback seek-timecode(string);
+    callback set-orientation-vertical(bool);
     callback clip-clicked(int, bool, bool);
     callback resolve-drop-index(int, float) -> int;
     callback clip-reordered(int, int);
@@ -189,8 +197,7 @@ export component MainWindow inherits Window {
     callback toggle-overlay-visible(int);
     callback toggle-overlay-locked(int);
     callback toggle-audio-locked();
-    callback audio-clip-toggle-mute(int);
-    callback audio-clip-delete(int);
+    callback audio-clip-clicked(int);
     callback split-clicked();
     callback delete-selected-clips();
     callback select-all-clips();
@@ -300,7 +307,7 @@ export component MainWindow inherits Window {
                     return accept;
                 }
                 if (!event.modifiers.control && !event.modifiers.alt && (event.text == "m" || event.text == "M")) {
-                    if (root.selected-count > 0) {
+                    if (root.selected-count > 0 || root.has-selected-audio) {
                         root.toggle-clip-muted();
                     }
                     return accept;
@@ -308,7 +315,7 @@ export component MainWindow inherits Window {
                 if (event.text == Key.Delete || event.text == Key.Backspace) {
                     if (root.has-selected-overlay) {
                         root.delete-selected-overlay();
-                    } else if (root.selected-count > 0) {
+                    } else if (root.selected-count > 0 || root.has-selected-audio) {
                         root.delete-selected-clips();
                     }
                     return accept;
@@ -318,21 +325,29 @@ export component MainWindow inherits Window {
                     return accept;
                 }
                 if (event.text == Key.LeftArrow) {
-                    root.playhead-fraction = Math.clamp(
-                        root.playhead-fraction - (1.0 / Math.max(1.0, root.timeline-duration-secs)),
-                        0.0,
-                        1.0
-                    );
-                    root.seek-fraction(root.playhead-fraction);
+                    if (event.modifiers.control) {
+                        root.prev-take-clicked();
+                    } else {
+                        root.playhead-fraction = Math.clamp(
+                            root.playhead-fraction - (1.0 / Math.max(1.0, root.timeline-duration-secs)),
+                            0.0,
+                            1.0
+                        );
+                        root.seek-fraction(root.playhead-fraction);
+                    }
                     return accept;
                 }
                 if (event.text == Key.RightArrow) {
-                    root.playhead-fraction = Math.clamp(
-                        root.playhead-fraction + (1.0 / Math.max(1.0, root.timeline-duration-secs)),
-                        0.0,
-                        1.0
-                    );
-                    root.seek-fraction(root.playhead-fraction);
+                    if (event.modifiers.control) {
+                        root.next-take-clicked();
+                    } else {
+                        root.playhead-fraction = Math.clamp(
+                            root.playhead-fraction + (1.0 / Math.max(1.0, root.timeline-duration-secs)),
+                            0.0,
+                            1.0
+                        );
+                        root.seek-fraction(root.playhead-fraction);
+                    }
                     return accept;
                 }
                 if (event.text == Key.Home) {
@@ -501,17 +516,21 @@ export component MainWindow inherits Window {
 
                         EditToolbar {
                             is-playing: root.is-playing;
-                            has-clips: root.base-clips.length > 0;
+                            has-clips: root.base-clips.length > 0 || root.audio-clips.length > 0;
                             is-recording: root.is-recording;
-                            has-selection: root.selected-count > 0 || root.has-selected-overlay;
+                            has-selection: root.selected-count > 0 || root.has-selected-overlay || root.has-selected-audio;
                             is-batch: root.selected-count > 1;
                             can-undo: root.can-undo;
                             can-redo: root.can-redo;
                             voiceover-active: root.voiceover-phase != 0;
                             timecode: root.timecode;
                             total-duration-label: root.total-duration-label;
+                            editor-aspect-vertical: root.editor-aspect-vertical;
 
                             toggle-playback => { root.toggle-playback(); }
+                            prev-take-clicked => { root.prev-take-clicked(); }
+                            next-take-clicked => { root.next-take-clicked(); }
+                            seek-timecode(tc) => { root.seek-timecode(tc); }
                             import-video-clicked => { root.import-video-clicked(); }
                             split-clicked => { root.split-clicked(); }
                             delete-clicked => {
@@ -526,6 +545,7 @@ export component MainWindow inherits Window {
                             add-image-overlay => { root.add-image-overlay(); }
                             add-pip-overlay => { root.add-pip-overlay(); }
                             toggle-voiceover => { root.toggle-voiceover(); }
+                            set-orientation-vertical(v) => { root.set-orientation-vertical(v); }
                             undo-clicked => { root.undo-clicked(); }
                             redo-clicked => { root.redo-clicked(); }
                         }
@@ -547,6 +567,8 @@ export component MainWindow inherits Window {
                             total-duration-label: root.total-duration-label;
                             timeline-duration-secs: root.timeline-duration-secs;
                             is-playing: root.is-playing;
+                            ctrl-held: root.ctrl-held;
+                            has-selected-audio: root.has-selected-audio;
                             external-zoom-cmd: root.timeline-zoom-cmd;
                             external-zoom-seq: root.timeline-zoom-seq;
 
@@ -566,8 +588,7 @@ export component MainWindow inherits Window {
                             toggle-overlay-visible(idx) => { root.toggle-overlay-visible(idx); }
                             toggle-overlay-locked(idx) => { root.toggle-overlay-locked(idx); }
                             toggle-audio-locked => { root.toggle-audio-locked(); }
-                            audio-clip-toggle-mute(idx) => { root.audio-clip-toggle-mute(idx); }
-                            audio-clip-delete(idx) => { root.audio-clip-delete(idx); }
+                            audio-clip-clicked(idx) => { root.audio-clip-clicked(idx); }
                             clear-selection => { root.clear-selection(); }
                             begin-edit-gesture => { root.begin-edit-gesture(); }
                             end-edit-gesture => { root.end-edit-gesture(); }
@@ -607,6 +628,10 @@ export component MainWindow inherits Window {
                     selected-overlay-scale-label: root.selected-overlay-scale-label;
                     selected-overlay-pos-label: root.selected-overlay-pos-label;
 
+                    has-selected-audio: root.has-selected-audio;
+                    selected-audio-label: root.selected-audio-label;
+                    selected-audio-duration-label: root.selected-audio-duration-label;
+
                     close-requested => { root.inspector-open = false; }
                     select-camera-device(idx) => { root.select-camera-device(idx); }
                     select-mic-device(idx) => { root.select-mic-device(idx); }
@@ -622,6 +647,7 @@ export component MainWindow inherits Window {
                     toggle-clip-muted => { root.toggle-clip-muted(); }
                     adjust-clip-volume(d) => { root.adjust-clip-volume(d); }
                     set-clip-volume(v) => { root.set-clip-volume(v); }
+                    split-clicked => { root.split-clicked(); }
                     delete-selected-clips => { root.delete-selected-clips(); }
 
                     overlay-text-changed(t) => { root.overlay-text-changed(t); }
@@ -640,6 +666,7 @@ export component MainWindow inherits Window {
             width: 100%;
             height: 100%;
             open: root.export-modal-open;
+            is-vertical: root.editor-aspect-vertical;
             selected-preset-index <=> root.export-preset-index;
             output-path: root.export-output-path;
             strategy-hint: root.export-strategy-hint;
@@ -665,6 +692,7 @@ export component MainWindow inherits Window {
 
             close-requested => { root.settings-modal-open = false; }
             open-projects-root => { root.open-projects-root-folder(); }
+            change-projects-root => { root.change-projects-root-folder(); }
         }
 
         // Global Floating Tooltip Layer (always on top, never clipped)

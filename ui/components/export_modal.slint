@@ -44,6 +44,7 @@ component PresetOption inherits Rectangle {
 
 export component ExportModal inherits Rectangle {
     in property <bool> open: false;
+    in property <bool> is-vertical: false;
     in-out property <int> selected-preset-index: 0;
     in property <string> output-path: "nitiscut_export.mp4";
     in property <string> strategy-hint: "FFmpeg -c copy (Instantâneo)";
@@ -73,7 +74,7 @@ export component ExportModal inherits Rectangle {
 
     Rectangle {
         width: 540px;
-        height: 528px;
+        height: root.is-vertical ? 404px : 492px;
         border-radius: Theme.radius-lg;
         background: Theme.surface-elevated;
         border-width: Theme.border-width;
@@ -89,12 +90,55 @@ export component ExportModal inherits Rectangle {
             // Header
             HorizontalLayout {
                 alignment: space-between;
-                Text {
-                    text: "Exportar Vídeo (.mp4)";
-                    color: Theme.ink;
-                    font-size: 15px;
-                    font-weight: 700;
-                    vertical-alignment: center;
+                HorizontalLayout {
+                    spacing: Theme.spacing-sm;
+                    alignment: start;
+
+                    Text {
+                        text: "Exportar Vídeo (.mp4)";
+                        color: Theme.ink;
+                        font-size: 15px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 22px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.code-bg;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-strong;
+
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                spacing: 5px;
+                                alignment: center;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: root.is-vertical ? 7px : 12px;
+                                        height: root.is-vertical ? 11px : 8px;
+                                        border-radius: 1.5px;
+                                        background: transparent;
+                                        border-width: 1.5px;
+                                        border-color: Theme.timeline-focus;
+                                    }
+                                }
+
+                                Text {
+                                    text: root.is-vertical ? "9:16 Vertical" : "16:9 Horizontal";
+                                    color: Theme.ink;
+                                    font-size: 10px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
                 }
                 Rectangle {
                     width: 26px;
@@ -117,43 +161,43 @@ export component ExportModal inherits Rectangle {
                 background: Theme.border-subtle;
             }
 
-            // Platform Presets
+            // Quality Presets (filtered to match the active editing orientation)
             VerticalLayout {
                 spacing: Theme.spacing-xs;
 
-                PresetOption {
-                    title: "YouTube 4K 60fps";
+                if !root.is-vertical : PresetOption {
+                    title: "4K · 60fps (YouTube)";
                     specs: "3840×2160 · 16:9 · MP4 H.264";
                     selected: root.selected-preset-index == 0;
                     clicked => { root.selected-preset-index = 0; root.select-preset(0); }
                 }
-                PresetOption {
-                    title: "YouTube 4K 30fps";
+                if !root.is-vertical : PresetOption {
+                    title: "4K · 30fps (YouTube)";
                     specs: "3840×2160 · 16:9 · MP4 H.264";
                     selected: root.selected-preset-index == 1;
                     clicked => { root.selected-preset-index = 1; root.select-preset(1); }
                 }
-                PresetOption {
-                    title: "YouTube 1080p 60fps";
+                if !root.is-vertical : PresetOption {
+                    title: "Full HD 1080p · 60fps (YouTube)";
                     specs: "1920×1080 · 16:9 · MP4 H.264";
                     selected: root.selected-preset-index == 2;
                     clicked => { root.selected-preset-index = 2; root.select-preset(2); }
                 }
-                PresetOption {
-                    title: "YouTube 1080p 30fps";
+                if !root.is-vertical : PresetOption {
+                    title: "Full HD 1080p · 30fps (YouTube)";
                     specs: "1920×1080 · 16:9 · MP4 H.264";
                     selected: root.selected-preset-index == 3;
                     clicked => { root.selected-preset-index = 3; root.select-preset(3); }
                 }
-                PresetOption {
-                    title: "Reels / TikTok / Kwai 60fps";
-                    specs: "1080×1920 · 9:16 Vertical · MP4 H.264";
+                if root.is-vertical : PresetOption {
+                    title: "Full HD Vertical · 60fps (Reels / TikTok / Kwai)";
+                    specs: "1080×1920 · 9:16 · MP4 H.264";
                     selected: root.selected-preset-index == 4;
                     clicked => { root.selected-preset-index = 4; root.select-preset(4); }
                 }
-                PresetOption {
-                    title: "Reels / TikTok / Kwai 30fps";
-                    specs: "1080×1920 · 9:16 Vertical · MP4 H.264";
+                if root.is-vertical : PresetOption {
+                    title: "Full HD Vertical · 30fps (Reels / TikTok / Kwai)";
+                    specs: "1080×1920 · 9:16 · MP4 H.264";
                     selected: root.selected-preset-index == 5;
                     clicked => { root.selected-preset-index = 5; root.select-preset(5); }
                 }
