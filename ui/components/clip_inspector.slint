@@ -56,6 +56,17 @@ export component ClipInspectorContent inherits VerticalLayout {
     in property <string> selected-audio-label: "";
     in property <string> selected-audio-duration-label: "0.0s";
 
+    // Project Summary Metadata (shown when nothing is selected)
+    in property <string> project-name: "";
+    in property <string> project-dir: "";
+    in property <string> project-duration-label: "00:00:00:00";
+    in property <bool> project-is-vertical: false;
+    in property <int> project-takes-count: 0;
+    in property <int> project-overlays-count: 0;
+    in property <int> project-audios-count: 0;
+
+    callback open-project-folder();
+
     callback set-speed(float);
     callback set-aspect-vertical(bool);
     callback adjust-zoom(int);
@@ -89,7 +100,7 @@ export component ClipInspectorContent inherits VerticalLayout {
                 ? ("Editando " + root.selected-overlay-layer-name)
                 : (root.has-selected-audio
                     ? "Editando Áudio Selecionado"
-                    : (root.selected-count == 0 ? "Nenhum item selecionado" : (
+                    : (root.selected-count == 0 ? "Resumo do Projeto" : (
                         root.selected-count == 1 ? "Editando 1 clipe selecionado" : "Edição em Lote (" + root.selected-count + " clipes)"
                     )));
             color: (root.selected-count > 0 || root.has-selected-overlay || root.has-selected-audio) ? Theme.ink : Theme.ink-muted;
@@ -100,22 +111,207 @@ export component ClipInspectorContent inherits VerticalLayout {
         }
     }
 
-    if root.selected-count == 0 && !root.has-selected-overlay && !root.has-selected-audio : Rectangle {
-        border-radius: Theme.radius-md;
-        background: Theme.surface-elevated;
-        border-width: Theme.border-width;
-        border-color: Theme.border-subtle;
+    if root.selected-count == 0 && !root.has-selected-overlay && !root.has-selected-audio : VerticalLayout {
+        spacing: Theme.spacing-md;
 
-        VerticalLayout {
-            padding: Theme.spacing-md;
+        Rectangle {
+            border-radius: Theme.radius-md;
+            background: Theme.surface-elevated;
+            border-width: Theme.border-width;
+            border-color: Theme.border-subtle;
 
-            Text {
-                text: "Selecione um clipe, camada ou áudio na timeline";
-                color: Theme.ink-muted;
-                font-size: 12px;
-                font-weight: 500;
-                horizontal-alignment: center;
+            VerticalLayout {
+                padding: Theme.spacing-md;
+                spacing: Theme.spacing-sm;
+
+                // Project Name
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: Theme.spacing-sm;
+                    Text {
+                        text: "Projeto";
+                        color: Theme.ink-muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        min-width: 0px;
+                        horizontal-stretch: 1;
+                        text: root.project-name != "" ? root.project-name : "Sem título";
+                        color: Theme.ink;
+                        font-size: 11px;
+                        font-weight: 600;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+
+                // Orientation
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: Theme.spacing-sm;
+                    Text {
+                        text: "Orientação";
+                        color: Theme.ink-muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    HorizontalLayout {
+                        spacing: 5px;
+                        alignment: end;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: root.project-is-vertical ? 7px : 12px;
+                                height: root.project-is-vertical ? 11px : 8px;
+                                border-radius: 1.5px;
+                                background: transparent;
+                                border-width: 1.5px;
+                                border-color: Theme.timeline-focus;
+                            }
+                        }
+
+                        Text {
+                            text: root.project-is-vertical ? "9:16 Vertical" : "16:9 Horizontal";
+                            color: Theme.ink;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                // Total Duration
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: Theme.spacing-sm;
+                    Text {
+                        text: "Duração";
+                        color: Theme.ink-muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.project-duration-label;
+                        color: Theme.ink;
+                        font-size: 11px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // Takes Count
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: Theme.spacing-sm;
+                    Text {
+                        text: "Takes";
+                        color: Theme.ink-muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.project-takes-count == 0
+                            ? "Nenhum"
+                            : (root.project-takes-count == 1 ? "1 take" : root.project-takes-count + " takes");
+                        color: Theme.ink;
+                        font-size: 11px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // Layers & Audio Count
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: Theme.spacing-sm;
+                    Text {
+                        text: "Camadas";
+                        color: Theme.ink-muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.project-overlays-count + " overlays · " + root.project-audios-count + " áudios";
+                        color: Theme.ink;
+                        font-size: 11px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // Folder Path + Open Folder Button
+                if root.project-dir != "" : VerticalLayout {
+                    spacing: 6px;
+                    padding-top: 4px;
+
+                    Rectangle {
+                        height: Theme.border-width;
+                        background: Theme.border-subtle;
+                    }
+
+                    Text {
+                        text: "Pasta do Projeto";
+                        color: Theme.ink-muted;
+                        font-size: 10px;
+                        font-weight: 600;
+                    }
+
+                    Rectangle {
+                        height: 26px;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.code-bg;
+                        border-width: Theme.border-width;
+                        border-color: Theme.border-subtle;
+
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            Text {
+                                min-width: 0px;
+                                horizontal-stretch: 1;
+                                text: root.project-dir;
+                                color: Theme.ink-muted;
+                                font-size: 10px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 26px;
+                        border-radius: Theme.radius-sm;
+                        background: open-proj-dir-t.has-hover ? Theme.surface-hover : Theme.surface;
+                        border-width: Theme.border-width;
+                        border-color: Theme.border-strong;
+
+                        Text {
+                            text: "Abrir Pasta";
+                            color: Theme.ink;
+                            font-size: 11px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        open-proj-dir-t := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-project-folder(); }
+                        }
+                    }
+                }
             }
+        }
+
+        Text {
+            text: "Clique em um take, camada ou áudio para editar suas propriedades.";
+            color: Theme.ink-subtle;
+            font-size: 11px;
+            wrap: word-wrap;
+            horizontal-alignment: center;
         }
     }
 

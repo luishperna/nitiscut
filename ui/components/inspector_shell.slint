@@ -47,6 +47,17 @@ export component InspectorShell inherits Rectangle {
     in property <string> selected-audio-label: "";
     in property <string> selected-audio-duration-label: "0.0s";
 
+    // Project Summary Metadata (shown when nothing is selected)
+    in property <string> project-name: "";
+    in property <string> project-dir: "";
+    in property <string> project-duration-label: "00:00:00:00";
+    in property <bool> project-is-vertical: false;
+    in property <int> project-takes-count: 0;
+    in property <int> project-overlays-count: 0;
+    in property <int> project-audios-count: 0;
+
+    callback open-project-folder();
+
     callback close-requested();
     callback select-camera-device(int);
     callback select-mic-device(int);
@@ -114,17 +125,6 @@ export component InspectorShell inherits Rectangle {
                         subtle: false;
                         tooltip: "Abrir Inspetor";
                         clicked => { root.open = true; }
-                    }
-                }
-
-                HorizontalLayout {
-                    alignment: center;
-                    Image {
-                        width: 15px;
-                        height: 15px;
-                        source: @image-url("../icons/sliders.svg");
-                        image-fit: contain;
-                        colorize: rail-touch.has-hover ? Theme.ink : Theme.ink-muted;
                     }
                 }
             }
@@ -220,6 +220,16 @@ export component InspectorShell inherits Rectangle {
                         has-selected-audio: root.has-selected-audio;
                         selected-audio-label: root.selected-audio-label;
                         selected-audio-duration-label: root.selected-audio-duration-label;
+
+                        project-name: root.project-name;
+                        project-dir: root.project-dir;
+                        project-duration-label: root.project-duration-label;
+                        project-is-vertical: root.project-is-vertical;
+                        project-takes-count: root.project-takes-count;
+                        project-overlays-count: root.project-overlays-count;
+                        project-audios-count: root.project-audios-count;
+
+                        open-project-folder => { root.open-project-folder(); }
 
                         set-speed(s) => { root.set-clip-speed(s); }
                         set-aspect-vertical(v) => { root.set-clip-aspect-vertical(v); }
