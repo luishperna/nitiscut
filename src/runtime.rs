@@ -12,9 +12,9 @@ use crossbeam_channel::{bounded, select, Receiver, Sender};
 use nitiscut_capture::{CpalAudioSource, FrameFanOut, NokhwaVideoSource};
 use nitiscut_domain::{
     AspectRatio, AudioClip, AudioSource, CaptureProfile, CropFrame, DomainEvent, FrameAnalyzer,
-    MediaExporter, MediaRecorder, MotionConfig, MotionState, OverlayContent, OverlayItem,
-    OverlayPosition, PixelFormat, ProjectSummary, ProjectWorkspace, TimecodeMs, Timeline,
-    VideoClip, VideoSource, VoiceoverRecorder,
+    MediaRecorder, MotionConfig, MotionState, OverlayContent, OverlayItem, OverlayPosition,
+    PixelFormat, ProjectSummary, ProjectWorkspace, TimecodeMs, Timeline, VideoClip, VideoSource,
+    VoiceoverRecorder,
 };
 use nitiscut_editor::EditorSession;
 use nitiscut_media_io::{
@@ -98,11 +98,18 @@ pub enum BackendUiEvent {
         duration_ms: u64,
         initial_frame: Option<SharedPixelBuffer<Rgb8Pixel>>,
     },
-    /// A folder-based project was created or opened; load all its takes and switch to `target_mode`.
+    /// A folder-based project was created or opened; load its saved timeline (or raw takes) and switch to `target_mode`.
     ProjectLoaded {
         project: ProjectWorkspace,
+        saved_timeline: Option<Timeline>,
         takes: Vec<(PathBuf, u64, Option<SharedPixelBuffer<Rgb8Pixel>>)>,
+        cached_strips: Vec<(PathBuf, SharedPixelBuffer<Rgb8Pixel>)>,
         target_mode: i32,
+    },
+    /// The currently open project folder was renamed on disk; rebase in-memory clip paths.
+    ActiveProjectRenamed {
+        old_root: PathBuf,
+        new_project: ProjectWorkspace,
     },
     /// Updated list of saved projects (paired with their original index in cache) for the Projects Hub.
     ProjectsRefreshed {
@@ -1844,6 +1851,41 @@ fn spawn_parallel_clip_filmstrips(
     }
 }
 
+/// Atomically saves a project's non-destructive timeline edits to `<project>/project.json`.
+pub fn save_project_timeline(project: &ProjectWorkspace, timeline: &Timeline) {
+    let target = project.project_file_path();
+    let Some(parent) = target.parent() else {
+        return;
+    };
+    if !parent.is_dir() {
+        return;
+    }
+    let Ok(json) = serde_json::to_vec_pretty(timeline) else {
+        tracing::warn!("failed to serialize project timeline to JSON");
+        return;
+    };
+    let tmp = target.with_extension(format!("json.tmp.{}", std::process::id()));
+    if std::fs::write(&tmp, &json).is_ok() {
+        if let Err(err) = std::fs::rename(&tmp, &target) {
+            // Fallback on Windows if rename over existing fails
+            if std::fs::write(&target, &json).is_err() {
+                tracing::warn!(error = %err, path = %target.display(), "failed writing project.json");
+            }
+            let _ = std::fs::remove_file(&tmp);
+        }
+    } else {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+fn load_project_timeline(project: &ProjectWorkspace) -> Option<Timeline> {
+    let path = project.project_file_path();
+    let bytes = std::fs::read(&path).ok()?;
+    let mut timeline: Timeline = serde_json::from_slice(&bytes).ok()?;
+    timeline.retain_existing_media();
+    Some(timeline)
+}
+
 fn load_project_and_notify(
     project: ProjectWorkspace,
     target_mode: i32,
@@ -1862,23 +1904,51 @@ fn load_project_and_notify(
     let total_h = FILMSTRIP_TILE_H;
 
     let mut takes: Vec<(PathBuf, u64, Option<SharedPixelBuffer<Rgb8Pixel>>)> = Vec::new();
+    let mut cached_strips: Vec<(PathBuf, SharedPixelBuffer<Rgb8Pixel>)> = Vec::new();
     let mut missing_filmstrips: Vec<(PathBuf, u64)> = Vec::new();
+    let saved_timeline = load_project_timeline(&project);
 
-    for p in list_project_takes(&project) {
-        let dur = probe_video_duration_ms(&p).unwrap_or(5_000);
-        let cached_strip = load_cached_rgb_buffer(&p, "clip_strip", total_w, total_h);
-        if cached_strip.is_none() {
-            missing_filmstrips.push((p.clone(), dur));
+    let effective_mode = if let Some(ref tl) = saved_timeline {
+        let mut seen = std::collections::HashSet::new();
+        for clip in tl.base_track.clips() {
+            if !seen.insert(clip.source_path.clone()) {
+                continue;
+            }
+            if let Some(strip) =
+                load_cached_rgb_buffer(&clip.source_path, "clip_strip", total_w, total_h)
+            {
+                cached_strips.push((clip.source_path.clone(), strip));
+            } else {
+                let dur =
+                    probe_video_duration_ms(&clip.source_path).unwrap_or(clip.source_duration_ms());
+                missing_filmstrips.push((clip.source_path.clone(), dur));
+            }
         }
-        takes.push((p, dur, cached_strip));
-    }
+        if !tl.base_track.is_empty() {
+            2
+        } else {
+            target_mode
+        }
+    } else {
+        for p in list_project_takes(&project) {
+            let dur = probe_video_duration_ms(&p).unwrap_or(5_000);
+            let cached_strip = load_cached_rgb_buffer(&p, "clip_strip", total_w, total_h);
+            if cached_strip.is_none() {
+                missing_filmstrips.push((p.clone(), dur));
+            }
+            takes.push((p, dur, cached_strip));
+        }
+        target_mode
+    };
 
     let _ = rec_tx.try_send(RecordCommand::SetActiveProject(project.clone()));
-    let _ = rec_tx.try_send(RecordCommand::SetCameraActive(target_mode == 1));
+    let _ = rec_tx.try_send(RecordCommand::SetCameraActive(effective_mode == 1));
     let _ = ui_tx.try_send(BackendUiEvent::ProjectLoaded {
         project,
+        saved_timeline,
         takes,
-        target_mode,
+        cached_strips,
+        target_mode: effective_mode,
     });
 
     // Generate any uncached clip filmstrips in parallel without delaying project open
@@ -1907,6 +1977,7 @@ fn run_project_export_and_voiceover_worker(
     let shared_thumbs: SharedProjectThumbCache = Arc::new(Mutex::new(HashMap::new()));
     let thumb_gen = Arc::new(AtomicU64::new(0));
     let project_load_gen = Arc::new(AtomicU64::new(0));
+    let export_cancel = Arc::new(AtomicBool::new(false));
     let mut active_search_query = String::new();
     let mut active_project: Option<ProjectWorkspace> = None;
     let mut next_vo_index: usize = 1;
@@ -1998,6 +2069,10 @@ fn run_project_export_and_voiceover_worker(
                                 active_project = Some(target.clone());
                                 let _ = rec_tx
                                     .try_send(RecordCommand::SetActiveProject(target.clone()));
+                                let _ = ui_tx.try_send(BackendUiEvent::ActiveProjectRenamed {
+                                    old_root: current.root_dir.clone(),
+                                    new_project: target.clone(),
+                                });
                                 let weak_ren = weak.clone();
                                 let display_name = target.name.clone();
                                 let dir_str = target.root_dir.to_string_lossy().into_owned();
@@ -2413,38 +2488,134 @@ fn run_project_export_and_voiceover_worker(
                     });
                 }
             }
+            Ok(ExportCommand::PickExportPath { current_path }) => {
+                let weak_ui = weak.clone();
+                let _ = thread::Builder::new()
+                    .name("nitiscut-export-save-dialog".to_owned())
+                    .spawn(move || {
+                        let mut dialog = rfd::FileDialog::new()
+                            .set_title("Salvar Vídeo Exportado (.mp4)")
+                            .add_filter("Vídeo MP4", &["mp4"]);
+                        if let Some(parent) = current_path.parent() {
+                            if parent.is_dir() {
+                                dialog = dialog.set_directory(parent);
+                            }
+                        }
+                        if let Some(name) = current_path.file_name() {
+                            dialog = dialog.set_file_name(name.to_string_lossy().as_ref());
+                        }
+                        if let Some(mut picked) = dialog.save_file() {
+                            if picked.extension().is_none() {
+                                picked.set_extension("mp4");
+                            }
+                            let path_str = picked.to_string_lossy().into_owned();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(win) = weak_ui.upgrade() {
+                                    win.set_export_output_path(SharedString::from(path_str));
+                                    win.set_export_completed(false);
+                                    win.set_export_error(SharedString::new());
+                                }
+                            });
+                        }
+                    });
+            }
+            Ok(ExportCommand::CancelExport) => {
+                export_cancel.store(true, Ordering::Release);
+            }
+            Ok(ExportCommand::OpenExportFolder { output_path }) => {
+                let folder = output_path
+                    .parent()
+                    .filter(|p| p.is_dir())
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| projects_root.clone());
+                open_folder_in_file_manager(&folder);
+            }
             Ok(ExportCommand::StartExport {
                 timeline,
                 preset,
                 output_path,
             }) => {
-                let final_output = match &active_project {
-                    Some(ws) => {
-                        let _ = ensure_project_dirs(ws);
-                        ws.default_export_path()
+                let final_output = if output_path.as_os_str().is_empty()
+                    || output_path == Path::new("nitiscut_export.mp4")
+                {
+                    match &active_project {
+                        Some(ws) => {
+                            let _ = ensure_project_dirs(ws);
+                            ws.default_export_path()
+                        }
+                        None => projects_root.join("nitiscut_export.mp4"),
                     }
-                    None => output_path,
-                };
-                let result = exporter.export(&timeline, &preset, &final_output);
-                let weak_ui = weak.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(win) = weak_ui.upgrade() {
-                        win.set_is_exporting(false);
-                        match result {
-                            Ok(_report) => {
-                                win.set_export_progress(1.0);
-                                win.set_export_completed(true);
-                                win.set_status_kind(2);
-                                win.set_status_label(SharedString::from("EXPORTED"));
-                            }
-                            Err(err) => {
-                                tracing::error!(error = %err, "ffmpeg export failed");
-                                win.set_export_progress(0.0);
-                                win.set_export_completed(false);
-                            }
+                } else {
+                    if let Some(parent) = output_path.parent() {
+                        if !parent.as_os_str().is_empty() {
+                            let _ = std::fs::create_dir_all(parent);
                         }
                     }
-                });
+                    output_path
+                };
+
+                export_cancel.store(false, Ordering::Release);
+                let cancel_flag = Arc::clone(&export_cancel);
+                let stop_flag = Arc::clone(&stop);
+                let exporter_clone = exporter.clone();
+                let weak_ui = weak.clone();
+                let final_output_str = final_output.to_string_lossy().into_owned();
+
+                let _ = thread::Builder::new()
+                    .name("nitiscut-export-render".to_owned())
+                    .spawn(move || {
+                        let weak_prog = weak_ui.clone();
+                        let last_reported = std::cell::Cell::new(-1_i32);
+                        let combined_cancel = AtomicBool::new(false);
+
+                        let result = exporter_clone.export_with_progress(
+                            &timeline,
+                            &preset,
+                            &final_output,
+                            &cancel_flag,
+                            |frac| {
+                                if stop_flag.load(Ordering::Relaxed) {
+                                    cancel_flag.store(true, Ordering::Release);
+                                    combined_cancel.store(true, Ordering::Release);
+                                    return;
+                                }
+                                let pct = (frac * 100.0).round() as i32;
+                                if pct != last_reported.get() {
+                                    last_reported.set(pct);
+                                    let w = weak_prog.clone();
+                                    let _ = slint::invoke_from_event_loop(move || {
+                                        if let Some(win) = w.upgrade() {
+                                            win.set_export_progress(frac);
+                                        }
+                                    });
+                                }
+                            },
+                        );
+
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(win) = weak_ui.upgrade() {
+                                win.set_is_exporting(false);
+                                match result {
+                                    Ok(_report) => {
+                                        win.set_export_output_path(SharedString::from(
+                                            final_output_str,
+                                        ));
+                                        win.set_export_progress(1.0);
+                                        win.set_export_completed(true);
+                                        win.set_export_error(SharedString::new());
+                                        win.set_status_kind(2);
+                                        win.set_status_label(SharedString::from("EXPORTED"));
+                                    }
+                                    Err(err) => {
+                                        tracing::error!(error = %err, "ffmpeg export failed");
+                                        win.set_export_progress(0.0);
+                                        win.set_export_completed(false);
+                                        win.set_export_error(SharedString::from(err.to_string()));
+                                    }
+                                }
+                            }
+                        });
+                    });
             }
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
             Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
@@ -2456,6 +2627,8 @@ fn run_project_export_and_voiceover_worker(
 pub fn drain_backend_events(
     window: &MainWindow,
     session: &Rc<RefCell<EditorSession>>,
+    active_project: &Rc<RefCell<Option<ProjectWorkspace>>>,
+    last_saved_timeline: &Rc<RefCell<Option<Timeline>>>,
     rx: &Receiver<BackendUiEvent>,
     export_tx: &Sender<ExportCommand>,
 ) {
@@ -2558,21 +2731,44 @@ pub fn drain_backend_events(
             }
             BackendUiEvent::ProjectLoaded {
                 project,
+                saved_timeline,
                 takes,
+                cached_strips,
                 target_mode,
             } => {
-                let mut new_timeline = Timeline::new();
-                for (path, dur, strip) in takes {
-                    if let Some(buf) = strip {
-                        register_clip_filmstrip(path.clone(), Image::from_rgb8(buf));
-                    }
-                    if let Ok(clip) = VideoClip::new(path, 0, dur) {
-                        new_timeline.base_track.append_clip(clip);
+                // Flush pending edits from any previously open project before switching
+                if let Some(prev_ws) = active_project.borrow().as_ref() {
+                    let prev_tl = session.borrow().timeline().clone();
+                    if last_saved_timeline.borrow().as_ref() != Some(&prev_tl) {
+                        save_project_timeline(prev_ws, &prev_tl);
                     }
                 }
+
+                for (path, buf) in cached_strips {
+                    register_clip_filmstrip(path, Image::from_rgb8(buf));
+                }
+
+                let new_timeline = if let Some(restored) = saved_timeline {
+                    restored
+                } else {
+                    let mut tl = Timeline::new();
+                    for (path, dur, strip) in takes {
+                        if let Some(buf) = strip {
+                            register_clip_filmstrip(path.clone(), Image::from_rgb8(buf));
+                        }
+                        if let Ok(clip) = VideoClip::new(path, 0, dur) {
+                            tl.base_track.append_clip(clip);
+                        }
+                    }
+                    tl
+                };
+
                 let mut ed = session.borrow_mut();
                 *ed = EditorSession::new(new_timeline);
                 sync_editor_ui(window, &ed, &export_vm);
+
+                *active_project.borrow_mut() = Some(project.clone());
+                *last_saved_timeline.borrow_mut() = Some(ed.timeline().clone());
 
                 window.set_active_project_name(SharedString::from(project.name.as_str()));
                 window.set_new_project_name(SharedString::new());
@@ -2592,6 +2788,17 @@ pub fn drain_backend_events(
                         position_ms: 0,
                     });
                 }
+            }
+            BackendUiEvent::ActiveProjectRenamed {
+                old_root,
+                new_project,
+            } => {
+                let mut ed = session.borrow_mut();
+                ed.rebase_media_paths(&old_root, &new_project.root_dir);
+                sync_editor_ui(window, &ed, &export_vm);
+                save_project_timeline(&new_project, ed.timeline());
+                *active_project.borrow_mut() = Some(new_project);
+                *last_saved_timeline.borrow_mut() = Some(ed.timeline().clone());
             }
             BackendUiEvent::ProjectsRefreshed { root_dir, projects } => {
                 window.set_projects_root_label(SharedString::from(
