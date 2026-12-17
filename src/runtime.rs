@@ -273,6 +273,7 @@ impl AppRuntime {
             let weak = window_weak;
             let stop = Arc::clone(&shutdown);
             let rec_tx = record_cmd_tx.clone();
+            let self_tx = export_cmd_tx.clone();
             let handle = thread::Builder::new()
                 .name("nitiscut-export-worker".to_owned())
                 .spawn(move || {
@@ -280,6 +281,7 @@ impl AppRuntime {
                         weak,
                         stop,
                         export_cmd_rx,
+                        self_tx,
                         backend_event_tx,
                         rec_tx,
                         player_tx,
@@ -326,6 +328,52 @@ fn default_projects_root() -> PathBuf {
         return PathBuf::from(home).join("Videos").join("NitisCut");
     }
     PathBuf::from("NitisCutProjects")
+}
+
+fn app_settings_path() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        return PathBuf::from(local).join("NitisCut").join("settings.json");
+    }
+    #[cfg(not(target_os = "windows"))]
+    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+        return PathBuf::from(xdg).join("nitiscut").join("settings.json");
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home)
+            .join(".config")
+            .join("nitiscut")
+            .join("settings.json");
+    }
+    PathBuf::from("nitiscut_settings.json")
+}
+
+fn load_projects_root() -> PathBuf {
+    let settings_file = app_settings_path();
+    if let Ok(raw) = std::fs::read_to_string(&settings_file) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(dir_str) = val.get("projects_root").and_then(|v| v.as_str()) {
+                let trimmed = dir_str.trim();
+                if !trimmed.is_empty() {
+                    return PathBuf::from(trimmed);
+                }
+            }
+        }
+    }
+    default_projects_root()
+}
+
+fn save_projects_root(dir: &Path) {
+    let settings_file = app_settings_path();
+    if let Some(parent) = settings_file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let payload = serde_json::json!({
+        "projects_root": dir.to_string_lossy(),
+    });
+    if let Ok(text) = serde_json::to_string_pretty(&payload) {
+        let _ = std::fs::write(&settings_file, text);
+    }
 }
 
 fn open_url_in_browser(url: &str) {
@@ -2235,13 +2283,14 @@ fn run_project_export_and_voiceover_worker(
     weak: Weak<MainWindow>,
     stop: Arc<AtomicBool>,
     cmd_rx: Receiver<ExportCommand>,
+    self_tx: Sender<ExportCommand>,
     ui_tx: Sender<BackendUiEvent>,
     rec_tx: Sender<RecordCommand>,
     player_tx: Sender<PlayerCmd>,
     player_rx_evict: Receiver<PlayerCmd>,
     editor_playing: Arc<AtomicBool>,
 ) {
-    let projects_root = default_projects_root();
+    let mut projects_root = load_projects_root();
     let mut cached_projects: Vec<ScannedProject> = Vec::new();
     let shared_thumbs: SharedProjectThumbCache = Arc::new(Mutex::new(HashMap::new()));
     let thumb_gen = Arc::new(AtomicU64::new(0));
@@ -2550,6 +2599,48 @@ fn run_project_export_and_voiceover_worker(
             Ok(ExportCommand::OpenProjectsRootInExplorer) => {
                 let _ = std::fs::create_dir_all(&projects_root);
                 open_folder_in_file_manager(&projects_root);
+            }
+            Ok(ExportCommand::ChangeProjectsRoot) => {
+                let current_root = projects_root.clone();
+                let tx_back = self_tx.clone();
+                let _ = thread::Builder::new()
+                    .name("nitiscut-pick-root".to_owned())
+                    .spawn(move || {
+                        let _ = std::fs::create_dir_all(&current_root);
+                        if let Some(picked) = rfd::FileDialog::new()
+                            .set_title("Escolher Pasta Padrão de Projetos — NitisCut")
+                            .set_directory(&current_root)
+                            .pick_folder()
+                        {
+                            let _ = tx_back.try_send(ExportCommand::SetProjectsRoot(picked));
+                        }
+                    });
+            }
+            Ok(ExportCommand::SetProjectsRoot(new_root)) => {
+                let _ = std::fs::create_dir_all(&new_root);
+                save_projects_root(&new_root);
+                projects_root = new_root;
+                cached_projects.clear();
+                let (fast_list, pending_thumbs) =
+                    scan_saved_projects_fast(&projects_root, &cached_projects, &shared_thumbs);
+                cached_projects = fast_list;
+                emit_filtered(
+                    &cached_projects,
+                    &shared_thumbs,
+                    &active_search_query,
+                    active_sort_mode,
+                    &projects_root,
+                    &ui_tx,
+                );
+                let gen_id = thumb_gen.fetch_add(1, Ordering::AcqRel) + 1;
+                spawn_parallel_project_thumbnails(
+                    pending_thumbs,
+                    gen_id,
+                    Arc::clone(&thumb_gen),
+                    Arc::clone(&stop),
+                    Arc::clone(&shared_thumbs),
+                    ui_tx.clone(),
+                );
             }
             Ok(ExportCommand::StopPlayback) => {
                 editor_playing.store(false, Ordering::Release);

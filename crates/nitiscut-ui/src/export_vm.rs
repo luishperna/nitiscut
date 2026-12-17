@@ -91,6 +91,10 @@ pub enum ExportCommand {
     OpenActiveProjectInExplorer,
     /// Open the root projects directory (`projects_root`) in the OS file manager.
     OpenProjectsRootInExplorer,
+    /// Open native folder picker to change the default root directory where projects are saved.
+    ChangeProjectsRoot,
+    /// Apply a newly chosen default projects root directory (internal follow-up from picker thread).
+    SetProjectsRoot(PathBuf),
     /// Refresh the list of saved projects from disk.
     RefreshProjects,
     /// Filter cached projects in real time without re-scanning disk.
