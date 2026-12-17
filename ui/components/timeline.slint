@@ -93,9 +93,13 @@ export component MagneticTimeline inherits Rectangle {
     callback clip-reordered(int, int);
     callback clip-trim-start(int, float);
     callback clip-trim-end(int, float);
+    callback begin-edit-gesture();
+    callback end-edit-gesture();
     callback split-clicked();
     callback overlay-clicked(int);
     callback overlay-moved(int, float);
+    callback overlay-trim-start(int, float);
+    callback overlay-trim-end(int, float);
     callback toggle-base-visible();
     callback toggle-base-locked();
     callback toggle-overlay-visible(int);
@@ -643,6 +647,9 @@ export component MagneticTimeline inherits Rectangle {
                                     }
 
                                     ov-touch := TouchArea {
+                                        x: 7px;
+                                        width: Math.max(parent.width - 14px, 4px);
+                                        height: parent.height;
                                         mouse-cursor: ov.locked ? default : pointer;
                                         changed has-hover => {
                                             if (!self.has-hover) {
@@ -655,20 +662,86 @@ export component MagneticTimeline inherits Rectangle {
                                         }
                                         pointer-event(ev) => {
                                             if (ev.kind == PointerEventKind.move || ev.kind == PointerEventKind.down) {
-                                                root.update-hover(ov-block.x - root.effective-scroll-x + self.mouse-x);
+                                                root.update-hover(ov-block.x - root.effective-scroll-x + 7px + self.mouse-x);
                                             }
                                             if (ov.locked) {
                                                 return;
                                             }
                                             if (ev.kind == PointerEventKind.down) {
-                                                ov-block.grab-offset-x = self.mouse-x;
+                                                ov-block.grab-offset-x = self.mouse-x + 7px;
+                                                root.begin-edit-gesture();
                                                 root.overlay-clicked(ov.index);
                                             } else if (ev.kind == PointerEventKind.move && self.pressed) {
                                                 if (root.content-w > 1px) {
                                                     root.overlay-moved(
                                                         ov.index,
-                                                        Math.clamp((ov-block.x + self.mouse-x - ov-block.grab-offset-x) / root.content-w, 0.0, 1.0)
+                                                        Math.clamp((ov-block.x + 7px + self.mouse-x - ov-block.grab-offset-x) / root.content-w, 0.0, 1.0)
                                                     );
+                                                }
+                                            } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                                root.end-edit-gesture();
+                                            }
+                                        }
+                                    }
+
+                                    // Left duration trim handle for overlay
+                                    Rectangle {
+                                        property <length> last-x: 0px;
+                                        x: 0px;
+                                        y: 0px;
+                                        width: 7px;
+                                        height: parent.height;
+                                        background: (ov-trim-l.has-hover || ov-trim-l.pressed) && !ov.locked ? Theme.timeline-focus : transparent;
+
+                                        ov-trim-l := TouchArea {
+                                            mouse-cursor: ov.locked ? default : col-resize;
+                                            pointer-event(ev) => {
+                                                if (ov.locked) { return; }
+                                                if (ev.kind == PointerEventKind.down) {
+                                                    parent.last-x = self.mouse-x;
+                                                    root.begin-edit-gesture();
+                                                    root.overlay-clicked(ov.index);
+                                                } else if (ev.kind == PointerEventKind.move && self.pressed) {
+                                                    if (root.content-w > 1px && Math.abs(self.mouse-x - parent.last-x) >= 2px) {
+                                                        root.overlay-trim-start(
+                                                            ov.index,
+                                                            (self.mouse-x - parent.last-x) / root.content-w
+                                                        );
+                                                        parent.last-x = self.mouse-x;
+                                                    }
+                                                } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                                    root.end-edit-gesture();
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Right duration trim handle for overlay
+                                    Rectangle {
+                                        property <length> last-x: 0px;
+                                        x: parent.width - 7px;
+                                        y: 0px;
+                                        width: 7px;
+                                        height: parent.height;
+                                        background: (ov-trim-r.has-hover || ov-trim-r.pressed) && !ov.locked ? Theme.timeline-focus : transparent;
+
+                                        ov-trim-r := TouchArea {
+                                            mouse-cursor: ov.locked ? default : col-resize;
+                                            pointer-event(ev) => {
+                                                if (ov.locked) { return; }
+                                                if (ev.kind == PointerEventKind.down) {
+                                                    parent.last-x = self.mouse-x;
+                                                    root.begin-edit-gesture();
+                                                    root.overlay-clicked(ov.index);
+                                                } else if (ev.kind == PointerEventKind.move && self.pressed) {
+                                                    if (root.content-w > 1px && Math.abs(self.mouse-x - parent.last-x) >= 2px) {
+                                                        root.overlay-trim-end(
+                                                            ov.index,
+                                                            (self.mouse-x - parent.last-x) / root.content-w
+                                                        );
+                                                    }
+                                                } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                                    root.end-edit-gesture();
                                                 }
                                             }
                                         }
@@ -1015,6 +1088,7 @@ export component MagneticTimeline inherits Rectangle {
                                             }
                                             if (ev.kind == PointerEventKind.down) {
                                                 clip-block.trim-left-last-x = self.mouse-x;
+                                                root.begin-edit-gesture();
                                                 root.clip-clicked(clip.index);
                                             } else if (ev.kind == PointerEventKind.move && self.pressed) {
                                                 if (root.content-w > 1px) {
@@ -1026,6 +1100,8 @@ export component MagneticTimeline inherits Rectangle {
                                                         clip-block.trim-left-last-x = self.mouse-x;
                                                     }
                                                 }
+                                            } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                                root.end-edit-gesture();
                                             }
                                         }
                                     }
@@ -1060,6 +1136,7 @@ export component MagneticTimeline inherits Rectangle {
                                             }
                                             if (ev.kind == PointerEventKind.down) {
                                                 clip-block.trim-right-grab-x = self.mouse-x;
+                                                root.begin-edit-gesture();
                                                 root.clip-clicked(clip.index);
                                             } else if (ev.kind == PointerEventKind.move && self.pressed) {
                                                 if (root.content-w > 1px) {
@@ -1070,6 +1147,8 @@ export component MagneticTimeline inherits Rectangle {
                                                         );
                                                     }
                                                 }
+                                            } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                                root.end-edit-gesture();
                                             }
                                         }
                                     }

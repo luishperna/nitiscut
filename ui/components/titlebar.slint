@@ -66,6 +66,7 @@ export component TitleBar inherits Rectangle {
     callback mode-changed(int);
     callback rename-project(string);
     callback toggle-inspector();
+    callback open-settings();
     callback request-export();
     callback request-minimize();
     callback request-toggle-maximize();
@@ -263,6 +264,50 @@ export component TitleBar inherits Rectangle {
                     }
                 }
             }
+
+            if root.active-mode == 1 : VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 24px;
+                    border-radius: Theme.radius-sm;
+                    background: root.status-kind == 1
+                        ? Theme.rec-soft
+                        : (root.status-kind == 2 ? Theme.highlight-soft : Theme.standby-soft);
+                    border-width: Theme.border-width;
+                    border-color: root.status-kind == 1
+                        ? Theme.rec
+                        : (root.status-kind == 2 ? Theme.highlight : Theme.standby);
+
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 6px;
+                        alignment: center;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 7px;
+                                height: 7px;
+                                border-radius: 3.5px;
+                                background: root.status-kind == 1
+                                    ? Theme.rec
+                                    : (root.status-kind == 2 ? Theme.highlight : Theme.standby);
+                            }
+                        }
+
+                        Text {
+                            text: root.status-label;
+                            color: root.status-kind == 1
+                                ? Theme.rec
+                                : (root.status-kind == 2 ? Theme.highlight : Theme.standby);
+                            font-size: 11px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
         }
 
         // Center: Mode Switcher [ Gravar ] | [ Editar ] — shown ONLY inside an open project
@@ -369,6 +414,15 @@ export component TitleBar inherits Rectangle {
                 alignment: center;
                 HorizontalLayout {
                     spacing: 2px;
+                    IconButton {
+                        icon: @image-url("../icons/settings.svg");
+                        icon-size: 14px;
+                        width: 28px;
+                        height: 26px;
+                        tooltip: "Configurações";
+                        tooltip-below: true;
+                        clicked => { root.open-settings(); }
+                    }
                     IconButton {
                         icon: @image-url("../icons/minus.svg");
                         icon-size: 14px;

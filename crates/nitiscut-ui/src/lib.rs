@@ -300,8 +300,10 @@ pub fn sync_editor_ui(window: &MainWindow, session: &EditorSession, export_vm: &
         .unwrap_or_default();
     let is_vertical =
         active_clip.is_some_and(|c| c.crop.aspect_ratio() == AspectRatio::Vertical9x16);
+    let active_zoom = active_clip.map(|c| c.crop.zoom()).unwrap_or(1.0);
     window.set_editor_clip_label(SharedString::from(clip_label));
     window.set_editor_aspect_vertical(is_vertical);
+    window.set_clip_zoom_value(active_zoom);
     window.set_recorded_takes_count(session.timeline().base_track.len() as i32);
     if session.timeline().base_track.is_empty() {
         window.set_has_editor_frame(false);
@@ -397,6 +399,24 @@ pub fn wire_record_controls(window: &MainWindow, command_tx: Option<Sender<Recor
             vm.borrow_mut().profile_index = idx;
             if let Some(sender) = &tx {
                 let _ = sender.try_send(RecordCommand::SelectProfileIndex(idx.max(0) as usize));
+            }
+        });
+    }
+
+    {
+        let tx = command_tx.clone();
+        window.on_select_camera_device(move |idx| {
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(RecordCommand::SelectCameraDevice(idx.max(0) as usize));
+            }
+        });
+    }
+
+    {
+        let tx = command_tx.clone();
+        window.on_select_mic_device(move |idx| {
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(RecordCommand::SelectMicDevice(idx.max(0) as usize));
             }
         });
     }
@@ -694,7 +714,9 @@ pub fn wire_editor_and_export_controls(
             } else {
                 AspectRatio::Landscape16x9
             };
-            if let Ok(crop) = CropFrame::new(current.zoom_value, 0.0, 0.0, aspect) {
+            if let Ok(crop) =
+                CropFrame::new(current.zoom_value, current.pan_x, current.pan_y, aspect)
+            {
                 if ed.set_selected_crop(crop).is_ok() {
                     if let Some(win) = weak.upgrade() {
                         sync_editor_ui(&win, &ed, &export_vm.borrow());
@@ -720,7 +742,39 @@ pub fn wire_editor_and_export_controls(
             } else {
                 AspectRatio::Landscape16x9
             };
-            if let Ok(crop) = CropFrame::new(next_zoom, 0.0, 0.0, aspect) {
+            if let Ok(crop) = CropFrame::new(next_zoom, current.pan_x, current.pan_y, aspect) {
+                if ed.set_selected_crop(crop).is_ok() {
+                    if let Some(win) = weak.upgrade() {
+                        sync_editor_ui(&win, &ed, &export_vm.borrow());
+                        notify_player_preview(&win, &ed, &tx);
+                    }
+                }
+            }
+        });
+    }
+
+    // Framing pan drag in Viewport (9:16 Reels or zoomed > 1.0x)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        let tx = export_tx.clone();
+        window.on_clip_pan_adjusted(move |dx, dy| {
+            let mut ed = session.borrow_mut();
+            if ed.selection().is_empty() {
+                if let Some(first_id) = ed.timeline().base_track.clips().first().map(|c| c.id) {
+                    let _ = ed.select_clip(first_id);
+                }
+            }
+            let current = build_inspector_state(&ed);
+            let next_pan_x = (current.pan_x + dx).clamp(-1.0, 1.0);
+            let next_pan_y = (current.pan_y + dy).clamp(-1.0, 1.0);
+            let aspect = if current.aspect_is_vertical {
+                AspectRatio::Vertical9x16
+            } else {
+                AspectRatio::Landscape16x9
+            };
+            if let Ok(crop) = CropFrame::new(current.zoom_value, next_pan_x, next_pan_y, aspect) {
                 if ed.set_selected_crop(crop).is_ok() {
                     if let Some(win) = weak.upgrade() {
                         sync_editor_ui(&win, &ed, &export_vm.borrow());
@@ -946,6 +1000,104 @@ pub fn wire_editor_and_export_controls(
         });
     }
 
+    // Resize overlay via corner handle in the Edit Viewport
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_overlay_scaled(move |idx, new_scale| {
+            if idx < 0 {
+                return;
+            }
+            let mut ed = session.borrow_mut();
+            if let Some(id) = ed.overlay_id_at_ui_index(idx as usize) {
+                let _ = ed.select_overlay(id);
+                if let Some((_, item)) = ed.selected_overlay() {
+                    if let Ok(pos) = OverlayPosition::new(
+                        item.position.x_norm(),
+                        item.position.y_norm(),
+                        new_scale.clamp(0.15, 4.0),
+                    ) {
+                        if ed.set_selected_overlay_position(pos).is_ok() {
+                            if let Some(win) = weak.upgrade() {
+                                sync_editor_ui(&win, &ed, &export_vm.borrow());
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    // Inline double-click Text overlay editing inside the Edit Viewport
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_overlay_text_edited(move |idx, text| {
+            if idx < 0 {
+                return;
+            }
+            let mut ed = session.borrow_mut();
+            if let Some(id) = ed.overlay_id_at_ui_index(idx as usize) {
+                let _ = ed.select_overlay(id);
+                if ed.set_selected_overlay_text(text.to_string()).is_ok() {
+                    if let Some(win) = weak.upgrade() {
+                        sync_editor_ui(&win, &ed, &export_vm.borrow());
+                    }
+                }
+            }
+        });
+    }
+
+    // Trim overlay left/right duration handles on the timeline
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        let tx = export_tx.clone();
+        window.on_overlay_trim_start(move |idx, delta_frac| {
+            if idx < 0 {
+                return;
+            }
+            let mut ed = session.borrow_mut();
+            let (display_ms, _) = ed.timeline().ruler_scale_ms();
+            let delta_ms = (display_ms as f64 * f64::from(delta_frac)).round() as i64;
+            if let Some(id) = ed.overlay_id_at_ui_index(idx as usize) {
+                let _ = ed.select_overlay(id);
+                if ed.trim_overlay_start(id, delta_ms).is_ok() {
+                    if let Some(win) = weak.upgrade() {
+                        sync_editor_ui(&win, &ed, &export_vm.borrow());
+                        notify_player_preview(&win, &ed, &tx);
+                    }
+                }
+            }
+        });
+    }
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        let tx = export_tx.clone();
+        window.on_overlay_trim_end(move |idx, delta_frac| {
+            if idx < 0 {
+                return;
+            }
+            let mut ed = session.borrow_mut();
+            let (display_ms, _) = ed.timeline().ruler_scale_ms();
+            let delta_ms = (display_ms as f64 * f64::from(delta_frac)).round() as i64;
+            if let Some(id) = ed.overlay_id_at_ui_index(idx as usize) {
+                let _ = ed.select_overlay(id);
+                if ed.trim_overlay_end(id, delta_ms).is_ok() {
+                    if let Some(win) = weak.upgrade() {
+                        sync_editor_ui(&win, &ed, &export_vm.borrow());
+                        notify_player_preview(&win, &ed, &tx);
+                    }
+                }
+            }
+        });
+    }
+
     // Edit selected Text overlay content
     {
         let session = Rc::clone(&session);
@@ -1044,6 +1196,18 @@ pub fn wire_editor_and_export_controls(
     }
 
     // Track visibility & lock toggles
+    {
+        let session = Rc::clone(&session);
+        window.on_begin_edit_gesture(move || {
+            session.borrow_mut().begin_undo_batch();
+        });
+    }
+    {
+        let session = Rc::clone(&session);
+        window.on_end_edit_gesture(move || {
+            session.borrow_mut().end_undo_batch();
+        });
+    }
     {
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
@@ -1423,6 +1587,15 @@ pub fn wire_editor_and_export_controls(
         window.on_open_active_project_folder(move || {
             if let Some(sender) = &tx {
                 let _ = sender.try_send(ExportCommand::OpenActiveProjectInExplorer);
+            }
+        });
+    }
+
+    {
+        let tx = export_tx.clone();
+        window.on_open_projects_root_folder(move || {
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::OpenProjectsRootInExplorer);
             }
         });
     }

@@ -22,6 +22,10 @@ pub enum RecordCommand {
     SelectProfile(CaptureProfile),
     /// Select a profile by index from the camera's discovered hardware profiles list.
     SelectProfileIndex(usize),
+    /// Switch active camera hardware device by discovered index.
+    SelectCameraDevice(usize),
+    /// Switch active microphone input device by discovered index.
+    SelectMicDevice(usize),
     /// Update motion detector configuration.
     UpdateMotionConfig(MotionConfig),
 }

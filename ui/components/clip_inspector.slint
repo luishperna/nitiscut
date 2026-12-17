@@ -60,6 +60,8 @@ export component ClipInspectorContent inherits VerticalLayout {
     callback adjust-overlay-duration(int);
     callback adjust-overlay-scale(int);
     callback delete-selected-overlay();
+    callback begin-edit-gesture();
+    callback end-edit-gesture();
 
     spacing: Theme.spacing-md;
 
@@ -480,6 +482,9 @@ export component ClipInspectorContent inherits VerticalLayout {
                         speed-slider-ta := TouchArea {
                             mouse-cursor: pointer;
                             pointer-event(ev) => {
+                                if (ev.kind == PointerEventKind.down) {
+                                    root.begin-edit-gesture();
+                                }
                                 if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
                                     if (speed-track.width > 1px) {
                                         root.set-speed(
@@ -490,6 +495,9 @@ export component ClipInspectorContent inherits VerticalLayout {
                                             )
                                         );
                                     }
+                                }
+                                if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                    root.end-edit-gesture();
                                 }
                             }
                         }

@@ -16,6 +16,10 @@ pub struct ClipInspectorState {
     pub zoom_label: String,
     /// Current zoom float value for stepping.
     pub zoom_value: f32,
+    /// Horizontal framing pan in `-1.0..=1.0`.
+    pub pan_x: f32,
+    /// Vertical framing pan in `-1.0..=1.0`.
+    pub pan_y: f32,
     /// Whether the framing aspect ratio is vertical 9:16.
     pub aspect_is_vertical: bool,
     /// Whether the primary selected clip is muted.
@@ -54,6 +58,8 @@ impl Default for ClipInspectorState {
             speed_value: 1.0,
             zoom_label: "1.00x".to_owned(),
             zoom_value: 1.0,
+            pan_x: 0.0,
+            pan_y: 0.0,
             aspect_is_vertical: false,
             clip_muted: false,
             volume_value: 1.0,
@@ -133,6 +139,8 @@ pub fn build_inspector_state(session: &EditorSession) -> ClipInspectorState {
         state.speed_value = clip.speed.value();
         state.zoom_label = format!("{zoom:.2}x");
         state.zoom_value = zoom;
+        state.pan_x = clip.crop.pan_x();
+        state.pan_y = clip.crop.pan_y();
         state.aspect_is_vertical = clip.crop.aspect_ratio() == AspectRatio::Vertical9x16;
         state.clip_muted = clip.muted;
         state.volume_value = vol;

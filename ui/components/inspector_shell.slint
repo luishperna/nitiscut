@@ -11,6 +11,10 @@ export component InspectorShell inherits Rectangle {
     in property <int> active-mode: 0;
 
     // Record mode bindings (TASK-09)
+    in property <[string]> camera-devices;
+    in-out property <int> selected-camera-index: 0;
+    in property <[string]> mic-devices;
+    in-out property <int> selected-mic-index: 0;
     in property <[CameraProfileItem]> camera-profiles;
     in-out property <int> selected-profile-index: 0;
     in property <string> sensitivity-label: "2%";
@@ -37,6 +41,8 @@ export component InspectorShell inherits Rectangle {
     in property <string> selected-overlay-pos-label: "50% · 50%";
 
     callback close-requested();
+    callback select-camera-device(int);
+    callback select-mic-device(int);
     callback select-profile(int);
     callback adjust-sensitivity(int);
     callback adjust-pre-roll(int);
@@ -54,6 +60,8 @@ export component InspectorShell inherits Rectangle {
     callback adjust-overlay-duration(int);
     callback adjust-overlay-scale(int);
     callback delete-selected-overlay();
+    callback begin-edit-gesture();
+    callback end-edit-gesture();
 
     width: root.open ? 300px : 38px;
     background: Theme.surface;
@@ -160,12 +168,18 @@ export component InspectorShell inherits Rectangle {
                     alignment: start;
 
                     if root.active-mode == 1 : RecordInspectorContent {
+                        camera-devices: root.camera-devices;
+                        selected-camera-index <=> root.selected-camera-index;
+                        mic-devices: root.mic-devices;
+                        selected-mic-index <=> root.selected-mic-index;
                         camera-profiles: root.camera-profiles;
                         selected-profile-index <=> root.selected-profile-index;
                         sensitivity-label: root.sensitivity-label;
                         pre-roll-label: root.pre-roll-label;
                         post-roll-label: root.post-roll-label;
 
+                        select-camera-device(idx) => { root.select-camera-device(idx); }
+                        select-mic-device(idx) => { root.select-mic-device(idx); }
                         select-profile(idx) => { root.select-profile(idx); }
                         adjust-sensitivity(d) => { root.adjust-sensitivity(d); }
                         adjust-pre-roll(d) => { root.adjust-pre-roll(d); }
@@ -202,6 +216,8 @@ export component InspectorShell inherits Rectangle {
                         adjust-overlay-duration(d) => { root.adjust-overlay-duration(d); }
                         adjust-overlay-scale(d) => { root.adjust-overlay-scale(d); }
                         delete-selected-overlay => { root.delete-selected-overlay(); }
+                        begin-edit-gesture => { root.begin-edit-gesture(); }
+                        end-edit-gesture => { root.end-edit-gesture(); }
                     }
                 }
             }

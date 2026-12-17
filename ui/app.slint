@@ -60,6 +60,12 @@ export component MainWindow inherits Window {
     in-out property <bool> motion-auto-cut: true;
     in-out property <float> motion-level: 0.0;
     in-out property <float> motion-threshold: 0.02;
+    in-out property <float> audio-level: 0.0;
+    in-out property <float> voiceover-audio-level: 0.0;
+    in property <[string]> camera-devices;
+    in-out property <int> selected-camera-index: 0;
+    in property <[string]> mic-devices;
+    in-out property <int> selected-mic-index: 0;
     in-out property <int> recorded-takes-count: 0;
     in-out property <string> active-project-dir: "";
     in-out property <string> last-saved-label: "";
@@ -88,6 +94,7 @@ export component MainWindow inherits Window {
     in-out property <string> clip-speed-label: "1.0x";
     in-out property <float> clip-speed-value: 1.0;
     in-out property <string> clip-zoom-label: "1.00x";
+    in-out property <float> clip-zoom-value: 1.0;
     in-out property <bool> clip-aspect-vertical: false;
     in-out property <bool> clip-muted: false;
     in-out property <string> clip-volume-label: "100%";
@@ -133,6 +140,7 @@ export component MainWindow inherits Window {
     callback delete-project(int);
     callback open-project-folder();
     callback open-active-project-folder();
+    callback open-projects-root-folder();
     callback project-search-changed(string);
     callback rename-project(string);
     callback open-external-url(string);
@@ -141,6 +149,8 @@ export component MainWindow inherits Window {
     callback toggle-recording();
     callback toggle-mic(bool);
     callback toggle-motion-auto-cut(bool);
+    callback select-camera-device(int);
+    callback select-mic-device(int);
     callback select-profile(int);
     callback adjust-sensitivity(int);
     callback adjust-pre-roll(int);
@@ -157,7 +167,12 @@ export component MainWindow inherits Window {
     callback clip-trim-end(int, float);
     callback overlay-clicked(int);
     callback overlay-moved(int, float);
+    callback overlay-trim-start(int, float);
+    callback overlay-trim-end(int, float);
     callback overlay-repositioned(int, float, float);
+    callback overlay-scaled(int, float);
+    callback overlay-text-edited(int, string);
+    callback clip-pan-adjusted(float, float);
     callback overlay-text-changed(string);
     callback adjust-overlay-font-size(int);
     callback adjust-overlay-duration(int);
@@ -183,6 +198,8 @@ export component MainWindow inherits Window {
     callback adjust-clip-volume(int);
     callback undo-clicked();
     callback redo-clicked();
+    callback begin-edit-gesture();
+    callback end-edit-gesture();
 
     // Voiceover & Export Callbacks (TASK-12)
     callback toggle-voiceover();
@@ -299,6 +316,7 @@ export component MainWindow inherits Window {
 
                 mode-changed(mode) => { root.mode-changed(mode); }
                 rename-project(new-name) => { root.rename-project(new-name); }
+                open-settings => { root.settings-modal-open = true; }
                 request-export => {
                     root.export-modal-open = true;
                     root.request-export();
@@ -348,26 +366,36 @@ export component MainWindow inherits Window {
                             width: 100%;
                             height: 100%;
                             active-mode: root.active-mode;
+                            status-kind: root.status-kind;
+                            status-label: root.status-label;
                             timecode: root.timecode;
                             profile-badge: root.profile-badge;
                             has-camera-frame: root.has-camera-frame;
                             camera-frame: root.camera-frame;
                             has-editor-frame: root.has-editor-frame;
+                            has-editor-clips: root.base-clips.length > 0;
                             base-track-visible: root.base-track-visible;
                             editor-aspect-vertical: root.editor-aspect-vertical;
+                            editor-zoom: root.clip-zoom-value;
                             editor-frame: root.editor-frame;
                             editor-clip-label: root.editor-clip-label;
                             playhead-fraction: root.playhead-fraction;
                             viewport-overlays: root.viewport-overlays;
                             import-video-clicked => { root.import-video-clicked(); }
+                            clip-pan-adjusted(dx, dy) => { root.clip-pan-adjusted(dx, dy); }
                             overlay-clicked(idx) => { root.overlay-clicked(idx); }
                             overlay-repositioned(idx, x, y) => { root.overlay-repositioned(idx, x, y); }
+                            overlay-scaled(idx, s) => { root.overlay-scaled(idx, s); }
+                            overlay-text-edited(idx, t) => { root.overlay-text-edited(idx, t); }
+                            begin-edit-gesture => { root.begin-edit-gesture(); }
+                            end-edit-gesture => { root.end-edit-gesture(); }
                         }
 
                         VoiceoverOverlay {
                             width: 100%;
                             height: 100%;
                             voiceover-phase: root.voiceover-phase;
+                            audio-level: root.voiceover-audio-level;
                             stop-voiceover => { root.toggle-voiceover(); }
                         }
                     }
@@ -383,6 +411,7 @@ export component MainWindow inherits Window {
                         motion-auto-cut <=> root.motion-auto-cut;
                         motion-level: root.motion-level;
                         motion-threshold: root.motion-threshold;
+                        audio-level: root.audio-level;
                         recorded-takes-count: root.recorded-takes-count;
                         active-project-dir: root.active-project-dir;
                         last-saved-label: root.last-saved-label;
@@ -459,6 +488,8 @@ export component MainWindow inherits Window {
                             split-clicked => { root.split-clicked(); }
                             overlay-clicked(idx) => { root.overlay-clicked(idx); }
                             overlay-moved(idx, frac) => { root.overlay-moved(idx, frac); }
+                            overlay-trim-start(idx, delta) => { root.overlay-trim-start(idx, delta); }
+                            overlay-trim-end(idx, delta) => { root.overlay-trim-end(idx, delta); }
                             toggle-base-visible => { root.toggle-base-visible(); }
                             toggle-base-locked => { root.toggle-base-locked(); }
                             toggle-overlay-visible(idx) => { root.toggle-overlay-visible(idx); }
@@ -466,6 +497,8 @@ export component MainWindow inherits Window {
                             toggle-audio-locked => { root.toggle-audio-locked(); }
                             audio-clip-toggle-mute(idx) => { root.audio-clip-toggle-mute(idx); }
                             audio-clip-delete(idx) => { root.audio-clip-delete(idx); }
+                            begin-edit-gesture => { root.begin-edit-gesture(); }
+                            end-edit-gesture => { root.end-edit-gesture(); }
                         }
                     }
                 }
@@ -473,6 +506,10 @@ export component MainWindow inherits Window {
                 InspectorShell {
                     open <=> root.inspector-open;
                     active-mode: root.active-mode;
+                    camera-devices: root.camera-devices;
+                    selected-camera-index <=> root.selected-camera-index;
+                    mic-devices: root.mic-devices;
+                    selected-mic-index <=> root.selected-mic-index;
                     camera-profiles: root.camera-profiles;
                     selected-profile-index <=> root.selected-profile-index;
                     sensitivity-label: root.sensitivity-label;
@@ -497,6 +534,8 @@ export component MainWindow inherits Window {
                     selected-overlay-pos-label: root.selected-overlay-pos-label;
 
                     close-requested => { root.inspector-open = false; }
+                    select-camera-device(idx) => { root.select-camera-device(idx); }
+                    select-mic-device(idx) => { root.select-mic-device(idx); }
                     select-profile(idx) => { root.select-profile(idx); }
                     adjust-sensitivity(d) => { root.adjust-sensitivity(d); }
                     adjust-pre-roll(d) => { root.adjust-pre-roll(d); }
@@ -514,6 +553,8 @@ export component MainWindow inherits Window {
                     adjust-overlay-duration(d) => { root.adjust-overlay-duration(d); }
                     adjust-overlay-scale(d) => { root.adjust-overlay-scale(d); }
                     delete-selected-overlay => { root.delete-selected-overlay(); }
+                    begin-edit-gesture => { root.begin-edit-gesture(); }
+                    end-edit-gesture => { root.end-edit-gesture(); }
                 }
             }
         }
@@ -547,7 +588,7 @@ export component MainWindow inherits Window {
             projects-root-label: root.projects-root-label;
 
             close-requested => { root.settings-modal-open = false; }
-            open-projects-root => { root.open-active-project-folder(); }
+            open-projects-root => { root.open-projects-root-folder(); }
         }
 
         // Global Floating Tooltip Layer (always on top, never clipped)

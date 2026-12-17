@@ -103,6 +103,7 @@ export component RecordControlsBar inherits Rectangle {
     in-out property <bool> motion-auto-cut: true;
     in property <float> motion-level: 0.0;
     in property <float> motion-threshold: 0.08;
+    in property <float> audio-level: 0.0;
     in property <int> recorded-takes-count: 0;
     in property <string> active-project-dir: "";
     in property <string> last-saved-label: "";
@@ -379,7 +380,49 @@ export component RecordControlsBar inherits Rectangle {
             VerticalLayout {
                 alignment: center;
                 spacing: 4px;
-                width: 130px;
+                width: 96px;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "Áudio";
+                        color: Theme.ink-subtle;
+                        font-size: 10px;
+                    }
+                    Text {
+                        text: root.mic-enabled ? Math.round(root.audio-level * 100) + "%" : "Mudo";
+                        color: !root.mic-enabled
+                            ? Theme.ink-subtle
+                            : (root.audio-level > 0.85 ? Theme.rec : (root.audio-level > 0.55 ? Theme.standby : Theme.highlight));
+                        font-size: 10px;
+                        font-weight: 600;
+                    }
+                }
+
+                Rectangle {
+                    height: 6px;
+                    border-radius: 3px;
+                    background: Theme.code-bg;
+                    border-width: Theme.border-width;
+                    border-color: Theme.border-subtle;
+                    clip: true;
+
+                    Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        height: parent.height;
+                        width: root.mic-enabled ? parent.width * Math.clamp(root.audio-level, 0.0, 1.0) : 0px;
+                        background: root.audio-level > 0.85
+                            ? Theme.rec
+                            : (root.audio-level > 0.55 ? Theme.standby : Theme.highlight);
+                    }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                spacing: 4px;
+                width: 118px;
 
                 HorizontalLayout {
                     alignment: space-between;
@@ -418,18 +461,125 @@ export component RecordControlsBar inherits Rectangle {
 }
 
 export component RecordInspectorContent inherits VerticalLayout {
+    in property <[string]> camera-devices;
+    in-out property <int> selected-camera-index: 0;
+    in property <[string]> mic-devices;
+    in-out property <int> selected-mic-index: 0;
     in property <[CameraProfileItem]> camera-profiles;
     in-out property <int> selected-profile-index: 0;
     in property <string> sensitivity-label: "2%";
     in property <string> pre-roll-label: "0.5s";
     in property <string> post-roll-label: "1.5s";
 
+    callback select-camera-device(int);
+    callback select-mic-device(int);
     callback select-profile(int);
     callback adjust-sensitivity(int);
     callback adjust-pre-roll(int);
     callback adjust-post-roll(int);
 
     spacing: Theme.spacing-md;
+
+    // Hardware Devices Card (Camera & Microphone Selector)
+    Rectangle {
+        border-radius: Theme.radius-md;
+        background: Theme.surface-elevated;
+        border-width: Theme.border-width;
+        border-color: Theme.border-subtle;
+
+        VerticalLayout {
+            padding: Theme.spacing-md;
+            spacing: Theme.spacing-sm;
+
+            Text {
+                text: "Câmera";
+                color: Theme.ink;
+                font-size: 12px;
+                font-weight: 600;
+            }
+
+            if root.camera-devices.length == 0 : Text {
+                text: "Câmera padrão";
+                color: Theme.ink-subtle;
+                font-size: 11px;
+            }
+
+            for cam[i] in root.camera-devices : Rectangle {
+                height: 26px;
+                border-radius: Theme.radius-sm;
+                background: root.selected-camera-index == i
+                    ? Theme.surface-active
+                    : (cam-ta.has-hover ? Theme.surface-hover : Theme.code-bg);
+                border-width: Theme.border-width;
+                border-color: root.selected-camera-index == i ? Theme.timeline-focus : Theme.border-subtle;
+
+                HorizontalLayout {
+                    padding-left: Theme.spacing-sm;
+                    padding-right: Theme.spacing-sm;
+                    Text {
+                        text: cam;
+                        color: root.selected-camera-index == i ? Theme.ink : Theme.ink-muted;
+                        font-size: 11px;
+                        font-weight: root.selected-camera-index == i ? 600 : 400;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+
+                cam-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.selected-camera-index = i;
+                        root.select-camera-device(i);
+                    }
+                }
+            }
+
+            Text {
+                text: "Microfone";
+                color: Theme.ink;
+                font-size: 12px;
+                font-weight: 600;
+            }
+
+            if root.mic-devices.length == 0 : Text {
+                text: "Microfone padrão";
+                color: Theme.ink-subtle;
+                font-size: 11px;
+            }
+
+            for mic[i] in root.mic-devices : Rectangle {
+                height: 26px;
+                border-radius: Theme.radius-sm;
+                background: root.selected-mic-index == i
+                    ? Theme.surface-active
+                    : (mic-ta.has-hover ? Theme.surface-hover : Theme.code-bg);
+                border-width: Theme.border-width;
+                border-color: root.selected-mic-index == i ? Theme.timeline-focus : Theme.border-subtle;
+
+                HorizontalLayout {
+                    padding-left: Theme.spacing-sm;
+                    padding-right: Theme.spacing-sm;
+                    Text {
+                        text: mic;
+                        color: root.selected-mic-index == i ? Theme.ink : Theme.ink-muted;
+                        font-size: 11px;
+                        font-weight: root.selected-mic-index == i ? 600 : 400;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+
+                mic-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.selected-mic-index = i;
+                        root.select-mic-device(i);
+                    }
+                }
+            }
+        }
+    }
 
     // Dynamic Hardware Camera Profiles Card (queried directly from camera)
     Rectangle {

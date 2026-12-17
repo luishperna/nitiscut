@@ -89,6 +89,8 @@ pub enum ExportCommand {
     OpenProjectFolder,
     /// Open the active project's folder in the OS file manager (Explorer / Finder / xdg-open).
     OpenActiveProjectInExplorer,
+    /// Open the root projects directory (`projects_root`) in the OS file manager.
+    OpenProjectsRootInExplorer,
     /// Refresh the list of saved projects from disk.
     RefreshProjects,
     /// Filter cached projects in real time without re-scanning disk.
