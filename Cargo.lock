@@ -3206,6 +3206,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "cpal",
  "crossbeam-channel",
  "nitiscut-capture",
  "nitiscut-domain",

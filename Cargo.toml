@@ -70,6 +70,7 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 chrono.workspace = true
+cpal.workspace = true
 crossbeam-channel.workspace = true
 nitiscut-capture.workspace = true
 nitiscut-domain.workspace = true
