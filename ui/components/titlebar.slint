@@ -11,15 +11,15 @@ component ModeTab inherits Rectangle {
     callback clicked();
 
     height: 26px;
-    min-width: 82px;
+    min-width: 90px;
     border-radius: Theme.radius-sm;
-    background: root.active ? Theme.surface-active : (touch.has-hover ? Theme.surface-hover : transparent);
-    border-width: root.active ? Theme.border-width : 0px;
-    border-color: Theme.border-strong;
+    background: root.active
+        ? (touch.has-hover ? Theme.accent-hover : Theme.accent)
+        : (touch.has-hover ? Theme.surface-hover : transparent);
 
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
+        padding-left: 12px;
+        padding-right: 12px;
         spacing: 6px;
         alignment: center;
 
@@ -30,15 +30,15 @@ component ModeTab inherits Rectangle {
                 height: 13px;
                 source: root.icon;
                 image-fit: contain;
-                colorize: root.active ? Theme.ink : Theme.ink-muted;
+                colorize: root.active ? Theme.accent-ink : Theme.ink;
             }
         }
 
         Text {
             text: root.label;
-            color: root.active ? Theme.ink : Theme.ink-muted;
+            color: root.active ? Theme.accent-ink : Theme.ink;
             font-size: 12px;
-            font-weight: root.active ? 600 : 500;
+            font-weight: root.active ? 700 : 600;
             vertical-alignment: center;
         }
     }
@@ -319,9 +319,9 @@ export component TitleBar inherits Rectangle {
             Rectangle {
                 height: 30px;
                 border-radius: Theme.radius-md;
-                background: Theme.canvas;
+                background: Theme.surface-elevated;
                 border-width: Theme.border-width;
-                border-color: Theme.border-subtle;
+                border-color: Theme.border-strong;
 
                 HorizontalLayout {
                     padding: 2px;
