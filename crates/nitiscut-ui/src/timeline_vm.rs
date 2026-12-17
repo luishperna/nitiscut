@@ -112,6 +112,8 @@ pub struct TimelineSnapshot {
     pub playhead_fraction: f32,
     /// Formatted total duration timecode.
     pub total_duration_label: String,
+    /// Display duration of the ruler (`0.0..=1.0`) in seconds, used for fixed-scale timeline layout.
+    pub display_duration_secs: f32,
     /// Formatted current playhead timecode.
     pub playhead_timecode: String,
     /// Evenly spaced SMPTE timecode labels along the top ruler (`00:00:00:00`, ...).
@@ -293,6 +295,7 @@ pub fn build_timeline_snapshot(session: &EditorSession) -> TimelineSnapshot {
         audio_clips,
         playhead_fraction,
         total_duration_label: TimecodeMs::new(total_ms).format_smpte(30),
+        display_duration_secs: (display_ms.max(1) as f64 / 1000.0) as f32,
         playhead_timecode: session.playhead().format_smpte(30),
         ruler_ticks,
         base_track_visible: timeline.base_track.visible,

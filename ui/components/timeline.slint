@@ -71,6 +71,7 @@ export component MagneticTimeline inherits Rectangle {
     in property <bool> audio-track-locked: false;
     in-out property <float> playhead-fraction: 0.0;
     in property <string> total-duration-label: "00:00:00:00";
+    in property <float> timeline-duration-secs: 10.0;
 
     callback seek-fraction(float);
     callback clip-clicked(int);
@@ -88,8 +89,54 @@ export component MagneticTimeline inherits Rectangle {
     callback toggle-audio-locked();
 
     property <length> header-w: 144px;
+    property <length> scrollbar-h: 14px;
+    // Fixed timeline scale: 1 second always equals 16px regardless of total video length
+    property <length> px-per-sec: 16px;
+    property <int> tick-step-secs: 5;
+    property <length> tick-px: root.px-per-sec * root.tick-step-secs;
+    property <length> lane-viewport-w: Math.max(1px, root.width - root.header-w);
+    property <length> content-w: Math.max(1px, root.timeline-duration-secs * root.px-per-sec);
+    property <length> max-scroll-x: Math.max(0px, root.content-w - root.lane-viewport-w);
+    property <length> scroll-x: 0px;
+    property <length> effective-scroll-x: Math.clamp(root.scroll-x, 0px, root.max-scroll-x);
+    property <int> first-visible-tick: Math.floor(root.effective-scroll-x / root.tick-px);
+
+    // White hover skimmer needle (tracks pointer across ruler & tracks without clicking)
+    property <bool> hover-active: false;
+    property <length> hover-x: 0px;
+    property <int> hover-sec: Math.max(0, Math.floor((root.hover-x + root.effective-scroll-x) / root.px-per-sec));
+
     property <length> base-clip-y: 27px + Theme.spacing-xs + root.overlay-tracks.length * (32px + Theme.spacing-xs) + 3px;
     property <length> base-clip-h: 68px;
+
+    pure function pad2(v: int) -> string {
+        v < 10 ? "0" + v : "" + v
+    }
+
+    pure function format-ruler-sec(total-secs: int) -> string {
+        total-secs < 0 ? "00:00"
+            : total-secs >= 3600
+                ? root.pad2(total-secs / 3600) + ":" + root.pad2(Math.mod(total-secs / 60, 60)) + ":" + root.pad2(Math.mod(total-secs, 60))
+                : root.pad2(total-secs / 60) + ":" + root.pad2(Math.mod(total-secs, 60))
+    }
+
+    function apply-wheel-scroll(dx: length, dy: length) {
+        if (root.max-scroll-x > 0px) {
+            root.scroll-x = Math.clamp(root.scroll-x - dx - dy, 0px, root.max-scroll-x);
+        }
+    }
+
+    function update-hover(view-x: length) {
+        root.hover-x = Math.clamp(view-x, 0px, root.lane-viewport-w);
+        root.hover-active = true;
+    }
+
+    function seek-at-view-x(view-x: length) {
+        if (root.content-w > 1px) {
+            root.playhead-fraction = Math.clamp((view-x + root.effective-scroll-x) / root.content-w, 0.0, 1.0);
+            root.seek-fraction(root.playhead-fraction);
+        }
+    }
 
     // Interactive NLE clip lift, free drag & magnetic drop animation state
     property <bool> drag-pending: false;
@@ -119,8 +166,8 @@ export component MagneticTimeline inherits Rectangle {
         : (root.drag-target-index == root.drag-source-index)
             ? root.drag-origin-x
         : (root.drag-target-index > root.drag-source-index)
-            ? (base-lane.width * (root.base-clips[root.drag-target-index].start-fraction + root.base-clips[root.drag-target-index].width-fraction) - root.drag-slot-w)
-        : (base-lane.width * root.base-clips[root.drag-target-index].start-fraction);
+            ? (root.content-w * (root.base-clips[root.drag-target-index].start-fraction + root.base-clips[root.drag-target-index].width-fraction) - root.drag-slot-w)
+        : (root.content-w * root.base-clips[root.drag-target-index].start-fraction);
 
     drop-timer := Timer {
         interval: 165ms;
@@ -164,46 +211,69 @@ export component MagneticTimeline inherits Rectangle {
                 }
             }
 
-            // Real SMPTE timecode ticks aligned with track lanes
+            // Virtualized fixed-scale timecode ticks aligned with scrollable track lanes (O(1) for any duration)
             ruler-lane := Rectangle {
                 x: root.header-w;
                 y: 0px;
-                width: parent.width - root.header-w;
+                width: root.lane-viewport-w;
                 height: parent.height;
                 clip: true;
 
-                HorizontalLayout {
-                    padding-left: 6px;
-                    padding-right: 8px;
-                    alignment: space-between;
+                for i in 28 : Rectangle {
+                    property <int> tick-idx: root.first-visible-tick + i;
+                    property <int> tick-sec: self.tick-idx * root.tick-step-secs;
 
-                    for tick in root.ruler-ticks : VerticalLayout {
-                        alignment: end;
-                        spacing: 2px;
+                    x: self.tick-idx * root.tick-px - root.effective-scroll-x;
+                    y: 0px;
+                    width: root.tick-px;
+                    height: parent.height;
+                    background: transparent;
 
-                        Text {
-                            text: tick;
-                            color: Theme.ink-muted;
-                            font-size: 10px;
-                            font-weight: 500;
-                        }
+                    Text {
+                        x: 4px;
+                        y: 4px;
+                        text: root.format-ruler-sec(parent.tick-sec);
+                        color: Theme.ink-muted;
+                        font-size: 10px;
+                        font-weight: 500;
+                    }
 
-                        Rectangle {
-                            width: 1px;
-                            height: 5px;
-                            background: Theme.border-strong;
-                        }
+                    // Major tick mark (every 5s)
+                    Rectangle {
+                        x: 0px;
+                        y: parent.height - 6px;
+                        width: 1px;
+                        height: 6px;
+                        background: Theme.border-strong;
+                    }
+
+                    // Subtle mid-interval sub-tick (2.5s)
+                    Rectangle {
+                        x: root.tick-px / 2;
+                        y: parent.height - 3px;
+                        width: 1px;
+                        height: 3px;
+                        background: Theme.border-subtle;
                     }
                 }
 
                 ruler-touch := TouchArea {
                     mouse-cursor: pointer;
+                    changed has-hover => {
+                        if (!self.has-hover) {
+                            root.hover-active = false;
+                        }
+                    }
+                    scroll-event(ev) => {
+                        root.apply-wheel-scroll(ev.delta-x, ev.delta-y);
+                        return accept;
+                    }
                     pointer-event(ev) => {
+                        if (ev.kind == PointerEventKind.move || ev.kind == PointerEventKind.down) {
+                            root.update-hover(self.mouse-x);
+                        }
                         if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
-                            if (parent.width > 1px) {
-                                root.playhead-fraction = Math.clamp(self.mouse-x / parent.width, 0.0, 1.0);
-                                root.seek-fraction(root.playhead-fraction);
-                            }
+                            root.seek-at-view-x(self.mouse-x);
                         }
                     }
                 }
@@ -221,23 +291,42 @@ export component MagneticTimeline inherits Rectangle {
             background: Theme.canvas;
             clip: true;
 
-            // Subtle vertical timecode grid lines across all tracks
+            // Subtle vertical timecode grid lines aligned with fixed-scale ticks + background hover/scroll handler
             Rectangle {
                 x: root.header-w;
                 y: 0px;
-                width: parent.width - root.header-w;
+                width: root.lane-viewport-w;
                 height: parent.height;
+                clip: true;
 
-                HorizontalLayout {
-                    padding-left: 6px;
-                    padding-right: 8px;
-                    alignment: space-between;
+                for i in 28 : Rectangle {
+                    property <int> tick-idx: root.first-visible-tick + i;
+                    x: self.tick-idx * root.tick-px - root.effective-scroll-x;
+                    y: 0px;
+                    width: 1px;
+                    height: parent.height;
+                    background: Theme.border-subtle;
+                    opacity: 0.45;
+                }
 
-                    for tick in root.ruler-ticks : Rectangle {
-                        width: 1px;
-                        height: parent.height;
-                        background: Theme.border-subtle;
-                        opacity: 0.45;
+                tracks-bg-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    changed has-hover => {
+                        if (!self.has-hover) {
+                            root.hover-active = false;
+                        }
+                    }
+                    scroll-event(ev) => {
+                        root.apply-wheel-scroll(ev.delta-x, ev.delta-y);
+                        return accept;
+                    }
+                    pointer-event(ev) => {
+                        if (ev.kind == PointerEventKind.move || ev.kind == PointerEventKind.down) {
+                            root.update-hover(self.mouse-x);
+                        }
+                        if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
+                            root.seek-at-view-x(self.mouse-x);
+                        }
                     }
                 }
             }
@@ -304,49 +393,89 @@ export component MagneticTimeline inherits Rectangle {
                             }
                         }
 
-                        ov-lane := Rectangle {
+                        Rectangle {
                             horizontal-stretch: 1;
                             clip: true;
 
-                            ov-block := Rectangle {
-                                property <length> grab-offset-x: 0px;
-
-                                x: ov-lane.width * ov.start-fraction;
-                                y: 2px;
-                                width: Math.max(54px, ov-lane.width * ov.width-fraction);
-                                height: parent.height - 4px;
-                                border-radius: Theme.radius-sm;
-                                opacity: ov.visible ? 1.0 : 0.35;
-                                background: ov.selected ? Theme.surface-active : (ov-touch.has-hover && !ov.locked ? Theme.surface-hover : Theme.timeline-overlay);
-                                border-width: ov.selected ? 2px : Theme.border-width;
-                                border-color: ov.selected ? Theme.timeline-focus : (ov.locked ? Theme.standby : Theme.border-strong);
-
-                                Text {
-                                    x: Theme.spacing-sm;
-                                    width: parent.width - Theme.spacing-md;
-                                    text: ov.item-label;
-                                    color: Theme.ink;
-                                    font-size: 10px;
-                                    font-weight: ov.selected ? 600 : 400;
-                                    vertical-alignment: center;
-                                    overflow: elide;
+                            ov-lane-bg-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                changed has-hover => {
+                                    if (!self.has-hover) {
+                                        root.hover-active = false;
+                                    }
                                 }
+                                scroll-event(ev) => {
+                                    root.apply-wheel-scroll(ev.delta-x, ev.delta-y);
+                                    return accept;
+                                }
+                                pointer-event(ev) => {
+                                    if (ev.kind == PointerEventKind.move || ev.kind == PointerEventKind.down) {
+                                        root.update-hover(self.mouse-x);
+                                    }
+                                    if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
+                                        root.seek-at-view-x(self.mouse-x);
+                                    }
+                                }
+                            }
 
-                                ov-touch := TouchArea {
-                                    mouse-cursor: ov.locked ? default : pointer;
-                                    pointer-event(ev) => {
-                                        if (ov.locked) {
-                                            return;
+                            ov-lane := Rectangle {
+                                x: -root.effective-scroll-x;
+                                y: 0px;
+                                width: root.content-w;
+                                height: parent.height;
+
+                                ov-block := Rectangle {
+                                    property <length> grab-offset-x: 0px;
+
+                                    x: root.content-w * ov.start-fraction;
+                                    y: 2px;
+                                    width: Math.max(24px, root.content-w * ov.width-fraction);
+                                    height: parent.height - 4px;
+                                    border-radius: Theme.radius-sm;
+                                    opacity: ov.visible ? 1.0 : 0.35;
+                                    background: ov.selected ? Theme.surface-active : (ov-touch.has-hover && !ov.locked ? Theme.surface-hover : Theme.timeline-overlay);
+                                    border-width: ov.selected ? 2px : Theme.border-width;
+                                    border-color: ov.selected ? Theme.timeline-focus : (ov.locked ? Theme.standby : Theme.border-strong);
+
+                                    Text {
+                                        x: Theme.spacing-sm;
+                                        width: parent.width - Theme.spacing-md;
+                                        text: ov.item-label;
+                                        color: Theme.ink;
+                                        font-size: 10px;
+                                        font-weight: ov.selected ? 600 : 400;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    ov-touch := TouchArea {
+                                        mouse-cursor: ov.locked ? default : pointer;
+                                        changed has-hover => {
+                                            if (!self.has-hover) {
+                                                root.hover-active = false;
+                                            }
                                         }
-                                        if (ev.kind == PointerEventKind.down) {
-                                            ov-block.grab-offset-x = self.mouse-x;
-                                            root.overlay-clicked(ov.index);
-                                        } else if (ev.kind == PointerEventKind.move && self.pressed) {
-                                            if (ov-lane.width > 1px) {
-                                                root.overlay-moved(
-                                                    ov.index,
-                                                    Math.clamp((ov-block.x + self.mouse-x - ov-block.grab-offset-x) / ov-lane.width, 0.0, 1.0)
-                                                );
+                                        scroll-event(ev) => {
+                                            root.apply-wheel-scroll(ev.delta-x, ev.delta-y);
+                                            return accept;
+                                        }
+                                        pointer-event(ev) => {
+                                            if (ev.kind == PointerEventKind.move || ev.kind == PointerEventKind.down) {
+                                                root.update-hover(ov-block.x - root.effective-scroll-x + self.mouse-x);
+                                            }
+                                            if (ov.locked) {
+                                                return;
+                                            }
+                                            if (ev.kind == PointerEventKind.down) {
+                                                ov-block.grab-offset-x = self.mouse-x;
+                                                root.overlay-clicked(ov.index);
+                                            } else if (ev.kind == PointerEventKind.move && self.pressed) {
+                                                if (root.content-w > 1px) {
+                                                    root.overlay-moved(
+                                                        ov.index,
+                                                        Math.clamp((ov-block.x + self.mouse-x - ov-block.grab-offset-x) / root.content-w, 0.0, 1.0)
+                                                    );
+                                                }
                                             }
                                         }
                                     }
@@ -421,9 +550,30 @@ export component MagneticTimeline inherits Rectangle {
                             }
                         }
 
-                        base-lane := Rectangle {
+                        Rectangle {
                             horizontal-stretch: 1;
                             clip: true;
+
+                            base-lane-bg-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                changed has-hover => {
+                                    if (!self.has-hover) {
+                                        root.hover-active = false;
+                                    }
+                                }
+                                scroll-event(ev) => {
+                                    root.apply-wheel-scroll(ev.delta-x, ev.delta-y);
+                                    return accept;
+                                }
+                                pointer-event(ev) => {
+                                    if (ev.kind == PointerEventKind.move || ev.kind == PointerEventKind.down) {
+                                        root.update-hover(self.mouse-x);
+                                    }
+                                    if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
+                                        root.seek-at-view-x(self.mouse-x);
+                                    }
+                                }
+                            }
 
                             if root.base-clips.length == 0 : Text {
                                 text: "Nenhum clipe na trilha base — grave um vídeo ou adicione um arquivo .mp4";
@@ -432,6 +582,12 @@ export component MagneticTimeline inherits Rectangle {
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
+
+                            base-lane := Rectangle {
+                                x: -root.effective-scroll-x;
+                                y: 0px;
+                                width: root.content-w;
+                                height: parent.height;
 
                             // Magnetic landing slot preview shown while a clip is lifted out of the track
                             if root.drag-active || root.drag-dropping : Rectangle {
@@ -468,9 +624,9 @@ export component MagneticTimeline inherits Rectangle {
                                     : (root.drag-target-index < root.drag-source-index && clip.index >= root.drag-target-index && clip.index < root.drag-source-index) ? root.drag-slot-w
                                     : 0px;
 
-                                x: base-lane.width * clip.start-fraction + self.drag-shift-x;
+                                x: root.content-w * clip.start-fraction + self.drag-shift-x;
                                 y: 3px;
-                                width: Math.max(36px, base-lane.width * clip.width-fraction - 2px);
+                                width: Math.max(6px, root.content-w * clip.width-fraction - 2px);
                                 height: parent.height - 6px;
                                 border-radius: Theme.radius-sm;
                                 opacity: self.is-drag-source ? 0.0 : (root.base-track-visible ? 1.0 : 0.35);
@@ -561,7 +717,19 @@ export component MagneticTimeline inherits Rectangle {
                                     width: Math.max(8px, parent.width - 16px);
                                     height: parent.height;
                                     mouse-cursor: root.base-track-locked ? default : (self.pressed ? grabbing : grab);
+                                    changed has-hover => {
+                                        if (!self.has-hover) {
+                                            root.hover-active = false;
+                                        }
+                                    }
+                                    scroll-event(ev) => {
+                                        root.apply-wheel-scroll(ev.delta-x, ev.delta-y);
+                                        return accept;
+                                    }
                                     pointer-event(ev) => {
+                                        if (ev.kind == PointerEventKind.move || ev.kind == PointerEventKind.down) {
+                                            root.update-hover(clip-block.x - root.effective-scroll-x + 8px + self.mouse-x);
+                                        }
                                         if (root.base-track-locked) {
                                             return;
                                         }
@@ -580,10 +748,10 @@ export component MagneticTimeline inherits Rectangle {
                                             root.drag-target-index = clip.index;
                                             root.drag-grab-x = self.mouse-x;
                                             root.drag-grab-y = self.mouse-y;
-                                            root.drag-origin-x = base-lane.width * clip.start-fraction;
-                                            root.drag-slot-w = base-lane.width * clip.width-fraction;
+                                            root.drag-origin-x = root.content-w * clip.start-fraction;
+                                            root.drag-slot-w = root.content-w * clip.width-fraction;
                                             root.drag-clip-w = clip-block.width;
-                                            root.drag-float-x = root.header-w + root.drag-origin-x;
+                                            root.drag-float-x = root.header-w + root.drag-origin-x - root.effective-scroll-x;
                                             root.drag-float-y = root.base-clip-y;
                                             root.drag-clip-label = clip.label;
                                             root.drag-clip-duration = clip.duration-label;
@@ -598,19 +766,19 @@ export component MagneticTimeline inherits Rectangle {
                                                 }
                                             }
                                             if (root.drag-active) {
-                                                root.drag-float-x = root.header-w + root.drag-origin-x + (self.mouse-x - root.drag-grab-x);
+                                                root.drag-float-x = root.header-w + root.drag-origin-x - root.effective-scroll-x + (self.mouse-x - root.drag-grab-x);
                                                 root.drag-float-y = root.base-clip-y + (self.mouse-y - root.drag-grab-y);
-                                                if (base-lane.width > 1px) {
+                                                if (root.content-w > 1px) {
                                                     root.drag-target-index = root.resolve-drop-index(
                                                         root.drag-source-index,
-                                                        Math.clamp((root.drag-origin-x + 8px + self.mouse-x) / base-lane.width, 0.0, 1.0)
+                                                        Math.clamp((root.drag-origin-x + 8px + self.mouse-x) / root.content-w, 0.0, 1.0)
                                                     );
                                                 }
                                             }
                                         } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
                                             root.drag-pending = false;
                                             if (root.drag-active) {
-                                                root.drag-drop-x = root.header-w + root.drop-slot-x;
+                                                root.drag-drop-x = root.header-w + root.drop-slot-x - root.effective-scroll-x;
                                                 root.drag-drop-y = root.base-clip-y;
                                                 root.drag-active = false;
                                                 root.drag-dropping = true;
@@ -634,7 +802,19 @@ export component MagneticTimeline inherits Rectangle {
 
                                     left-trim := TouchArea {
                                         mouse-cursor: root.base-track-locked ? default : col-resize;
+                                        changed has-hover => {
+                                            if (!self.has-hover) {
+                                                root.hover-active = false;
+                                            }
+                                        }
+                                        scroll-event(ev) => {
+                                            root.apply-wheel-scroll(ev.delta-x, ev.delta-y);
+                                            return accept;
+                                        }
                                         pointer-event(ev) => {
+                                            if (ev.kind == PointerEventKind.move || ev.kind == PointerEventKind.down) {
+                                                root.update-hover(clip-block.x - root.effective-scroll-x + self.mouse-x);
+                                            }
                                             if (root.base-track-locked) {
                                                 return;
                                             }
@@ -642,11 +822,11 @@ export component MagneticTimeline inherits Rectangle {
                                                 clip-block.trim-left-last-x = self.mouse-x;
                                                 root.clip-clicked(clip.index);
                                             } else if (ev.kind == PointerEventKind.move && self.pressed) {
-                                                if (base-lane.width > 1px) {
+                                                if (root.content-w > 1px) {
                                                     if (Math.abs(self.mouse-x - clip-block.trim-left-last-x) >= 2px) {
                                                         root.clip-trim-start(
                                                             clip.index,
-                                                            (self.mouse-x - clip-block.trim-left-last-x) / base-lane.width
+                                                            (self.mouse-x - clip-block.trim-left-last-x) / root.content-w
                                                         );
                                                         clip-block.trim-left-last-x = self.mouse-x;
                                                     }
@@ -667,7 +847,19 @@ export component MagneticTimeline inherits Rectangle {
 
                                     right-trim := TouchArea {
                                         mouse-cursor: root.base-track-locked ? default : col-resize;
+                                        changed has-hover => {
+                                            if (!self.has-hover) {
+                                                root.hover-active = false;
+                                            }
+                                        }
+                                        scroll-event(ev) => {
+                                            root.apply-wheel-scroll(ev.delta-x, ev.delta-y);
+                                            return accept;
+                                        }
                                         pointer-event(ev) => {
+                                            if (ev.kind == PointerEventKind.move || ev.kind == PointerEventKind.down) {
+                                                root.update-hover(clip-block.x - root.effective-scroll-x + (clip-block.width - 8px) + self.mouse-x);
+                                            }
                                             if (root.base-track-locked) {
                                                 return;
                                             }
@@ -675,11 +867,11 @@ export component MagneticTimeline inherits Rectangle {
                                                 clip-block.trim-right-grab-x = self.mouse-x;
                                                 root.clip-clicked(clip.index);
                                             } else if (ev.kind == PointerEventKind.move && self.pressed) {
-                                                if (base-lane.width > 1px) {
+                                                if (root.content-w > 1px) {
                                                     if (Math.abs(self.mouse-x - clip-block.trim-right-grab-x) >= 2px) {
                                                         root.clip-trim-end(
                                                             clip.index,
-                                                            (self.mouse-x - clip-block.trim-right-grab-x) / base-lane.width
+                                                            (self.mouse-x - clip-block.trim-right-grab-x) / root.content-w
                                                         );
                                                     }
                                                 }
@@ -687,6 +879,7 @@ export component MagneticTimeline inherits Rectangle {
                                         }
                                     }
                                 }
+                            }
                             }
                         }
                     }
@@ -740,51 +933,79 @@ export component MagneticTimeline inherits Rectangle {
                             horizontal-stretch: 1;
                             clip: true;
 
-                            for audio in root.audio-clips : Rectangle {
-                                x: parent.width * audio.start-fraction;
-                                y: 3px;
-                                width: Math.max(24px, parent.width * audio.width-fraction);
-                                height: parent.height - 6px;
-                                border-radius: Theme.radius-sm;
-                                background: Theme.timeline-audio;
-                                border-width: Theme.border-width;
-                                border-color: audio.muted ? Theme.rec : (root.audio-track-locked ? Theme.standby : Theme.border-strong);
+                            audio-lane-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                changed has-hover => {
+                                    if (!self.has-hover) {
+                                        root.hover-active = false;
+                                    }
+                                }
+                                scroll-event(ev) => {
+                                    root.apply-wheel-scroll(ev.delta-x, ev.delta-y);
+                                    return accept;
+                                }
+                                pointer-event(ev) => {
+                                    if (ev.kind == PointerEventKind.move || ev.kind == PointerEventKind.down) {
+                                        root.update-hover(self.mouse-x);
+                                    }
+                                    if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
+                                        root.seek-at-view-x(self.mouse-x);
+                                    }
+                                }
+                            }
 
-                                HorizontalLayout {
-                                    padding-left: Theme.spacing-sm;
-                                    padding-right: Theme.spacing-sm;
-                                    spacing: Theme.spacing-xs;
-                                    alignment: space-between;
+                            Rectangle {
+                                x: -root.effective-scroll-x;
+                                y: 0px;
+                                width: root.content-w;
+                                height: parent.height;
+
+                                for audio in root.audio-clips : Rectangle {
+                                    x: root.content-w * audio.start-fraction;
+                                    y: 3px;
+                                    width: Math.max(24px, root.content-w * audio.width-fraction);
+                                    height: parent.height - 6px;
+                                    border-radius: Theme.radius-sm;
+                                    background: Theme.timeline-audio;
+                                    border-width: Theme.border-width;
+                                    border-color: audio.muted ? Theme.rec : (root.audio-track-locked ? Theme.standby : Theme.border-strong);
 
                                     HorizontalLayout {
-                                        spacing: 5px;
-                                        alignment: start;
+                                        padding-left: Theme.spacing-sm;
+                                        padding-right: Theme.spacing-sm;
+                                        spacing: Theme.spacing-xs;
+                                        alignment: space-between;
 
-                                        if audio.is-voiceover : VerticalLayout {
-                                            alignment: center;
-                                            Image {
-                                                width: 11px;
-                                                height: 11px;
-                                                source: @image-url("../icons/mic.svg");
-                                                image-fit: contain;
-                                                colorize: Theme.ink;
+                                        HorizontalLayout {
+                                            spacing: 5px;
+                                            alignment: start;
+
+                                            if audio.is-voiceover : VerticalLayout {
+                                                alignment: center;
+                                                Image {
+                                                    width: 11px;
+                                                    height: 11px;
+                                                    source: @image-url("../icons/mic.svg");
+                                                    image-fit: contain;
+                                                    colorize: Theme.ink;
+                                                }
+                                            }
+
+                                            Text {
+                                                text: audio.label;
+                                                color: Theme.ink;
+                                                font-size: 10px;
+                                                vertical-alignment: center;
+                                                overflow: elide;
                                             }
                                         }
 
                                         Text {
-                                            text: audio.label;
-                                            color: Theme.ink;
+                                            text: audio.duration-label;
+                                            color: Theme.ink-muted;
                                             font-size: 10px;
                                             vertical-alignment: center;
-                                            overflow: elide;
                                         }
-                                    }
-
-                                    Text {
-                                        text: audio.duration-label;
-                                        color: Theme.ink-muted;
-                                        font-size: 10px;
-                                        vertical-alignment: center;
                                     }
                                 }
                             }
@@ -793,57 +1014,209 @@ export component MagneticTimeline inherits Rectangle {
                 }
             }
         }
-    }
 
-    // Full-Height Playhead / Agulha (top ruler all the way to bottom edge) + Attached Split Button
-    playhead-overlay := Rectangle {
-        x: root.header-w + (parent.width - root.header-w) * root.playhead-fraction - 12px;
-        y: 0px;
-        width: 24px;
-        height: parent.height;
-        background: transparent;
-
-        // Top ruler cap
+        // Bottom Horizontal Scrollbar (always keeps fixed timeline scale navigable for 3h+ projects)
         Rectangle {
-            x: 7px;
-            y: 0px;
-            width: 10px;
-            height: 10px;
-            border-radius: 2px;
-            background: Theme.timeline-focus;
+            height: Theme.border-width;
+            background: Theme.border-subtle;
         }
 
-        // Continuous vertical playhead line from top to very bottom
         Rectangle {
-            x: 11px;
-            y: 8px;
-            width: 2px;
-            height: parent.height - 8px;
-            background: Theme.timeline-focus;
-        }
+            height: root.scrollbar-h;
+            background: Theme.surface;
 
-        // Attached Quick-Split Button mounted directly on the playhead (RF05)
-        if root.base-clips.length > 0 && !root.base-track-locked : Rectangle {
-            x: 0px;
-            y: 28px;
-            width: 24px;
-            height: 22px;
-            border-radius: Theme.radius-sm;
-            background: split-head-touch.has-hover ? Theme.timeline-focus : Theme.surface-elevated;
-            border-width: Theme.border-width;
-            border-color: split-head-touch.has-hover ? Theme.timeline-focus : Theme.border-strong;
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: root.header-w;
+                height: parent.height;
+                background: Theme.surface;
 
-            Image {
-                width: 12px;
-                height: 12px;
-                source: @image-url("../icons/scissors.svg");
-                image-fit: contain;
-                colorize: split-head-touch.has-hover ? Theme.accent-ink : Theme.ink;
+                Rectangle {
+                    x: parent.width - Theme.border-width;
+                    width: Theme.border-width;
+                    height: parent.height;
+                    background: Theme.border-subtle;
+                }
             }
 
-            split-head-touch := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.split-clicked(); }
+            hscroll-track := Rectangle {
+                property <length> thumb-w: root.max-scroll-x <= 0px
+                    ? parent.width - root.header-w - 8px
+                    : Math.max(36px, (parent.width - root.header-w - 8px) * (root.lane-viewport-w / Math.max(root.lane-viewport-w, root.content-w)));
+                property <length> track-travel: Math.max(0px, (parent.width - root.header-w - 8px) - self.thumb-w);
+                property <length> thumb-x: root.max-scroll-x <= 0px
+                    ? 4px
+                    : 4px + self.track-travel * (root.effective-scroll-x / root.max-scroll-x);
+                property <length> grab-offset-x: 0px;
+                property <bool> dragging-thumb: false;
+
+                x: root.header-w;
+                y: 0px;
+                width: root.lane-viewport-w;
+                height: parent.height;
+                background: Theme.code-bg;
+
+                Rectangle {
+                    x: parent.thumb-x;
+                    y: 3px;
+                    width: parent.thumb-w;
+                    height: parent.height - 6px;
+                    border-radius: 4px;
+                    background: root.max-scroll-x <= 0px
+                        ? Theme.surface-elevated
+                        : (hscroll-touch.pressed ? Theme.ink-muted : (hscroll-touch.has-hover ? Theme.border-strong : Theme.surface-active));
+                }
+
+                hscroll-touch := TouchArea {
+                    mouse-cursor: root.max-scroll-x > 0px ? pointer : default;
+                    scroll-event(ev) => {
+                        root.apply-wheel-scroll(ev.delta-x, ev.delta-y);
+                        return accept;
+                    }
+                    pointer-event(ev) => {
+                        if (root.max-scroll-x <= 0px || hscroll-track.track-travel <= 0px) {
+                            return;
+                        }
+                        if (ev.kind == PointerEventKind.down) {
+                            if (self.mouse-x >= hscroll-track.thumb-x && self.mouse-x <= hscroll-track.thumb-x + hscroll-track.thumb-w) {
+                                hscroll-track.grab-offset-x = self.mouse-x - hscroll-track.thumb-x;
+                                hscroll-track.dragging-thumb = true;
+                            } else {
+                                hscroll-track.grab-offset-x = hscroll-track.thumb-w / 2;
+                                hscroll-track.dragging-thumb = true;
+                                root.scroll-x = Math.clamp(
+                                    ((self.mouse-x - 4px - hscroll-track.grab-offset-x) / hscroll-track.track-travel) * root.max-scroll-x,
+                                    0px,
+                                    root.max-scroll-x
+                                );
+                            }
+                        } else if (ev.kind == PointerEventKind.move && self.pressed && hscroll-track.dragging-thumb) {
+                            root.scroll-x = Math.clamp(
+                                ((self.mouse-x - 4px - hscroll-track.grab-offset-x) / hscroll-track.track-travel) * root.max-scroll-x,
+                                0px,
+                                root.max-scroll-x
+                            );
+                        } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                            hscroll-track.dragging-thumb = false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Clipped overlay container above lanes so needles never bleed over left track headers
+    Rectangle {
+        x: root.header-w;
+        y: 0px;
+        width: root.lane-viewport-w;
+        height: parent.height - root.scrollbar-h - Theme.border-width;
+        clip: true;
+        background: transparent;
+
+        // White Hover Skimmer Needle (visual feedback of where clicking will place the playhead)
+        if root.hover-active && !root.drag-active && !root.drag-dropping : Rectangle {
+            x: root.hover-x - 1px;
+            y: 0px;
+            width: 2px;
+            height: parent.height;
+            background: transparent;
+
+            // Crisp top white cap on the ruler
+            Rectangle {
+                x: -2px;
+                y: 0px;
+                width: 6px;
+                height: 6px;
+                border-radius: 1px;
+                background: Theme.accent-hover;
+                opacity: 0.9;
+            }
+
+            // Full-height white hover guide line
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                width: 1px;
+                height: parent.height;
+                background: Theme.accent-hover;
+                opacity: 0.8;
+            }
+        }
+
+        // Hover timecode badge anchored on top ruler next to the white hover needle
+        if root.hover-active && !root.drag-active && !root.drag-dropping : Rectangle {
+            x: Math.clamp(root.hover-x + 6px, 4px, Math.max(4px, parent.width - 56px));
+            y: 3px;
+            width: 50px;
+            height: 18px;
+            border-radius: 3px;
+            background: Theme.surface-elevated;
+            border-width: 1px;
+            border-color: Theme.accent-hover;
+            opacity: 0.92;
+
+            Text {
+                text: root.format-ruler-sec(root.hover-sec);
+                color: Theme.accent-hover;
+                font-size: 9px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        // Full-Height Active Playhead / Agulha (top ruler all the way to bottom edge) + Attached Split Button
+        playhead-overlay := Rectangle {
+            x: root.content-w * root.playhead-fraction - root.effective-scroll-x - 12px;
+            y: 0px;
+            width: 24px;
+            height: parent.height;
+            background: transparent;
+
+            // Top ruler cap
+            Rectangle {
+                x: 7px;
+                y: 0px;
+                width: 10px;
+                height: 10px;
+                border-radius: 2px;
+                background: Theme.timeline-focus;
+            }
+
+            // Continuous vertical playhead line from top to very bottom
+            Rectangle {
+                x: 11px;
+                y: 8px;
+                width: 2px;
+                height: parent.height - 8px;
+                background: Theme.timeline-focus;
+            }
+
+            // Attached Quick-Split Button mounted directly on the playhead (RF05)
+            if root.base-clips.length > 0 && !root.base-track-locked : Rectangle {
+                x: 0px;
+                y: 28px;
+                width: 24px;
+                height: 22px;
+                border-radius: Theme.radius-sm;
+                background: split-head-touch.has-hover ? Theme.timeline-focus : Theme.surface-elevated;
+                border-width: Theme.border-width;
+                border-color: split-head-touch.has-hover ? Theme.timeline-focus : Theme.border-strong;
+
+                Image {
+                    width: 12px;
+                    height: 12px;
+                    source: @image-url("../icons/scissors.svg");
+                    image-fit: contain;
+                    colorize: split-head-touch.has-hover ? Theme.accent-ink : Theme.ink;
+                }
+
+                split-head-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.split-clicked(); }
+                }
             }
         }
     }

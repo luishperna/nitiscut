@@ -244,6 +244,7 @@ pub fn apply_timeline_snapshot(window: &MainWindow, snap: &TimelineSnapshot) {
     window.set_audio_track_locked(snap.audio_track_locked);
     window.set_playhead_fraction(snap.playhead_fraction);
     window.set_total_duration_label(SharedString::from(snap.total_duration_label.as_str()));
+    window.set_timeline_duration_secs(snap.display_duration_secs);
     window.set_timecode(SharedString::from(snap.playhead_timecode.as_str()));
 }
 

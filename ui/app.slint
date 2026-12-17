@@ -82,6 +82,7 @@ export component MainWindow inherits Window {
     in-out property <bool> audio-track-locked: false;
     in-out property <float> playhead-fraction: 0.0;
     in-out property <string> total-duration-label: "00:00:00:00";
+    in-out property <float> timeline-duration-secs: 10.0;
     in-out property <int> selected-count: 0;
     in-out property <string> clip-speed-label: "1.0x";
     in-out property <float> clip-speed-value: 1.0;
@@ -359,6 +360,7 @@ export component MainWindow inherits Window {
                             audio-track-locked: root.audio-track-locked;
                             playhead-fraction <=> root.playhead-fraction;
                             total-duration-label: root.total-duration-label;
+                            timeline-duration-secs: root.timeline-duration-secs;
 
                             seek-fraction(frac) => { root.seek-fraction(frac); }
                             clip-clicked(idx) => { root.clip-clicked(idx); }
