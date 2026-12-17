@@ -227,6 +227,41 @@ impl VideoClip {
         Ok((left, right))
     }
 
+    /// Attempts to merge 2 or more contiguous segments from the exact same `.mp4` source file
+    /// with identical clip properties into a single [`VideoClip`] without re-encoding.
+    #[must_use]
+    pub fn try_merge_contiguous(clips: &[&Self]) -> Option<Self> {
+        let first = *clips.first()?;
+        let last = *clips.last()?;
+        if clips.len() < 2 {
+            return None;
+        }
+        for pair in clips.windows(2) {
+            let a = pair[0];
+            let b = pair[1];
+            if a.source_path != b.source_path
+                || a.out_ms != b.in_ms
+                || a.speed != b.speed
+                || a.crop != b.crop
+                || a.volume != b.volume
+                || a.muted != b.muted
+            {
+                return None;
+            }
+        }
+        Some(Self {
+            id: ClipId::new(),
+            source_path: first.source_path.clone(),
+            in_ms: first.in_ms,
+            out_ms: last.out_ms,
+            source_duration_ms: first.source_duration_ms.max(last.source_duration_ms),
+            speed: first.speed,
+            crop: first.crop,
+            volume: first.volume,
+            muted: first.muted,
+        })
+    }
+
     /// Returns `true` if exporting this clip requires re-encoding via `filter_complex`
     /// instead of lossless `-c copy`.
     #[must_use]
@@ -338,6 +373,25 @@ impl MagneticTrack {
             .position(|c| c.id == id)
             .ok_or(DomainError::ClipNotFound(id))?;
         Ok(self.clips.remove(pos))
+    }
+
+    /// Replaces all clips matching `ids` with a single `replacement` clip inserted at the
+    /// position of the first matched clip, closing gaps magnetically (RF01).
+    pub fn replace_clips_with(
+        &mut self,
+        ids: &[ClipId],
+        replacement: VideoClip,
+    ) -> Result<ClipId, DomainError> {
+        let first_pos = self
+            .clips
+            .iter()
+            .position(|c| ids.contains(&c.id))
+            .ok_or_else(|| DomainError::ClipNotFound(ids.first().copied().unwrap_or_default()))?;
+        self.clips.retain(|c| !ids.contains(&c.id));
+        let new_id = replacement.id;
+        let insert_at = first_pos.min(self.clips.len());
+        self.clips.insert(insert_at, replacement);
+        Ok(new_id)
     }
 
     /// Removes multiple clips by ID in batch, closing all gaps magnetically (RF01, RF04).
