@@ -977,11 +977,14 @@ impl Timeline {
     /// (`-c copy`) without invoking `filter_complex`.
     #[must_use]
     pub fn can_export_with_stream_copy(&self, preset: &ExportPreset) -> bool {
-        if self.base_track.is_empty() {
+        if self.base_track.is_empty() || !self.base_track.visible {
             return false;
         }
-        let has_overlays = self.overlay_layers.iter().any(|l| !l.is_empty());
-        if has_overlays || !self.audio_track.is_empty() {
+        let has_visible_overlays = self
+            .overlay_layers
+            .iter()
+            .any(|l| l.visible && !l.is_empty());
+        if has_visible_overlays || !self.audio_track.is_empty() {
             return false;
         }
         self.base_track
