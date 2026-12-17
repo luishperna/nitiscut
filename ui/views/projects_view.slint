@@ -551,31 +551,6 @@ export component ProjectsView inherits Rectangle {
                                     image-fit: contain;
                                     colorize: card-touch.has-hover ? Theme.ink-muted : Theme.ink-subtle;
                                 }
-
-                                // Subtle clips & duration badge in bottom-right corner
-                                if proj.clips-label != "" : Rectangle {
-                                    x: parent.width - self.width - 8px;
-                                    y: parent.height - self.height - 8px;
-                                    height: 20px;
-                                    border-radius: Theme.radius-sm;
-                                    background: Theme.canvas;
-                                    opacity: 0.88;
-                                    border-width: Theme.border-width;
-                                    border-color: Theme.border-subtle;
-
-                                    HorizontalLayout {
-                                        padding-left: 7px;
-                                        padding-right: 7px;
-                                        alignment: center;
-                                        Text {
-                                            text: proj.clips-label;
-                                            color: Theme.ink;
-                                            font-size: 10px;
-                                            font-weight: 600;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-                                }
                             }
 
                             // Clean Metadata Footer (Title + ⋯ Menu Button on the same row)
