@@ -102,7 +102,7 @@ export component Viewport inherits Rectangle {
     vertical-stretch: 1;
 
     VerticalLayout {
-        padding: Theme.spacing-md;
+        padding: Theme.spacing-sm;
         spacing: Theme.spacing-sm;
 
         // Top technical telemetry bar (Record mode only; Edit mode already shows timecode below)
@@ -195,14 +195,23 @@ export component Viewport inherits Rectangle {
             }
         }
 
-        // Main wide preview stage
-        stage := Rectangle {
+        // Unified Preview Card (Video Stage + Seamless Bottom Player Bar)
+        Rectangle {
             vertical-stretch: 1;
             border-radius: Theme.radius-md;
             background: Theme.code-bg;
             border-width: Theme.border-width;
             border-color: Theme.border-subtle;
             clip: true;
+
+            VerticalLayout {
+                spacing: 0px;
+
+                // Main wide preview stage
+                stage := Rectangle {
+                    vertical-stretch: 1;
+                    background: Theme.code-bg;
+                    clip: true;
 
             // RECORD MODE (1): Live camera preview
             if root.active-mode == 1 && root.has-camera-frame : Image {
@@ -241,6 +250,13 @@ export component Viewport inherits Rectangle {
                     && !root.has-selected-overlay
                     && root.has-editor-frame
                     && root.base-track-visible;
+                property <float> src-aspect: Math.max(1.0, root.editor-frame.width) / Math.max(1.0, root.editor-frame.height);
+                property <length> cover-w: Math.max(self.width, self.height * self.src-aspect);
+                property <length> cover-h: self.cover-w / self.src-aspect;
+                property <length> vid-w: self.cover-w * root.editor-zoom;
+                property <length> vid-h: self.cover-h * root.editor-zoom;
+                property <length> vid-x: (self.width - self.vid-w) / 2 + root.editor-pan-x * self.width;
+                property <length> vid-y: (self.height - self.vid-h) / 2 + root.editor-pan-y * self.height;
 
                 visible: root.active-mode == 2 && (root.has-editor-frame || root.viewport-overlays.length > 0);
                 x: (stage.width - self.width) / 2;
@@ -248,8 +264,8 @@ export component Viewport inherits Rectangle {
                 width: self.fitted-w;
                 height: self.fitted-h;
                 background: Theme.canvas;
-                border-width: self.clip-selected-active ? 2px : (root.editor-aspect-vertical ? Theme.border-width : 0px);
-                border-color: self.clip-selected-active ? Theme.timeline-focus : Theme.border-strong;
+                border-width: root.editor-aspect-vertical ? Theme.border-width : 0px;
+                border-color: Theme.border-strong;
                 clip: true;
 
                 animate width, height {
@@ -259,14 +275,10 @@ export component Viewport inherits Rectangle {
 
                 // Recorded or imported video preview ONLY (GPU-accelerated zoom & free pan over black canvas)
                 if root.has-editor-frame && root.base-track-visible : Image {
-                    property <float> src-aspect: Math.max(1.0, root.editor-frame.width) / Math.max(1.0, root.editor-frame.height);
-                    property <length> cover-w: Math.max(preview-canvas.width, preview-canvas.height * self.src-aspect);
-                    property <length> cover-h: self.cover-w / self.src-aspect;
-
-                    width: self.cover-w * root.editor-zoom;
-                    height: self.cover-h * root.editor-zoom;
-                    x: (preview-canvas.width - self.width) / 2 + root.editor-pan-x * preview-canvas.width;
-                    y: (preview-canvas.height - self.height) / 2 + root.editor-pan-y * preview-canvas.height;
+                    width: preview-canvas.vid-w;
+                    height: preview-canvas.vid-h;
+                    x: preview-canvas.vid-x;
+                    y: preview-canvas.vid-y;
                     source: root.editor-frame;
                     image-fit: fill;
                 }
@@ -318,147 +330,10 @@ export component Viewport inherits Rectangle {
                     }
                 }
 
-                // 4 Corner Resize Handles for selected base video take (drag outward/inward to zoom within aspect ratio)
-                if preview-canvas.clip-selected-active : Rectangle {
-                    x: 2px;
-                    y: 2px;
-                    width: 11px;
-                    height: 11px;
-                    border-radius: 2px;
-                    background: Theme.accent;
-                    border-width: 1.5px;
-                    border-color: Theme.timeline-focus;
-
-                    TouchArea {
-                        mouse-cursor: nwse-resize;
-                        pointer-event(ev) => {
-                            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
-                                root.clip-resize-start-x = self.mouse-x;
-                                root.clip-resize-start-y = self.mouse-y;
-                                root.clip-resize-start-zoom = root.editor-zoom;
-                                root.resizing-clip = true;
-                                root.begin-edit-gesture();
-                            } else if (ev.kind == PointerEventKind.move && self.pressed) {
-                                root.clip-zoom-changed(Math.clamp(
-                                    root.clip-resize-start-zoom
-                                        + ((-(self.mouse-x - root.clip-resize-start-x) - (self.mouse-y - root.clip-resize-start-y)) / 180px),
-                                    1.0,
-                                    4.0
-                                ));
-                            } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
-                                root.resizing-clip = false;
-                                root.end-edit-gesture();
-                            }
-                        }
-                    }
-                }
-
-                if preview-canvas.clip-selected-active : Rectangle {
-                    x: parent.width - 13px;
-                    y: 2px;
-                    width: 11px;
-                    height: 11px;
-                    border-radius: 2px;
-                    background: Theme.accent;
-                    border-width: 1.5px;
-                    border-color: Theme.timeline-focus;
-
-                    TouchArea {
-                        mouse-cursor: nesw-resize;
-                        pointer-event(ev) => {
-                            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
-                                root.clip-resize-start-x = self.mouse-x;
-                                root.clip-resize-start-y = self.mouse-y;
-                                root.clip-resize-start-zoom = root.editor-zoom;
-                                root.resizing-clip = true;
-                                root.begin-edit-gesture();
-                            } else if (ev.kind == PointerEventKind.move && self.pressed) {
-                                root.clip-zoom-changed(Math.clamp(
-                                    root.clip-resize-start-zoom
-                                        + (((self.mouse-x - root.clip-resize-start-x) - (self.mouse-y - root.clip-resize-start-y)) / 180px),
-                                    1.0,
-                                    4.0
-                                ));
-                            } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
-                                root.resizing-clip = false;
-                                root.end-edit-gesture();
-                            }
-                        }
-                    }
-                }
-
-                if preview-canvas.clip-selected-active : Rectangle {
-                    x: 2px;
-                    y: parent.height - 13px;
-                    width: 11px;
-                    height: 11px;
-                    border-radius: 2px;
-                    background: Theme.accent;
-                    border-width: 1.5px;
-                    border-color: Theme.timeline-focus;
-
-                    TouchArea {
-                        mouse-cursor: nesw-resize;
-                        pointer-event(ev) => {
-                            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
-                                root.clip-resize-start-x = self.mouse-x;
-                                root.clip-resize-start-y = self.mouse-y;
-                                root.clip-resize-start-zoom = root.editor-zoom;
-                                root.resizing-clip = true;
-                                root.begin-edit-gesture();
-                            } else if (ev.kind == PointerEventKind.move && self.pressed) {
-                                root.clip-zoom-changed(Math.clamp(
-                                    root.clip-resize-start-zoom
-                                        + ((-(self.mouse-x - root.clip-resize-start-x) + (self.mouse-y - root.clip-resize-start-y)) / 180px),
-                                    1.0,
-                                    4.0
-                                ));
-                            } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
-                                root.resizing-clip = false;
-                                root.end-edit-gesture();
-                            }
-                        }
-                    }
-                }
-
-                if preview-canvas.clip-selected-active : Rectangle {
-                    x: parent.width - 13px;
-                    y: parent.height - 13px;
-                    width: 11px;
-                    height: 11px;
-                    border-radius: 2px;
-                    background: Theme.accent;
-                    border-width: 1.5px;
-                    border-color: Theme.timeline-focus;
-
-                    TouchArea {
-                        mouse-cursor: nwse-resize;
-                        pointer-event(ev) => {
-                            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
-                                root.clip-resize-start-x = self.mouse-x;
-                                root.clip-resize-start-y = self.mouse-y;
-                                root.clip-resize-start-zoom = root.editor-zoom;
-                                root.resizing-clip = true;
-                                root.begin-edit-gesture();
-                            } else if (ev.kind == PointerEventKind.move && self.pressed) {
-                                root.clip-zoom-changed(Math.clamp(
-                                    root.clip-resize-start-zoom
-                                        + (((self.mouse-x - root.clip-resize-start-x) + (self.mouse-y - root.clip-resize-start-y)) / 180px),
-                                    1.0,
-                                    4.0
-                                ));
-                            } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
-                                root.resizing-clip = false;
-                                root.end-edit-gesture();
-                            }
-                        }
-                    }
-                }
-
                 // Live Zoom Feedback Badge while resizing video take
                 if root.resizing-clip : Rectangle {
-                    x: 18px;
-                    y: 12px;
+                    x: 10px;
+                    y: 10px;
                     height: 22px;
                     border-radius: Theme.radius-sm;
                     background: Theme.canvas.transparentize(0.18);
@@ -729,6 +604,171 @@ export component Viewport inherits Rectangle {
                 }
             }
 
+            // Unclipped Video Selection Bounding Box (highlights the ACTUAL video bounds, extending outside the crop frame!)
+            if root.active-mode == 2 && preview-canvas.clip-selected-active : video-selection-box := Rectangle {
+                x: preview-canvas.x + preview-canvas.vid-x;
+                y: preview-canvas.y + preview-canvas.vid-y;
+                width: preview-canvas.vid-w;
+                height: preview-canvas.vid-h;
+                background: transparent;
+                border-width: 1.5px;
+                border-color: Theme.timeline-focus;
+
+                // Subtle 4 edge midpoint markers
+                Rectangle { x: parent.width / 2 - 4px; y: -4px; width: 8px; height: 8px; border-radius: 1.5px; background: Theme.timeline-focus; }
+                Rectangle { x: parent.width / 2 - 4px; y: parent.height - 4px; width: 8px; height: 8px; border-radius: 1.5px; background: Theme.timeline-focus; }
+                Rectangle { x: -4px; y: parent.height / 2 - 4px; width: 8px; height: 8px; border-radius: 1.5px; background: Theme.timeline-focus; }
+                Rectangle { x: parent.width - 4px; y: parent.height / 2 - 4px; width: 8px; height: 8px; border-radius: 1.5px; background: Theme.timeline-focus; }
+
+                // Top-Left Corner Resize Handle
+                Rectangle {
+                    x: -5px;
+                    y: -5px;
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 2px;
+                    background: Theme.accent;
+                    border-width: 1.5px;
+                    border-color: Theme.timeline-focus;
+
+                    TouchArea {
+                        property <length> anchor-x: 0px;
+                        property <length> anchor-y: 0px;
+                        mouse-cursor: nwse-resize;
+                        pointer-event(ev) => {
+                            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                self.anchor-x = self.mouse-x;
+                                self.anchor-y = self.mouse-y;
+                                root.resizing-clip = true;
+                                root.begin-edit-gesture();
+                            } else if (ev.kind == PointerEventKind.move && self.pressed) {
+                                if (Math.abs(self.mouse-x - self.anchor-x) >= 1px || Math.abs(self.mouse-y - self.anchor-y) >= 1px) {
+                                    root.clip-zoom-changed(Math.clamp(
+                                        root.editor-zoom + ((-(self.mouse-x - self.anchor-x) - (self.mouse-y - self.anchor-y)) / 220px),
+                                        1.0,
+                                        4.0
+                                    ));
+                                }
+                            } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                root.resizing-clip = false;
+                                root.end-edit-gesture();
+                            }
+                        }
+                    }
+                }
+
+                // Top-Right Corner Resize Handle
+                Rectangle {
+                    x: parent.width - 5px;
+                    y: -5px;
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 2px;
+                    background: Theme.accent;
+                    border-width: 1.5px;
+                    border-color: Theme.timeline-focus;
+
+                    TouchArea {
+                        property <length> anchor-x: 0px;
+                        property <length> anchor-y: 0px;
+                        mouse-cursor: nesw-resize;
+                        pointer-event(ev) => {
+                            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                self.anchor-x = self.mouse-x;
+                                self.anchor-y = self.mouse-y;
+                                root.resizing-clip = true;
+                                root.begin-edit-gesture();
+                            } else if (ev.kind == PointerEventKind.move && self.pressed) {
+                                if (Math.abs(self.mouse-x - self.anchor-x) >= 1px || Math.abs(self.mouse-y - self.anchor-y) >= 1px) {
+                                    root.clip-zoom-changed(Math.clamp(
+                                        root.editor-zoom + (((self.mouse-x - self.anchor-x) - (self.mouse-y - self.anchor-y)) / 220px),
+                                        1.0,
+                                        4.0
+                                    ));
+                                }
+                            } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                root.resizing-clip = false;
+                                root.end-edit-gesture();
+                            }
+                        }
+                    }
+                }
+
+                // Bottom-Left Corner Resize Handle
+                Rectangle {
+                    x: -5px;
+                    y: parent.height - 5px;
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 2px;
+                    background: Theme.accent;
+                    border-width: 1.5px;
+                    border-color: Theme.timeline-focus;
+
+                    TouchArea {
+                        property <length> anchor-x: 0px;
+                        property <length> anchor-y: 0px;
+                        mouse-cursor: nesw-resize;
+                        pointer-event(ev) => {
+                            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                self.anchor-x = self.mouse-x;
+                                self.anchor-y = self.mouse-y;
+                                root.resizing-clip = true;
+                                root.begin-edit-gesture();
+                            } else if (ev.kind == PointerEventKind.move && self.pressed) {
+                                if (Math.abs(self.mouse-x - self.anchor-x) >= 1px || Math.abs(self.mouse-y - self.anchor-y) >= 1px) {
+                                    root.clip-zoom-changed(Math.clamp(
+                                        root.editor-zoom + ((-(self.mouse-x - self.anchor-x) + (self.mouse-y - self.anchor-y)) / 220px),
+                                        1.0,
+                                        4.0
+                                    ));
+                                }
+                            } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                root.resizing-clip = false;
+                                root.end-edit-gesture();
+                            }
+                        }
+                    }
+                }
+
+                // Bottom-Right Corner Resize Handle
+                Rectangle {
+                    x: parent.width - 5px;
+                    y: parent.height - 5px;
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 2px;
+                    background: Theme.accent;
+                    border-width: 1.5px;
+                    border-color: Theme.timeline-focus;
+
+                    TouchArea {
+                        property <length> anchor-x: 0px;
+                        property <length> anchor-y: 0px;
+                        mouse-cursor: nwse-resize;
+                        pointer-event(ev) => {
+                            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                self.anchor-x = self.mouse-x;
+                                self.anchor-y = self.mouse-y;
+                                root.resizing-clip = true;
+                                root.begin-edit-gesture();
+                            } else if (ev.kind == PointerEventKind.move && self.pressed) {
+                                if (Math.abs(self.mouse-x - self.anchor-x) >= 1px || Math.abs(self.mouse-y - self.anchor-y) >= 1px) {
+                                    root.clip-zoom-changed(Math.clamp(
+                                        root.editor-zoom + (((self.mouse-x - self.anchor-x) + (self.mouse-y - self.anchor-y)) / 220px),
+                                        1.0,
+                                        4.0
+                                    ));
+                                }
+                            } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                root.resizing-clip = false;
+                                root.end-edit-gesture();
+                            }
+                        }
+                    }
+                }
+            }
+
             if root.active-mode == 2 && !root.has-editor-frame : VerticalLayout {
                 alignment: center;
                 spacing: Theme.spacing-md;
@@ -792,11 +832,17 @@ export component Viewport inherits Rectangle {
             }
         }
 
-        // Edit Mode Player Bar (compact 30px height, centered 5-button transport + right-aligned orientation & fullscreen)
+        // Subtle hairline divider between video stage and seamless player bar
         if root.active-mode == 2 : Rectangle {
-            height: 30px;
+            height: Theme.border-width;
+            background: Theme.border-subtle;
+        }
+
+        // Edit Mode Player Bar (seamless Theme.code-bg, compact 28px height)
+        if root.active-mode == 2 : Rectangle {
+            height: 28px;
             min-width: 0px;
-            background: transparent;
+            background: Theme.code-bg;
 
             // Exact Center: Editable Timecode | |<  <|  ▶  |>  >| | Total Duration
             HorizontalLayout {
@@ -809,10 +855,10 @@ export component Viewport inherits Rectangle {
                     alignment: center;
 
                     tc-box := Rectangle {
-                        width: 84px;
-                        height: 24px;
+                        width: 82px;
+                        height: 22px;
                         border-radius: Theme.radius-sm;
-                        background: Theme.code-bg;
+                        background: Theme.canvas;
                         border-width: Theme.border-width;
                         border-color: root.editing-timecode
                             ? Theme.timeline-focus
@@ -891,9 +937,9 @@ export component Viewport inherits Rectangle {
                         alignment: center;
                         IconButton {
                             icon: @image-url("../icons/skip-back.svg");
-                            icon-size: 14px;
-                            width: 26px;
-                            height: 26px;
+                            icon-size: 13px;
+                            width: 24px;
+                            height: 24px;
                             enabled: root.has-playable-media;
                             tooltip: "Take Anterior (Ctrl+←)";
                             clicked => { root.prev-take-clicked(); }
@@ -904,9 +950,9 @@ export component Viewport inherits Rectangle {
                         alignment: center;
                         IconButton {
                             icon: @image-url("../icons/step-back.svg");
-                            icon-size: 14px;
-                            width: 26px;
-                            height: 26px;
+                            icon-size: 13px;
+                            width: 24px;
+                            height: 24px;
                             enabled: root.has-playable-media;
                             tooltip: "Voltar 1 Frame (←)";
                             clicked => { root.step-frame(-1); }
@@ -917,14 +963,14 @@ export component Viewport inherits Rectangle {
                         alignment: center;
                         play-btn := Rectangle {
                             property <bool> can-play: root.has-playable-media || root.is-playing;
-                            width: 28px;
-                            height: 26px;
+                            width: 26px;
+                            height: 24px;
                             border-radius: Theme.radius-sm;
                             background: self.can-play && play-touch.has-hover ? Theme.surface-hover : transparent;
 
                             Image {
-                                width: 15px;
-                                height: 15px;
+                                width: 14px;
+                                height: 14px;
                                 source: root.is-playing ? @image-url("../icons/pause.svg") : @image-url("../icons/play.svg");
                                 image-fit: contain;
                                 colorize: !parent.can-play
@@ -959,9 +1005,9 @@ export component Viewport inherits Rectangle {
                         alignment: center;
                         IconButton {
                             icon: @image-url("../icons/step-forward.svg");
-                            icon-size: 14px;
-                            width: 26px;
-                            height: 26px;
+                            icon-size: 13px;
+                            width: 24px;
+                            height: 24px;
                             enabled: root.has-playable-media;
                             tooltip: "Avançar 1 Frame (→)";
                             clicked => { root.step-frame(1); }
@@ -972,9 +1018,9 @@ export component Viewport inherits Rectangle {
                         alignment: center;
                         IconButton {
                             icon: @image-url("../icons/skip-forward.svg");
-                            icon-size: 14px;
-                            width: 26px;
-                            height: 26px;
+                            icon-size: 13px;
+                            width: 24px;
+                            height: 24px;
                             enabled: root.has-playable-media;
                             tooltip: "Próximo Take (Ctrl+→)";
                             clicked => { root.next-take-clicked(); }
@@ -983,7 +1029,7 @@ export component Viewport inherits Rectangle {
                 }
 
                 Text {
-                    min-width: 70px;
+                    min-width: 68px;
                     text: root.total-duration-label;
                     color: Theme.ink-muted;
                     font-size: 11px;
@@ -997,6 +1043,7 @@ export component Viewport inherits Rectangle {
             HorizontalLayout {
                 width: 100%;
                 height: 100%;
+                padding-right: 6px;
                 spacing: 4px;
                 alignment: end;
 
@@ -1004,7 +1051,7 @@ export component Viewport inherits Rectangle {
                     alignment: center;
 
                     orient-btn := Rectangle {
-                        height: 26px;
+                        height: 22px;
                         border-radius: Theme.radius-sm;
                         background: root.orientation-menu-open
                             ? Theme.surface-active
@@ -1013,17 +1060,17 @@ export component Viewport inherits Rectangle {
                         border-color: root.orientation-menu-open ? Theme.timeline-focus : Theme.border-subtle;
 
                         HorizontalLayout {
-                            padding-left: 7px;
-                            padding-right: 6px;
+                            padding-left: 6px;
+                            padding-right: 5px;
                             spacing: 4px;
                             alignment: center;
 
                             VerticalLayout {
                                 alignment: center;
                                 Rectangle {
-                                    width: root.editor-aspect-vertical ? 8px : 14px;
-                                    height: root.editor-aspect-vertical ? 13px : 9px;
-                                    border-radius: 2px;
+                                    width: root.editor-aspect-vertical ? 7px : 13px;
+                                    height: root.editor-aspect-vertical ? 12px : 8px;
+                                    border-radius: 1.5px;
                                     background: transparent;
                                     border-width: 1.5px;
                                     border-color: root.orientation-menu-open || orient-touch.has-hover ? Theme.ink : Theme.ink-muted;
@@ -1076,13 +1123,15 @@ export component Viewport inherits Rectangle {
                     IconButton {
                         icon: root.preview-expanded ? @image-url("../icons/minimize.svg") : @image-url("../icons/maximize.svg");
                         icon-size: 13px;
-                        width: 26px;
-                        height: 26px;
+                        width: 24px;
+                        height: 24px;
                         active: root.preview-expanded;
                         tooltip: root.preview-expanded ? "Sair da Tela Cheia (Esc)" : "Expandir Prévia (F)";
                         clicked => { root.toggle-preview-expanded(); }
                     }
                 }
+            }
+        }
             }
         }
     }
