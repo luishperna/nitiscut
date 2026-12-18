@@ -98,7 +98,9 @@ export component InspectorShell inherits Rectangle {
     callback begin-edit-gesture();
     callback end-edit-gesture();
 
-    width: root.open ? 300px : 38px;
+    in-out property <length> panel-width: 300px;
+
+    width: root.open ? root.panel-width : 38px;
     horizontal-stretch: 0;
     background: Theme.surface;
     clip: true;
@@ -291,6 +293,34 @@ export component InspectorShell inherits Rectangle {
                         begin-edit-gesture => { root.begin-edit-gesture(); }
                         end-edit-gesture => { root.end-edit-gesture(); }
                     }
+                }
+            }
+        }
+    }
+
+    // Left Resize Splitter Handle (drag horizontally to grow/shrink inspector panel width)
+    if root.open : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 4px;
+        height: parent.height;
+        background: resize-left-touch.has-hover || resize-left-touch.pressed ? Theme.timeline-focus : transparent;
+        opacity: 0.7;
+
+        resize-left-touch := TouchArea {
+            property <length> grab-x: 0px;
+            property <length> start-width: 300px;
+            mouse-cursor: ew-resize;
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                    self.grab-x = self.absolute-position.x + self.mouse-x;
+                    self.start-width = root.panel-width;
+                } else if (ev.kind == PointerEventKind.move && self.pressed) {
+                    root.panel-width = Math.clamp(
+                        self.start-width - ((self.absolute-position.x + self.mouse-x) - self.grab-x),
+                        240px,
+                        520px
+                    );
                 }
             }
         }
