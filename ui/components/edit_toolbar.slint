@@ -125,8 +125,8 @@ export component EditToolbar inherits Rectangle {
                 IconButton {
                     icon: @image-url("../icons/paintbrush.svg");
                     tooltip: root.format-brush-active
-                        ? "Pincel Ativo: clique em outro elemento para aplicar (Esc cancela)"
-                        : "Pincel de Formatação: copiar propriedades para outro elemento";
+                        ? "Aplicando Propriedades: clique em outro elemento (Esc cancela)"
+                        : "Copiar Propriedades: aplicar ajustes em outro elemento";
                     active: root.format-brush-active;
                     enabled: (root.has-selection || root.format-brush-active) && !root.is-recording;
                     clicked => { root.toggle-format-brush(); }
