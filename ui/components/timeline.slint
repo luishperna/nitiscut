@@ -186,6 +186,13 @@ export component MagneticTimeline inherits Rectangle {
                 : root.pad2(total-secs / 60) + ":" + root.pad2(Math.mod(total-secs, 60))
     }
 
+    pure function format-playhead-pill(tenths: int) -> string {
+        tenths < 0 ? "0.0s"
+            : tenths >= 600
+                ? (tenths / 600) + ":" + root.pad2(Math.mod(tenths / 10, 60)) + "." + Math.mod(tenths, 10)
+                : (tenths / 10) + "." + Math.mod(tenths, 10) + "s"
+    }
+
     // Changes px-per-sec scale while keeping the active playhead anchored on screen
     function apply-zoom-scale(next-val: float) {
         if (Math.abs(Math.clamp(next-val, 0.05, 240.0) - root.px-per-sec-val) < 0.001) {
@@ -1668,43 +1675,80 @@ export component MagneticTimeline inherits Rectangle {
             }
         }
 
-        // Full-Height Active Playhead / Agulha (top ruler all the way to bottom edge) + Attached Split Button
+        // Full-Height Active Playhead / Agulha (top ruler all the way to bottom edge) + Expanding Time Pill + Split Button
         playhead-overlay := Rectangle {
-            x: root.content-w * root.playhead-fraction - root.effective-scroll-x - 12px;
+            property <length> needle-x: root.content-w * root.playhead-fraction - root.effective-scroll-x;
+            property <int> playhead-tenths: Math.max(0, Math.round(root.timeline-duration-secs * root.playhead-fraction * 10.0));
+            property <bool> pill-expanded: playhead-cap-touch.has-hover || playhead-cap-touch.pressed;
+            property <length> pill-w: self.pill-expanded ? 54px : 10px;
+            property <length> pill-h: self.pill-expanded ? 18px : 10px;
+
+            x: 0px;
             y: 0px;
-            width: 24px;
+            width: parent.width;
             height: parent.height;
             background: transparent;
 
-            // Top ruler cap
-            Rectangle {
-                x: 7px;
-                y: 0px;
-                width: 10px;
-                height: 10px;
-                border-radius: 2px;
-                background: Theme.timeline-focus;
-            }
-
             // Continuous vertical playhead line from top to very bottom
             Rectangle {
-                x: 11px;
+                x: playhead-overlay.needle-x - 1px;
                 y: 8px;
                 width: 2px;
                 height: parent.height - 8px;
                 background: Theme.timeline-focus;
             }
 
-            // Attached Quick-Split Button mounted on the playhead just below the ruler numbers (RF05)
+            // Expandable Playhead Cap Pill (dot at rest -> expands smoothly to live time on hover/drag)
+            playhead-cap := Rectangle {
+                x: Math.clamp(playhead-overlay.needle-x - self.width / 2, 2px, Math.max(2px, parent.width - self.width - 2px));
+                y: playhead-overlay.pill-expanded ? 2px : 0px;
+                width: playhead-overlay.pill-w;
+                height: playhead-overlay.pill-h;
+                border-radius: self.height / 2;
+                background: Theme.timeline-focus;
+                clip: true;
+
+                animate width, height, y {
+                    duration: 130ms;
+                    easing: cubic-bezier(0.22, 1.0, 0.36, 1.0);
+                }
+
+                if playhead-overlay.pill-expanded : Text {
+                    width: 100%;
+                    height: 100%;
+                    text: root.format-playhead-pill(playhead-overlay.playhead-tenths);
+                    color: Theme.accent-ink;
+                    font-size: 10px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                playhead-cap-touch := TouchArea {
+                    mouse-cursor: self.pressed ? grabbing : grab;
+                    pointer-event(ev) => {
+                        if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
+                            root.seek-at-view-x(playhead-cap.x + self.mouse-x);
+                        }
+                    }
+                }
+            }
+
+            // Attached Quick-Split Button mounted on the playhead just below the ruler (RF05)
             if (root.base-clips.length > 0 && !root.base-track-locked) || root.has-selected-audio || root.has-selected-overlay : Rectangle {
-                x: 0px;
-                y: 16px;
+                x: Math.clamp(playhead-overlay.needle-x - 12px, 0px, Math.max(0px, parent.width - 24px));
+                y: playhead-overlay.pill-expanded ? 22px : 16px;
                 width: 24px;
                 height: 22px;
                 border-radius: Theme.radius-sm;
                 background: split-head-touch.has-hover ? Theme.timeline-focus : Theme.surface-elevated;
                 border-width: Theme.border-width;
                 border-color: split-head-touch.has-hover ? Theme.timeline-focus : Theme.border-strong;
+
+                animate y {
+                    duration: 130ms;
+                    easing: cubic-bezier(0.22, 1.0, 0.36, 1.0);
+                }
 
                 Image {
                     width: 12px;
