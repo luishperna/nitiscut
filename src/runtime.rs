@@ -1062,16 +1062,16 @@ fn build_preview_source_vf(path: &Path) -> (u32, u32, String) {
     (w, h, vf)
 }
 
-fn extract_video_preview_frame_with_vf(
+fn run_ffmpeg_single_frame(
     path: &Path,
-    position_ms: u64,
+    seek_flag: &str,
+    seek_val: &str,
     w: u32,
     h: u32,
     vf: &str,
 ) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
-    let seek_secs = format!("{:.3}", position_ms as f64 / 1000.0);
     let out = ffmpeg_command()
-        .args(["-v", "error", "-ss", &seek_secs, "-i"])
+        .args(["-v", "error", seek_flag, seek_val, "-i"])
         .arg(path)
         .args([
             "-an",
@@ -1093,13 +1093,6 @@ fn extract_video_preview_frame_with_vf(
         .ok()?;
     let expected = (w as usize) * (h as usize) * 3;
     if !out.status.success() || out.stdout.len() < expected {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        tracing::warn!(
-            path = %path.display(),
-            position_ms,
-            stderr = %stderr.trim(),
-            "failed extracting video preview frame via ffmpeg"
-        );
         return None;
     }
     Some(SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
@@ -1107,6 +1100,34 @@ fn extract_video_preview_frame_with_vf(
         w,
         h,
     ))
+}
+
+fn extract_video_preview_frame_with_vf(
+    path: &Path,
+    position_ms: u64,
+    w: u32,
+    h: u32,
+    vf: &str,
+) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
+    let seek_secs = format!("{:.3}", position_ms as f64 / 1000.0);
+    if let Some(buf) = run_ffmpeg_single_frame(path, "-ss", &seek_secs, w, h, vf) {
+        return Some(buf);
+    }
+    // Fallback when fast-seeking near/at EOF yields 0 frames (VFR or slightly short last packet)
+    if position_ms > 0 {
+        if let Some(buf) = run_ffmpeg_single_frame(path, "-sseof", "-0.25", w, h, vf) {
+            return Some(buf);
+        }
+        if let Some(buf) = run_ffmpeg_single_frame(path, "-ss", "0.000", w, h, vf) {
+            return Some(buf);
+        }
+    }
+    tracing::warn!(
+        path = %path.display(),
+        position_ms,
+        "failed extracting video preview frame via ffmpeg"
+    );
+    None
 }
 
 struct ResolvedClip {
@@ -1256,7 +1277,13 @@ fn run_editor_player(
                 position_ms,
             } => {
                 playback_cursor_ms.store(position_ms, Ordering::Release);
-                if let Some(resolved) = resolve_clip_at(&timeline, position_ms) {
+                let base_dur_ms = timeline.base_track.total_duration_ms();
+                let seek_ms = if position_ms == base_dur_ms && base_dur_ms > 0 {
+                    base_dur_ms - 1
+                } else {
+                    position_ms
+                };
+                if let Some(resolved) = resolve_clip_at(&timeline, seek_ms) {
                     let (w, h, vf) = build_preview_source_vf(&resolved.path);
                     let is_vertical = resolved.crop.aspect_ratio() == AspectRatio::Vertical9x16;
                     let clip_zoom = resolved.crop.zoom();
@@ -3648,6 +3675,10 @@ pub fn drain_backend_events(
                 }
                 if added_any {
                     sync_editor_ui(window, &ed, &export_vm);
+                    let _ = export_tx.try_send(ExportCommand::SeekPreview {
+                        timeline: ed.timeline().clone(),
+                        position_ms: ed.playhead().as_u64(),
+                    });
                 }
             }
             BackendUiEvent::ImageOverlayPicked { source_path } => {

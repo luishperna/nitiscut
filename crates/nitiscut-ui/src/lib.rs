@@ -487,7 +487,7 @@ pub fn sync_editor_ui(window: &MainWindow, session: &EditorSession, export_vm: &
     if session.timeline().base_track.is_empty() {
         window.set_has_editor_frame(false);
         window.set_editor_past_video(false);
-    } else if playhead_ms >= base_dur_ms {
+    } else if playhead_ms > base_dur_ms {
         window.set_has_editor_frame(false);
         window.set_editor_past_video(true);
     } else {
