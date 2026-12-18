@@ -2,6 +2,7 @@
 // License: GPL-3.0-only
 
 import { Theme } from "../theme.slint";
+import { StringSelectDropdown } from "../components/select_dropdown.slint";
 
 export struct CameraProfileItem {
     index: int,
@@ -481,6 +482,10 @@ export component RecordInspectorContent inherits VerticalLayout {
     in property <string> pre-roll-label: "0.5s";
     in property <string> post-roll-label: "1.5s";
 
+    property <bool> cam-open: false;
+    property <bool> mic-open: false;
+    property <bool> prof-open: false;
+
     callback select-camera-device(int);
     callback select-mic-device(int);
     callback select-profile(int);
@@ -508,40 +513,15 @@ export component RecordInspectorContent inherits VerticalLayout {
                 font-weight: 600;
             }
 
-            if root.camera-devices.length == 0 : Text {
-                text: "Câmera padrão";
-                color: Theme.ink-subtle;
-                font-size: 11px;
-            }
-
-            for cam[i] in root.camera-devices : Rectangle {
-                height: 26px;
-                border-radius: Theme.radius-sm;
-                background: root.selected-camera-index == i
-                    ? Theme.surface-active
-                    : (cam-ta.has-hover ? Theme.surface-hover : Theme.code-bg);
-                border-width: Theme.border-width;
-                border-color: root.selected-camera-index == i ? Theme.timeline-focus : Theme.border-subtle;
-
-                HorizontalLayout {
-                    padding-left: Theme.spacing-sm;
-                    padding-right: Theme.spacing-sm;
-                    Text {
-                        text: cam;
-                        color: root.selected-camera-index == i ? Theme.ink : Theme.ink-muted;
-                        font-size: 11px;
-                        font-weight: root.selected-camera-index == i ? 600 : 400;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                }
-
-                cam-ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        root.selected-camera-index = i;
-                        root.select-camera-device(i);
-                    }
+            StringSelectDropdown {
+                options: root.camera-devices;
+                selected-index <=> root.selected-camera-index;
+                placeholder: "Câmera padrão";
+                open <=> root.cam-open;
+                selected(i) => {
+                    root.mic-open = false;
+                    root.prof-open = false;
+                    root.select-camera-device(i);
                 }
             }
 
@@ -552,40 +532,15 @@ export component RecordInspectorContent inherits VerticalLayout {
                 font-weight: 600;
             }
 
-            if root.mic-devices.length == 0 : Text {
-                text: "Microfone padrão";
-                color: Theme.ink-subtle;
-                font-size: 11px;
-            }
-
-            for mic[i] in root.mic-devices : Rectangle {
-                height: 26px;
-                border-radius: Theme.radius-sm;
-                background: root.selected-mic-index == i
-                    ? Theme.surface-active
-                    : (mic-ta.has-hover ? Theme.surface-hover : Theme.code-bg);
-                border-width: Theme.border-width;
-                border-color: root.selected-mic-index == i ? Theme.timeline-focus : Theme.border-subtle;
-
-                HorizontalLayout {
-                    padding-left: Theme.spacing-sm;
-                    padding-right: Theme.spacing-sm;
-                    Text {
-                        text: mic;
-                        color: root.selected-mic-index == i ? Theme.ink : Theme.ink-muted;
-                        font-size: 11px;
-                        font-weight: root.selected-mic-index == i ? 600 : 400;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                }
-
-                mic-ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        root.selected-mic-index = i;
-                        root.select-mic-device(i);
-                    }
+            StringSelectDropdown {
+                options: root.mic-devices;
+                selected-index <=> root.selected-mic-index;
+                placeholder: "Microfone padrão";
+                open <=> root.mic-open;
+                selected(i) => {
+                    root.cam-open = false;
+                    root.prof-open = false;
+                    root.select-mic-device(i);
                 }
             }
         }
@@ -625,51 +580,156 @@ export component RecordInspectorContent inherits VerticalLayout {
                 wrap: word-wrap;
             }
 
-            if root.camera-profiles.length > 0 : profiles-flick := Flickable {
-                height: Math.min(200px, root.camera-profiles.length * 32px);
-                content-width: self.width;
-                content-height: root.camera-profiles.length * 32px;
+            if root.camera-profiles.length > 0 : VerticalLayout {
+                spacing: 4px;
 
-                for prof[i] in root.camera-profiles : Rectangle {
-                    x: 0px;
-                    y: i * 32px;
-                    width: parent.width;
-                    height: 28px;
+                // Standardized Selector Trigger
+                Rectangle {
+                    height: 30px;
                     border-radius: Theme.radius-sm;
-                    background: root.selected-profile-index == prof.index
+                    background: root.prof-open
                         ? Theme.surface-active
-                        : (p-touch.has-hover ? Theme.surface-hover : Theme.code-bg);
+                        : (prof-trig.has-hover ? Theme.surface-hover : Theme.code-bg);
                     border-width: Theme.border-width;
-                    border-color: root.selected-profile-index == prof.index
+                    border-color: root.prof-open
                         ? Theme.timeline-focus
-                        : Theme.border-subtle;
+                        : (prof-trig.has-hover ? Theme.border-strong : Theme.border-subtle);
 
                     HorizontalLayout {
                         padding-left: Theme.spacing-sm;
-                        padding-right: Theme.spacing-sm;
+                        padding-right: 8px;
+                        spacing: 6px;
                         alignment: space-between;
 
                         Text {
-                            text: prof.label;
-                            color: root.selected-profile-index == prof.index ? Theme.ink : Theme.ink-muted;
+                            min-width: 0px;
+                            horizontal-stretch: 1;
+                            text: root.selected-profile-index >= 0 && root.selected-profile-index < root.camera-profiles.length
+                                ? root.camera-profiles[root.selected-profile-index].label
+                                : "Selecionar resolução";
+                            color: Theme.ink;
                             font-size: 11px;
-                            font-weight: root.selected-profile-index == prof.index ? 600 : 500;
+                            font-weight: 600;
                             vertical-alignment: center;
+                            overflow: elide;
                         }
 
-                        Text {
-                            text: prof.detail;
-                            color: root.selected-profile-index == prof.index ? Theme.timeline-focus : Theme.ink-subtle;
-                            font-size: 10px;
-                            vertical-alignment: center;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: end;
+
+                            if root.selected-profile-index >= 0 && root.selected-profile-index < root.camera-profiles.length : Text {
+                                text: root.camera-profiles[root.selected-profile-index].detail;
+                                color: Theme.timeline-focus;
+                                font-size: 10px;
+                                font-weight: 500;
+                                vertical-alignment: center;
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    width: 12px;
+                                    height: 12px;
+                                    source: @image-url("../icons/chevron-down.svg");
+                                    image-fit: contain;
+                                    colorize: root.prof-open || prof-trig.has-hover ? Theme.ink : Theme.ink-muted;
+                                }
+                            }
                         }
                     }
 
-                    p-touch := TouchArea {
+                    prof-trig := TouchArea {
                         mouse-cursor: pointer;
                         clicked => {
-                            root.selected-profile-index = prof.index;
-                            root.select-profile(prof.index);
+                            root.cam-open = false;
+                            root.mic-open = false;
+                            root.prof-open = !root.prof-open;
+                        }
+                    }
+                }
+
+                // Expandable Modes Dropdown
+                if root.prof-open : Rectangle {
+                    height: Math.min(184px, root.camera-profiles.length * 30px + 8px);
+                    border-radius: Theme.radius-md;
+                    background: Theme.code-bg;
+                    border-width: Theme.border-width;
+                    border-color: Theme.border-strong;
+                    clip: true;
+
+                    profiles-flick := Flickable {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        content-width: self.width;
+                        content-height: root.camera-profiles.length * 30px + 8px;
+
+                        for prof[i] in root.camera-profiles : Rectangle {
+                            property <bool> is-active: root.selected-profile-index == prof.index;
+                            x: 4px;
+                            y: 4px + i * 30px;
+                            width: parent.width - 8px;
+                            height: 28px;
+                            border-radius: Theme.radius-sm;
+                            background: self.is-active
+                                ? Theme.surface-active
+                                : (p-touch.has-hover ? Theme.surface-hover : transparent);
+                            border-width: self.is-active ? Theme.border-width : 0px;
+                            border-color: Theme.timeline-focus;
+
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                spacing: 6px;
+                                alignment: space-between;
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: start;
+                                    horizontal-stretch: 1;
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        width: 12px;
+                                        if root.selected-profile-index == prof.index : Image {
+                                            width: 11px;
+                                            height: 11px;
+                                            source: @image-url("../icons/check.svg");
+                                            image-fit: contain;
+                                            colorize: Theme.timeline-focus;
+                                        }
+                                    }
+
+                                    Text {
+                                        min-width: 0px;
+                                        horizontal-stretch: 1;
+                                        text: prof.label;
+                                        color: root.selected-profile-index == prof.index ? Theme.ink : Theme.ink-muted;
+                                        font-size: 11px;
+                                        font-weight: root.selected-profile-index == prof.index ? 600 : 400;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                Text {
+                                    text: prof.detail;
+                                    color: root.selected-profile-index == prof.index ? Theme.timeline-focus : Theme.ink-subtle;
+                                    font-size: 10px;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            p-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.selected-profile-index = prof.index;
+                                    root.prof-open = false;
+                                    root.select-profile(prof.index);
+                                }
+                            }
                         }
                     }
                 }

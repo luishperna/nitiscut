@@ -2,33 +2,7 @@
 // License: GPL-3.0-only
 
 import { Theme } from "../theme.slint";
-
-component SpeedChip inherits Rectangle {
-    in property <string> label;
-    in property <bool> selected;
-    callback clicked();
-
-    height: 24px;
-    horizontal-stretch: 1;
-    border-radius: Theme.radius-sm;
-    background: root.selected ? Theme.surface-active : (touch.has-hover ? Theme.surface-hover : Theme.code-bg);
-    border-width: Theme.border-width;
-    border-color: root.selected ? Theme.timeline-focus : Theme.border-subtle;
-
-    Text {
-        text: root.label;
-        color: root.selected ? Theme.ink : Theme.ink-muted;
-        font-size: 10px;
-        font-weight: root.selected ? 700 : 500;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
+import { SelectDropdown, SelectOption } from "select_dropdown.slint";
 
 export component ClipInspectorContent inherits VerticalLayout {
     in property <int> selected-count: 0;
@@ -865,22 +839,44 @@ export component ClipInspectorContent inherits VerticalLayout {
                     }
                 }
 
-                HorizontalLayout {
-                    spacing: 4px;
-                    SpeedChip { label: "0.5x"; selected: root.speed-label == "0.5x"; clicked => { root.set-speed(0.5); } }
-                    SpeedChip { label: "1.0x"; selected: root.speed-label == "1.0x"; clicked => { root.set-speed(1.0); } }
-                    SpeedChip { label: "1.5x"; selected: root.speed-label == "1.5x"; clicked => { root.set-speed(1.5); } }
-                    SpeedChip { label: "2.0x"; selected: root.speed-label == "2.0x"; clicked => { root.set-speed(2.0); } }
-                    SpeedChip { label: "4.0x"; selected: root.speed-label == "4.0x"; clicked => { root.set-speed(4.0); } }
-                }
-
-                HorizontalLayout {
-                    spacing: 4px;
-                    SpeedChip { label: "6.0x"; selected: root.speed-label == "6.0x"; clicked => { root.set-speed(6.0); } }
-                    SpeedChip { label: "8.0x"; selected: root.speed-label == "8.0x"; clicked => { root.set-speed(8.0); } }
-                    SpeedChip { label: "10.0x"; selected: root.speed-label == "10.0x"; clicked => { root.set-speed(10.0); } }
-                    SpeedChip { label: "12.0x"; selected: root.speed-label == "12.0x"; clicked => { root.set-speed(12.0); } }
-                    SpeedChip { label: "16.0x"; selected: root.speed-label == "16.0x"; clicked => { root.set-speed(16.0); } }
+                SelectDropdown {
+                    options: [
+                        { label: "0.5x", detail: "Lento" },
+                        { label: "1.0x", detail: "Normal" },
+                        { label: "1.5x", detail: "Rápido" },
+                        { label: "2.0x", detail: "2×" },
+                        { label: "4.0x", detail: "4×" },
+                        { label: "6.0x", detail: "6×" },
+                        { label: "8.0x", detail: "8×" },
+                        { label: "10.0x", detail: "10×" },
+                        { label: "12.0x", detail: "12×" },
+                        { label: "16.0x", detail: "Timelapse" },
+                    ];
+                    selected-index:
+                        root.speed-label == "0.5x" ? 0
+                        : root.speed-label == "1.0x" ? 1
+                        : root.speed-label == "1.5x" ? 2
+                        : root.speed-label == "2.0x" ? 3
+                        : root.speed-label == "4.0x" ? 4
+                        : root.speed-label == "6.0x" ? 5
+                        : root.speed-label == "8.0x" ? 6
+                        : root.speed-label == "10.0x" ? 7
+                        : root.speed-label == "12.0x" ? 8
+                        : root.speed-label == "16.0x" ? 9
+                        : -1;
+                    current-label: root.speed-label;
+                    selected(idx) => {
+                        if (idx == 0) { root.set-speed(0.5); }
+                        else if (idx == 1) { root.set-speed(1.0); }
+                        else if (idx == 2) { root.set-speed(1.5); }
+                        else if (idx == 3) { root.set-speed(2.0); }
+                        else if (idx == 4) { root.set-speed(4.0); }
+                        else if (idx == 5) { root.set-speed(6.0); }
+                        else if (idx == 6) { root.set-speed(8.0); }
+                        else if (idx == 7) { root.set-speed(10.0); }
+                        else if (idx == 8) { root.set-speed(12.0); }
+                        else if (idx == 9) { root.set-speed(16.0); }
+                    }
                 }
 
                 // Interactive speed slider + fine step selector (0.5x .. 16.0x)
@@ -996,17 +992,14 @@ export component ClipInspectorContent inherits VerticalLayout {
                     font-weight: 600;
                 }
 
-                HorizontalLayout {
-                    spacing: Theme.spacing-xs;
-                    SpeedChip {
-                        label: "16:9 YouTube";
-                        selected: !root.aspect-is-vertical;
-                        clicked => { root.set-aspect-vertical(false); }
-                    }
-                    SpeedChip {
-                        label: "9:16 Reels";
-                        selected: root.aspect-is-vertical;
-                        clicked => { root.set-aspect-vertical(true); }
+                SelectDropdown {
+                    options: [
+                        { label: "16:9", detail: "Horizontal" },
+                        { label: "9:16", detail: "Vertical" },
+                    ];
+                    selected-index: root.aspect-is-vertical ? 1 : 0;
+                    selected(idx) => {
+                        root.set-aspect-vertical(idx == 1);
                     }
                 }
 
