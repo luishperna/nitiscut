@@ -5,6 +5,7 @@
 // preview (Edit mode) so camera feed never leaks into the editor stage.
 
 import { Theme } from "../theme.slint";
+import { IconButton, TooltipState } from "icon_button.slint";
 
 export struct ViewportOverlayItem {
     ui-index: int,
@@ -51,6 +52,23 @@ export component Viewport inherits Rectangle {
     in property <bool> has-selected-overlay: false;
     in property <[ViewportOverlayItem]> viewport-overlays;
 
+    // Edit Mode Player Bar Properties
+    in property <bool> is-playing: false;
+    in property <bool> has-playable-media: false;
+    in property <string> total-duration-label: "00:00:00:00";
+    in property <bool> orientation-menu-open: false;
+    in property <bool> preview-expanded: false;
+
+    // Editable timecode state for player bar
+    property <bool> editing-timecode: false;
+    property <string> draft-timecode: "00:00:00:00";
+
+    changed is-playing => {
+        if (root.is-playing && root.editing-timecode) {
+            root.editing-timecode = false;
+        }
+    }
+
     // Alignment guide visibility during overlay drag & clip zoom resize state
     property <bool> dragging-overlay: false;
     property <bool> guide-center-x: false;
@@ -62,6 +80,11 @@ export component Viewport inherits Rectangle {
 
     callback import-video-clicked();
     callback toggle-playback();
+    callback prev-take-clicked();
+    callback next-take-clicked();
+    callback seek-timecode(string);
+    callback toggle-orientation-menu(length, length);
+    callback toggle-preview-expanded();
     callback select-active-clip();
     callback clear-overlay-selection();
     callback clip-pan-adjusted(float, float);
@@ -763,6 +786,244 @@ export component Viewport inherits Rectangle {
                             mouse-cursor: pointer;
                             clicked => { root.import-video-clicked(); }
                         }
+                    }
+                }
+            }
+        }
+
+        // Edit Mode Player Bar (mathematically centered transport + right-aligned orientation & fullscreen)
+        if root.active-mode == 2 : Rectangle {
+            height: 40px;
+            min-width: 0px;
+            background: transparent;
+
+            // Exact Center: Editable Current Time | Prev Take · Play/Pause · Next Take | Total Duration
+            HorizontalLayout {
+                width: 100%;
+                height: 100%;
+                spacing: 10px;
+                alignment: center;
+
+                VerticalLayout {
+                    alignment: center;
+
+                    tc-box := Rectangle {
+                        width: 88px;
+                        height: 26px;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.code-bg;
+                        border-width: Theme.border-width;
+                        border-color: root.editing-timecode
+                            ? Theme.timeline-focus
+                            : (tc-hover.has-hover ? Theme.border-strong : Theme.border-subtle);
+
+                        if !root.editing-timecode : Text {
+                            width: 100%;
+                            height: 100%;
+                            text: root.timecode;
+                            color: Theme.ink;
+                            font-size: 11px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        tc-hover := TouchArea {
+                            visible: !root.editing-timecode;
+                            mouse-cursor: text;
+                            changed has-hover => {
+                                if (self.has-hover) {
+                                    TooltipState.text = "Clique para digitar o tempo (ex: 00:01:20 ou 45)";
+                                    TooltipState.anchor-x = tc-box.absolute-position.x + tc-box.width / 2;
+                                    TooltipState.anchor-y = tc-box.absolute-position.y - 6px;
+                                    TooltipState.below = false;
+                                    TooltipState.visible = true;
+                                } else if (TooltipState.text == "Clique para digitar o tempo (ex: 00:01:20 ou 45)") {
+                                    TooltipState.visible = false;
+                                }
+                            }
+                            clicked => {
+                                TooltipState.visible = false;
+                                root.draft-timecode = root.timecode;
+                                root.editing-timecode = true;
+                                tc-input.focus();
+                            }
+                        }
+
+                        tc-input := TextInput {
+                            visible: root.editing-timecode;
+                            x: 6px;
+                            y: 0px;
+                            width: parent.width - 12px;
+                            height: parent.height;
+                            text <=> root.draft-timecode;
+                            color: Theme.ink;
+                            selection-background-color: Theme.timeline-focus;
+                            selection-foreground-color: Theme.accent-ink;
+                            font-size: 11px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            single-line: true;
+
+                            accepted => {
+                                root.editing-timecode = false;
+                                root.seek-timecode(self.text);
+                                self.clear-focus();
+                            }
+
+                            changed has-focus => {
+                                if (!self.has-focus && root.editing-timecode) {
+                                    root.editing-timecode = false;
+                                    root.seek-timecode(self.text);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 4px;
+                    alignment: center;
+
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            icon: @image-url("../icons/skip-back.svg");
+                            icon-size: 14px;
+                            width: 28px;
+                            height: 28px;
+                            enabled: root.has-playable-media;
+                            tooltip: "Take Anterior (Ctrl+←)";
+                            clicked => { root.prev-take-clicked(); }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            icon: root.is-playing ? @image-url("../icons/pause.svg") : @image-url("../icons/play.svg");
+                            icon-size: 15px;
+                            primary-circle: true;
+                            enabled: root.has-playable-media || root.is-playing;
+                            tooltip: root.is-playing ? "Pausar (Espaço)" : "Reproduzir (Espaço)";
+                            clicked => { root.toggle-playback(); }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            icon: @image-url("../icons/skip-forward.svg");
+                            icon-size: 14px;
+                            width: 28px;
+                            height: 28px;
+                            enabled: root.has-playable-media;
+                            tooltip: "Próximo Take (Ctrl+→)";
+                            clicked => { root.next-take-clicked(); }
+                        }
+                    }
+                }
+
+                Text {
+                    min-width: 72px;
+                    text: root.total-duration-label;
+                    color: Theme.ink-muted;
+                    font-size: 11px;
+                    font-weight: 500;
+                    horizontal-alignment: left;
+                    vertical-alignment: center;
+                }
+            }
+
+            // Right Side: Orientation Selector + Expand Preview Fullscreen
+            HorizontalLayout {
+                width: 100%;
+                height: 100%;
+                spacing: 6px;
+                alignment: end;
+
+                VerticalLayout {
+                    alignment: center;
+
+                    orient-btn := Rectangle {
+                        height: 28px;
+                        border-radius: Theme.radius-sm;
+                        background: root.orientation-menu-open
+                            ? Theme.surface-active
+                            : (orient-touch.has-hover ? Theme.surface-hover : Theme.surface-elevated);
+                        border-width: Theme.border-width;
+                        border-color: root.orientation-menu-open ? Theme.timeline-focus : Theme.border-subtle;
+
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 7px;
+                            spacing: 5px;
+                            alignment: center;
+
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: root.editor-aspect-vertical ? 9px : 15px;
+                                    height: root.editor-aspect-vertical ? 14px : 10px;
+                                    border-radius: 2px;
+                                    background: transparent;
+                                    border-width: 1.5px;
+                                    border-color: root.orientation-menu-open || orient-touch.has-hover ? Theme.ink : Theme.ink-muted;
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    width: 12px;
+                                    height: 12px;
+                                    source: @image-url("../icons/chevron-down.svg");
+                                    image-fit: contain;
+                                    colorize: root.orientation-menu-open || orient-touch.has-hover ? Theme.ink : Theme.ink-muted;
+                                }
+                            }
+                        }
+
+                        orient-touch := TouchArea {
+                            mouse-cursor: pointer;
+
+                            changed has-hover => {
+                                if (self.has-hover && !root.orientation-menu-open) {
+                                    TooltipState.text = root.editor-aspect-vertical
+                                        ? "Orientação: 9:16 Vertical"
+                                        : "Orientação: 16:9 Horizontal";
+                                    TooltipState.anchor-x = orient-btn.absolute-position.x + orient-btn.width / 2;
+                                    TooltipState.anchor-y = orient-btn.absolute-position.y - 6px;
+                                    TooltipState.below = false;
+                                    TooltipState.visible = true;
+                                } else if (TooltipState.text == "Orientação: 9:16 Vertical"
+                                    || TooltipState.text == "Orientação: 16:9 Horizontal") {
+                                    TooltipState.visible = false;
+                                }
+                            }
+
+                            clicked => {
+                                TooltipState.visible = false;
+                                root.toggle-orientation-menu(
+                                    orient-btn.absolute-position.x + orient-btn.width,
+                                    orient-btn.absolute-position.y
+                                );
+                            }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: root.preview-expanded ? @image-url("../icons/minimize.svg") : @image-url("../icons/maximize.svg");
+                        icon-size: 14px;
+                        width: 28px;
+                        height: 28px;
+                        active: root.preview-expanded;
+                        tooltip: root.preview-expanded ? "Sair da Tela Cheia (Esc)" : "Expandir Prévia (F)";
+                        clicked => { root.toggle-preview-expanded(); }
                     }
                 }
             }

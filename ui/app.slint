@@ -127,6 +127,7 @@ export component MainWindow inherits Window {
     property <bool> orientation-menu-open: false;
     property <length> orientation-menu-right-x: 0px;
     property <length> orientation-menu-top-y: 0px;
+    property <bool> preview-expanded: false;
     in-out property <int> export-preset-index: 0;
     in-out property <string> export-output-path: "nitiscut_export.mp4";
     in-out property <string> export-strategy-hint: "FFmpeg -c copy (Sem re-encode)";
@@ -266,6 +267,10 @@ export component MainWindow inherits Window {
                     root.orientation-menu-open = false;
                     return accept;
                 }
+                if (root.preview-expanded) {
+                    root.preview-expanded = false;
+                    return accept;
+                }
             }
             if (root.active-mode == 2 && !root.export-modal-open && !root.settings-modal-open) {
                 if (event.modifiers.control && (event.text == "a" || event.text == "A")) {
@@ -326,6 +331,10 @@ export component MainWindow inherits Window {
                     if ((root.base-clips.length > 0 && !root.is-recording) || root.voiceover-phase != 0) {
                         root.toggle-voiceover();
                     }
+                    return accept;
+                }
+                if (!event.modifiers.control && !event.modifiers.alt && (event.text == "f" || event.text == "F")) {
+                    root.preview-expanded = !root.preview-expanded;
                     return accept;
                 }
                 if (!event.modifiers.control && !event.modifiers.alt && (event.text == "m" || event.text == "M")) {
@@ -414,7 +423,11 @@ export component MainWindow inherits Window {
                 status-kind: root.status-kind;
                 status-label: root.status-label;
 
-                mode-changed(mode) => { root.mode-changed(mode); }
+                mode-changed(mode) => {
+                    root.preview-expanded = false;
+                    root.orientation-menu-open = false;
+                    root.mode-changed(mode);
+                }
                 rename-project(new-name) => { root.rename-project(new-name); }
                 open-settings => { root.settings-modal-open = true; }
                 request-export => {
@@ -489,8 +502,22 @@ export component MainWindow inherits Window {
                             has-selected-clip: root.selected-count > 0;
                             has-selected-overlay: root.has-selected-overlay;
                             viewport-overlays: root.viewport-overlays;
+                            is-playing: root.is-playing;
+                            has-playable-media: root.base-clips.length > 0 || root.audio-clips.length > 0;
+                            total-duration-label: root.total-duration-label;
+                            orientation-menu-open: root.orientation-menu-open;
+                            preview-expanded: root.preview-expanded;
                             import-video-clicked => { root.import-video-clicked(); }
                             toggle-playback => { root.toggle-playback(); }
+                            prev-take-clicked => { root.prev-take-clicked(); }
+                            next-take-clicked => { root.next-take-clicked(); }
+                            seek-timecode(tc) => { root.seek-timecode(tc); }
+                            toggle-orientation-menu(rx, ty) => {
+                                root.orientation-menu-right-x = rx;
+                                root.orientation-menu-top-y = ty;
+                                root.orientation-menu-open = !root.orientation-menu-open;
+                            }
+                            toggle-preview-expanded => { root.preview-expanded = !root.preview-expanded; }
                             select-active-clip => { root.select-active-clip(); }
                             clear-overlay-selection => { root.clear-selection(); }
                             clip-pan-adjusted(dx, dy) => { root.clip-pan-adjusted(dx, dy); }
@@ -513,7 +540,7 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    Rectangle {
+                    if !(root.active-mode == 2 && root.preview-expanded) : Rectangle {
                         height: Theme.border-width;
                         background: Theme.border-subtle;
                     }
@@ -540,11 +567,10 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    if root.active-mode == 2 : VerticalLayout {
+                    if root.active-mode == 2 && !root.preview-expanded : VerticalLayout {
                         spacing: 0px;
 
                         EditToolbar {
-                            is-playing: root.is-playing;
                             has-clips: root.base-clips.length > 0 || root.audio-clips.length > 0;
                             is-recording: root.is-recording;
                             has-selection: root.selected-count > 0 || root.has-selected-overlay || root.has-selected-audio;
@@ -553,15 +579,7 @@ export component MainWindow inherits Window {
                             can-undo: root.can-undo;
                             can-redo: root.can-redo;
                             voiceover-active: root.voiceover-phase != 0;
-                            timecode: root.timecode;
-                            total-duration-label: root.total-duration-label;
-                            editor-aspect-vertical: root.editor-aspect-vertical;
-                            orientation-menu-open: root.orientation-menu-open;
 
-                            toggle-playback => { root.toggle-playback(); }
-                            prev-take-clicked => { root.prev-take-clicked(); }
-                            next-take-clicked => { root.next-take-clicked(); }
-                            seek-timecode(tc) => { root.seek-timecode(tc); }
                             import-video-clicked => { root.import-video-clicked(); }
                             split-clicked => { root.split-clicked(); }
                             merge-clicked => { root.merge-clicked(); }
@@ -578,11 +596,6 @@ export component MainWindow inherits Window {
                             add-pip-overlay => { root.add-pip-overlay(); }
                             import-audio-clicked => { root.import-audio-clicked(); }
                             toggle-voiceover => { root.toggle-voiceover(); }
-                            toggle-orientation-menu(rx, ty) => {
-                                root.orientation-menu-right-x = rx;
-                                root.orientation-menu-top-y = ty;
-                                root.orientation-menu-open = !root.orientation-menu-open;
-                            }
                             undo-clicked => { root.undo-clicked(); }
                             redo-clicked => { root.redo-clicked(); }
                         }
@@ -637,7 +650,7 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                InspectorShell {
+                if !(root.active-mode == 2 && root.preview-expanded) : InspectorShell {
                     open <=> root.inspector-open;
                     active-mode: root.active-mode;
                     camera-devices: root.camera-devices;

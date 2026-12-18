@@ -1,8 +1,8 @@
-// NitisCut Modern Icon-Driven Edit Toolbar (TASK-11, RF01, RF04, RF05, RF06, RF10)
+// NitisCut Timeline Editing Toolbar (TASK-11, RF01, RF04, RF05, RF06, RF08, RF10)
 // License: GPL-3.0-only
 
 import { Theme } from "../theme.slint";
-import { IconButton, TooltipState } from "icon_button.slint";
+import { IconButton } from "icon_button.slint";
 
 component ToolbarDivider inherits VerticalLayout {
     alignment: center;
@@ -14,7 +14,6 @@ component ToolbarDivider inherits VerticalLayout {
 }
 
 export component EditToolbar inherits Rectangle {
-    in property <bool> is-playing: false;
     in property <bool> has-clips: false;
     in property <bool> is-recording: false;
     in property <bool> has-selection: false;
@@ -23,25 +22,7 @@ export component EditToolbar inherits Rectangle {
     in property <bool> can-undo: false;
     in property <bool> can-redo: false;
     in property <bool> voiceover-active: false;
-    in property <string> timecode: "00:00:00:00";
-    in property <string> total-duration-label: "00:00:00:00";
-    in property <bool> editor-aspect-vertical: false;
-    in property <bool> orientation-menu-open: false;
 
-    property <bool> editing-timecode: false;
-    property <string> draft-timecode: "00:00:00:00";
-
-    changed is-playing => {
-        if (root.is-playing && root.editing-timecode) {
-            root.editing-timecode = false;
-            tc-input.clear-focus();
-        }
-    }
-
-    callback toggle-playback();
-    callback prev-take-clicked();
-    callback next-take-clicked();
-    callback seek-timecode(string);
     callback import-video-clicked();
     callback split-clicked();
     callback merge-clicked();
@@ -52,11 +33,10 @@ export component EditToolbar inherits Rectangle {
     callback add-pip-overlay();
     callback import-audio-clicked();
     callback toggle-voiceover();
-    callback toggle-orientation-menu(length, length);
     callback undo-clicked();
     callback redo-clicked();
 
-    height: 46px;
+    height: 40px;
     min-width: 0px;
     clip: true;
     background: Theme.surface;
@@ -67,9 +47,7 @@ export component EditToolbar inherits Rectangle {
         spacing: Theme.spacing-sm;
         alignment: space-between;
 
-        // ============================================================
-        // LEFT: Logical Feature Groups (Media | Edit | Layers | Audio)
-        // ============================================================
+        // LEFT: Timeline Tools (Media | Edit | Layers | Audio)
         HorizontalLayout {
             spacing: 4px;
             alignment: start;
@@ -184,230 +162,11 @@ export component EditToolbar inherits Rectangle {
             }
         }
 
-        // ============================================================
-        // CENTER: Editable Timecode | Prev Take · Play · Next Take | Total Duration
-        // ============================================================
-        HorizontalLayout {
-            spacing: 10px;
-            alignment: center;
-
-            // Editable Timecode Field (click & type HH:MM:SS:FF, MM:SS, or seconds + Enter)
-            VerticalLayout {
-                alignment: center;
-
-                tc-box := Rectangle {
-                    width: 88px;
-                    height: 26px;
-                    border-radius: Theme.radius-sm;
-                    background: Theme.code-bg;
-                    border-width: Theme.border-width;
-                    border-color: root.editing-timecode
-                        ? Theme.timeline-focus
-                        : (tc-hover.has-hover ? Theme.border-strong : Theme.border-subtle);
-
-                    if !root.editing-timecode : Text {
-                        width: 100%;
-                        height: 100%;
-                        text: root.timecode;
-                        color: Theme.ink;
-                        font-size: 11px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-
-                    tc-hover := TouchArea {
-                        visible: !root.editing-timecode;
-                        mouse-cursor: text;
-                        changed has-hover => {
-                            if (self.has-hover) {
-                                TooltipState.text = "Clique para digitar o tempo (ex: 00:01:20 ou 45)";
-                                TooltipState.anchor-x = tc-box.absolute-position.x + tc-box.width / 2;
-                                TooltipState.anchor-y = tc-box.absolute-position.y - 6px;
-                                TooltipState.below = false;
-                                TooltipState.visible = true;
-                            } else if (TooltipState.text == "Clique para digitar o tempo (ex: 00:01:20 ou 45)") {
-                                TooltipState.visible = false;
-                            }
-                        }
-                        clicked => {
-                            TooltipState.visible = false;
-                            root.draft-timecode = root.timecode;
-                            root.editing-timecode = true;
-                            tc-input.focus();
-                        }
-                    }
-
-                    tc-input := TextInput {
-                        visible: root.editing-timecode;
-                        x: 6px;
-                        y: 0px;
-                        width: parent.width - 12px;
-                        height: parent.height;
-                        text <=> root.draft-timecode;
-                        color: Theme.ink;
-                        selection-background-color: Theme.timeline-focus;
-                        selection-foreground-color: Theme.accent-ink;
-                        font-size: 11px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        single-line: true;
-
-                        accepted => {
-                            root.editing-timecode = false;
-                            root.seek-timecode(self.text);
-                            self.clear-focus();
-                        }
-
-                        changed has-focus => {
-                            if (!self.has-focus && root.editing-timecode) {
-                                root.editing-timecode = false;
-                                root.seek-timecode(self.text);
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Transport Cluster: Previous Take | Play / Pause | Next Take
-            HorizontalLayout {
-                spacing: 4px;
-                alignment: center;
-
-                VerticalLayout {
-                    alignment: center;
-                    IconButton {
-                        icon: @image-url("../icons/skip-back.svg");
-                        icon-size: 14px;
-                        width: 28px;
-                        height: 28px;
-                        enabled: root.has-clips;
-                        tooltip: "Take Anterior (Ctrl+←)";
-                        clicked => { root.prev-take-clicked(); }
-                    }
-                }
-
-                VerticalLayout {
-                    alignment: center;
-                    IconButton {
-                        icon: root.is-playing ? @image-url("../icons/pause.svg") : @image-url("../icons/play.svg");
-                        icon-size: 15px;
-                        primary-circle: true;
-                        enabled: root.has-clips || root.is-playing;
-                        tooltip: root.is-playing ? "Pausar (Espaço)" : "Reproduzir (Espaço)";
-                        clicked => { root.toggle-playback(); }
-                    }
-                }
-
-                VerticalLayout {
-                    alignment: center;
-                    IconButton {
-                        icon: @image-url("../icons/skip-forward.svg");
-                        icon-size: 14px;
-                        width: 28px;
-                        height: 28px;
-                        enabled: root.has-clips;
-                        tooltip: "Próximo Take (Ctrl+→)";
-                        clicked => { root.next-take-clicked(); }
-                    }
-                }
-            }
-
-            // Total Video Duration
-            Text {
-                min-width: 72px;
-                text: root.total-duration-label;
-                color: Theme.ink-muted;
-                font-size: 11px;
-                font-weight: 500;
-                horizontal-alignment: left;
-                vertical-alignment: center;
-            }
-        }
-
-        // ============================================================
-        // RIGHT: Minimalist Orientation Selector | Undo / Redo
-        // ============================================================
+        // RIGHT: History (Undo / Redo)
         HorizontalLayout {
             spacing: 4px;
             alignment: end;
 
-            // Group 5: Minimalist Orientation Selector (icon + chevron)
-            VerticalLayout {
-                alignment: center;
-
-                orient-btn := Rectangle {
-                    height: 28px;
-                    border-radius: Theme.radius-sm;
-                    background: root.orientation-menu-open
-                        ? Theme.surface-active
-                        : (orient-touch.has-hover ? Theme.surface-hover : Theme.surface-elevated);
-                    border-width: Theme.border-width;
-                    border-color: root.orientation-menu-open ? Theme.timeline-focus : Theme.border-subtle;
-
-                    HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 7px;
-                        spacing: 5px;
-                        alignment: center;
-
-                        VerticalLayout {
-                            alignment: center;
-                            Rectangle {
-                                width: root.editor-aspect-vertical ? 9px : 15px;
-                                height: root.editor-aspect-vertical ? 14px : 10px;
-                                border-radius: 2px;
-                                background: transparent;
-                                border-width: 1.5px;
-                                border-color: root.orientation-menu-open || orient-touch.has-hover ? Theme.ink : Theme.ink-muted;
-                            }
-                        }
-
-                        VerticalLayout {
-                            alignment: center;
-                            Image {
-                                width: 12px;
-                                height: 12px;
-                                source: @image-url("../icons/chevron-down.svg");
-                                image-fit: contain;
-                                colorize: root.orientation-menu-open || orient-touch.has-hover ? Theme.ink : Theme.ink-muted;
-                            }
-                        }
-                    }
-
-                    orient-touch := TouchArea {
-                        mouse-cursor: pointer;
-
-                        changed has-hover => {
-                            if (self.has-hover && !root.orientation-menu-open) {
-                                TooltipState.text = root.editor-aspect-vertical
-                                    ? "Orientação: 9:16 Vertical"
-                                    : "Orientação: 16:9 Horizontal";
-                                TooltipState.anchor-x = orient-btn.absolute-position.x + orient-btn.width / 2;
-                                TooltipState.anchor-y = orient-btn.absolute-position.y - 6px;
-                                TooltipState.below = false;
-                                TooltipState.visible = true;
-                            } else if (TooltipState.text == "Orientação: 9:16 Vertical"
-                                || TooltipState.text == "Orientação: 16:9 Horizontal") {
-                                TooltipState.visible = false;
-                            }
-                        }
-
-                        clicked => {
-                            TooltipState.visible = false;
-                            root.toggle-orientation-menu(
-                                orient-btn.absolute-position.x + orient-btn.width,
-                                orient-btn.absolute-position.y
-                            );
-                        }
-                    }
-                }
-            }
-
-            ToolbarDivider {}
-
-            // Group 6: History (Undo / Redo)
             VerticalLayout {
                 alignment: center;
                 IconButton {
