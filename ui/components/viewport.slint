@@ -553,8 +553,6 @@ export component Viewport inherits Rectangle {
                 width: self.fitted-w;
                 height: self.fitted-h;
                 background: Theme.canvas;
-                border-width: (root.editor-aspect-vertical || Math.abs(root.stage-zoom - 1.0) > 0.01) ? Theme.border-width : 0px;
-                border-color: Theme.border-strong;
                 clip: true;
 
                 animate width, height {
@@ -1080,6 +1078,18 @@ export component Viewport inherits Rectangle {
                 }
             }
 
+            // Always-visible crisp preview frame outline (renders over video at all zoom levels)
+            if preview-canvas.visible : Rectangle {
+                x: preview-canvas.x;
+                y: preview-canvas.y;
+                width: preview-canvas.width;
+                height: preview-canvas.height;
+                background: transparent;
+                border-width: Theme.border-width;
+                border-color: Theme.ink;
+                opacity: 0.28;
+            }
+
             // Unclipped Rotated Selection Bounding Box for selected Image / PiP Overlays
             for ov in root.viewport-overlays : ov-sel-layer := Rectangle {
                 property <bool> active: root.active-mode == 2
@@ -1428,27 +1438,11 @@ export component Viewport inherits Rectangle {
                 }
             }
 
-            if root.active-mode == 2 && !root.has-editor-frame && !root.editor-past-video : VerticalLayout {
+            if root.active-mode == 2 && !root.has-editor-clips : VerticalLayout {
                 alignment: center;
                 spacing: Theme.spacing-md;
 
-                if root.has-editor-clips : Text {
-                    text: "Carregando prévia do vídeo...";
-                    color: Theme.ink;
-                    font-size: 13px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                }
-
-                if root.editor-clip-label != "" : Text {
-                    text: root.editor-clip-label;
-                    color: Theme.ink-muted;
-                    font-size: 12px;
-                    font-weight: 500;
-                    horizontal-alignment: center;
-                }
-
-                if !root.has-editor-clips : HorizontalLayout {
+                HorizontalLayout {
                     alignment: center;
 
                     Rectangle {
