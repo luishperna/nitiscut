@@ -136,12 +136,26 @@ export component TitleBar inherits Rectangle {
                 back-btn := Rectangle {
                     height: 26px;
                     border-radius: Theme.radius-sm;
-                    background: back-touch.has-hover ? Theme.surface-hover : transparent;
+                    background: back-touch.has-hover ? Theme.surface-hover : Theme.surface-elevated;
+                    border-width: Theme.border-width;
+                    border-color: back-touch.has-hover ? Theme.border-strong : Theme.border-subtle;
 
                     HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 8px;
+                        padding-left: 7px;
+                        padding-right: 9px;
+                        spacing: 5px;
                         alignment: center;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                width: 13px;
+                                height: 13px;
+                                source: @image-url("../icons/arrow-left.svg");
+                                image-fit: contain;
+                                colorize: back-touch.has-hover ? Theme.accent-hover : Theme.ink-muted;
+                            }
+                        }
 
                         Text {
                             text: "NitisCut";
@@ -157,12 +171,12 @@ export component TitleBar inherits Rectangle {
 
                         changed has-hover => {
                             if (self.has-hover) {
-                                TooltipState.text = "Voltar para a tela inicial";
+                                TooltipState.text = "Voltar para Projetos";
                                 TooltipState.anchor-x = back-btn.absolute-position.x + back-btn.width / 2;
                                 TooltipState.anchor-y = back-btn.absolute-position.y + back-btn.height + 8px;
                                 TooltipState.below = true;
                                 TooltipState.visible = true;
-                            } else if (TooltipState.text == "Voltar para a tela inicial") {
+                            } else if (TooltipState.text == "Voltar para Projetos") {
                                 TooltipState.visible = false;
                             }
                         }
@@ -266,50 +280,6 @@ export component TitleBar inherits Rectangle {
                     }
                 }
             }
-
-            if root.active-mode == 1 : VerticalLayout {
-                alignment: center;
-                Rectangle {
-                    height: 24px;
-                    border-radius: Theme.radius-sm;
-                    background: root.status-kind == 1
-                        ? Theme.rec-soft
-                        : (root.status-kind == 2 ? Theme.highlight-soft : Theme.standby-soft);
-                    border-width: Theme.border-width;
-                    border-color: root.status-kind == 1
-                        ? Theme.rec
-                        : (root.status-kind == 2 ? Theme.highlight : Theme.standby);
-
-                    HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 8px;
-                        spacing: 6px;
-                        alignment: center;
-
-                        VerticalLayout {
-                            alignment: center;
-                            Rectangle {
-                                width: 7px;
-                                height: 7px;
-                                border-radius: 3.5px;
-                                background: root.status-kind == 1
-                                    ? Theme.rec
-                                    : (root.status-kind == 2 ? Theme.highlight : Theme.standby);
-                            }
-                        }
-
-                        Text {
-                            text: root.status-label;
-                            color: root.status-kind == 1
-                                ? Theme.rec
-                                : (root.status-kind == 2 ? Theme.highlight : Theme.standby);
-                            font-size: 11px;
-                            font-weight: 700;
-                            vertical-alignment: center;
-                        }
-                    }
-                }
-            }
         }
 
         // Center: Mode Switcher [ Gravar ] | [ Editar ] — shown ONLY inside an open project
@@ -350,12 +320,12 @@ export component TitleBar inherits Rectangle {
             }
         }
 
-        // Right: Primary Export CTA (when inside a project) + Window Controls
+        // Right: Primary Export CTA (Edit mode only) + Window Controls
         HorizontalLayout {
             spacing: Theme.spacing-sm;
             alignment: end;
 
-            if root.active-mode != 0 : VerticalLayout {
+            if root.active-mode == 2 : VerticalLayout {
                 alignment: center;
 
                 export-btn := Rectangle {
