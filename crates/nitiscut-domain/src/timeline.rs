@@ -1028,6 +1028,9 @@ pub struct Timeline {
     overlay_layers: Vec<OverlayLayer>,
     /// Dedicated external audio and voiceover track (RF08, RF10).
     pub audio_track: AudioTrack,
+    /// Last persisted playhead position in milliseconds (restored on project reopen).
+    #[serde(default)]
+    pub saved_playhead_ms: u64,
 }
 
 impl Timeline {
@@ -1038,6 +1041,7 @@ impl Timeline {
             base_track: MagneticTrack::new(),
             overlay_layers: Vec::new(),
             audio_track: AudioTrack::new(),
+            saved_playhead_ms: 0,
         }
     }
 
