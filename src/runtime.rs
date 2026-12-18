@@ -27,8 +27,8 @@ use nitiscut_motion::MotionDetector;
 use nitiscut_ui::export_vm::{ExportCommand, ExportViewModel};
 use nitiscut_ui::record_vm::{RecordCommand, RecordViewModel};
 use nitiscut_ui::{
-    register_clip_filmstrip, register_pip_frame, sync_editor_ui, update_pip_viewport_frame,
-    CameraProfileItem, MainWindow, ProjectCardItem,
+    register_audio_waveform, register_clip_filmstrip, register_pip_frame, sync_editor_ui,
+    update_pip_viewport_frame, CameraProfileItem, MainWindow, ProjectCardItem,
 };
 use slint::{Image, Model, ModelRc, Rgb8Pixel, SharedPixelBuffer, SharedString, VecModel, Weak};
 use std::cell::RefCell;
@@ -144,6 +144,12 @@ pub enum BackendUiEvent {
     ClipFilmstripReady {
         path: PathBuf,
         filmstrip: SharedPixelBuffer<Rgb8Pixel>,
+    },
+    /// Decoded real PCM waveform peaks for an audio/voiceover clip.
+    AudioWaveformReady {
+        path: PathBuf,
+        duration_ms: u64,
+        peaks: Vec<f32>,
     },
     /// Hardware camera profiles discovered directly from the connected camera.
     CameraProfilesDiscovered {
@@ -1227,6 +1233,7 @@ fn run_editor_player(
                     let clip_zoom = resolved.crop.zoom();
                     let clip_pan_x = resolved.crop.pan_x();
                     let clip_pan_y = resolved.crop.pan_y();
+                    let clip_rot = resolved.crop.rotation_deg();
                     if let Some(buf) = extract_video_preview_frame_with_vf(
                         &resolved.path,
                         resolved.source_ms,
@@ -1241,6 +1248,7 @@ fn run_editor_player(
                                 win.set_clip_zoom_value(clip_zoom);
                                 win.set_clip_pan_x(clip_pan_x);
                                 win.set_clip_pan_y(clip_pan_y);
+                                win.set_clip_rotation_deg(clip_rot);
                                 win.set_editor_frame(Image::from_rgb8(buf));
                                 win.set_has_editor_frame(true);
                             }
@@ -1510,6 +1518,7 @@ fn run_editor_player(
                             let clip_zoom = resolved.crop.zoom();
                             let clip_pan_x = resolved.crop.pan_x();
                             let clip_pan_y = resolved.crop.pan_y();
+                            let clip_rot = resolved.crop.rotation_deg();
                             let weak_ui = weak.clone();
                             let done = Arc::clone(&ui_in_flight);
                             let _ = slint::invoke_from_event_loop(move || {
@@ -1518,6 +1527,7 @@ fn run_editor_player(
                                     win.set_clip_zoom_value(clip_zoom);
                                     win.set_clip_pan_x(clip_pan_x);
                                     win.set_clip_pan_y(clip_pan_y);
+                                    win.set_clip_rotation_deg(clip_rot);
                                     win.set_editor_frame(Image::from_rgb8(buf));
                                     win.set_has_editor_frame(true);
                                     win.set_playhead_fraction(frac);
@@ -2303,6 +2313,19 @@ fn load_project_and_notify(
         target_mode
     };
 
+    let saved_audio_paths: Vec<PathBuf> = saved_timeline
+        .as_ref()
+        .map(|tl| {
+            let mut seen = std::collections::HashSet::new();
+            tl.audio_track
+                .clips()
+                .iter()
+                .filter(|c| seen.insert(c.source_path.clone()))
+                .map(|c| c.source_path.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+
     let _ = rec_tx.try_send(RecordCommand::SetActiveProject(project.clone()));
     let _ = rec_tx.try_send(RecordCommand::SetCameraActive(effective_mode == 1));
     let _ = ui_tx.try_send(BackendUiEvent::ProjectLoaded {
@@ -2321,6 +2344,88 @@ fn load_project_and_notify(
         Arc::clone(stop),
         ui_tx.clone(),
     );
+
+    // Extract real PCM waveforms for any audio/voiceover clips in the project
+    if !saved_audio_paths.is_empty() {
+        spawn_audio_waveform_extraction(
+            saved_audio_paths,
+            gen_id,
+            Arc::clone(project_load_gen),
+            Arc::clone(stop),
+            ui_tx.clone(),
+        );
+    }
+}
+
+/// Decodes an audio file into mono 4 kHz 16-bit PCM via FFmpeg and buckets it into 512
+/// normalized peak amplitudes (`0.0..=1.0`) for crisp timeline waveform visualization.
+fn extract_audio_waveform_peaks(path: &Path) -> Option<(u64, Vec<f32>)> {
+    if !path.is_file() {
+        return None;
+    }
+    const SAMPLE_RATE: u64 = 4000;
+    const BUCKETS: usize = 512;
+
+    let output = ffmpeg_command()
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args(["-vn", "-ac", "1", "-ar", "4000", "-f", "s16le", "pipe:1"])
+        .output()
+        .ok()?;
+    if !output.status.success() || output.stdout.len() < 4 {
+        return None;
+    }
+
+    let sample_count = output.stdout.len() / 2;
+    let duration_ms = ((sample_count as u64 * 1000) / SAMPLE_RATE).max(1);
+    let mut peaks = Vec::with_capacity(BUCKETS);
+    for b in 0..BUCKETS {
+        let s0 = (b * sample_count) / BUCKETS;
+        let s1 = (((b + 1) * sample_count) / BUCKETS)
+            .max(s0 + 1)
+            .min(sample_count);
+        let mut max_abs = 0_i32;
+        for s in s0..s1 {
+            let idx = s * 2;
+            let sample = i16::from_le_bytes([output.stdout[idx], output.stdout[idx + 1]]);
+            let abs = i32::from(sample).abs();
+            if abs > max_abs {
+                max_abs = abs;
+            }
+        }
+        // Gentle perceptual curve (powf(0.72)) so quiet speech is legible while loud peaks stand out
+        let norm = (max_abs as f32 / 32768.0).clamp(0.0, 1.0);
+        peaks.push(norm.powf(0.72));
+    }
+    Some((duration_ms, peaks))
+}
+
+fn spawn_audio_waveform_extraction(
+    paths: Vec<PathBuf>,
+    gen_id: u64,
+    current_gen: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+    ui_tx: Sender<BackendUiEvent>,
+) {
+    if paths.is_empty() {
+        return;
+    }
+    let _ = thread::Builder::new()
+        .name("nitiscut-waveform-bg".to_owned())
+        .spawn(move || {
+            for path in paths {
+                if stop.load(Ordering::Relaxed) || current_gen.load(Ordering::Acquire) != gen_id {
+                    return;
+                }
+                if let Some((duration_ms, peaks)) = extract_audio_waveform_peaks(&path) {
+                    let _ = ui_tx.send(BackendUiEvent::AudioWaveformReady {
+                        path,
+                        duration_ms,
+                        peaks,
+                    });
+                }
+            }
+        });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2920,11 +3025,19 @@ fn run_project_export_and_voiceover_worker(
                     editor_playing.store(false, Ordering::Release);
                     match voiceover.stop() {
                         Ok(recorded) => {
+                            let vo_path = recorded.output_path.clone();
                             let _ = ui_tx.try_send(BackendUiEvent::VoiceoverFinalized {
                                 output_path: recorded.output_path,
                                 start_ms: active_vo_start_ms,
                                 duration_ms: recorded.duration_ms,
                             });
+                            spawn_audio_waveform_extraction(
+                                vec![vo_path],
+                                project_load_gen.load(Ordering::Acquire),
+                                Arc::clone(&project_load_gen),
+                                Arc::clone(&stop),
+                                ui_tx.clone(),
+                            );
                         }
                         Err(err) => {
                             tracing::error!(error = %err, "failed to finalize live voiceover");
@@ -2976,7 +3089,16 @@ fn run_project_export_and_voiceover_worker(
                             && !stop_flag.load(Ordering::Relaxed)
                             && current_gen.load(Ordering::Acquire) == gen_id
                         {
+                            let wf_paths: Vec<PathBuf> =
+                                clips.iter().map(|(p, _)| p.clone()).collect();
                             let _ = ui_tx_bg.send(BackendUiEvent::AudiosImported { clips });
+                            spawn_audio_waveform_extraction(
+                                wf_paths,
+                                gen_id,
+                                current_gen,
+                                stop_flag,
+                                ui_tx_bg,
+                            );
                         }
                     });
             }
@@ -3527,6 +3649,23 @@ pub fn drain_backend_events(
                 if ed
                     .timeline()
                     .base_track
+                    .clips()
+                    .iter()
+                    .any(|c| c.source_path == path)
+                {
+                    sync_editor_ui(window, &ed, &export_vm);
+                }
+            }
+            BackendUiEvent::AudioWaveformReady {
+                path,
+                duration_ms,
+                peaks,
+            } => {
+                register_audio_waveform(path.clone(), duration_ms, peaks);
+                let ed = session.borrow();
+                if ed
+                    .timeline()
+                    .audio_track
                     .clips()
                     .iter()
                     .any(|c| c.source_path == path)
