@@ -85,6 +85,7 @@ export component InspectorShell inherits Rectangle {
     callback end-edit-gesture();
 
     width: root.open ? 300px : 38px;
+    horizontal-stretch: 0;
     background: Theme.surface;
     clip: true;
 
@@ -142,11 +143,24 @@ export component InspectorShell inherits Rectangle {
                 height: 24px;
 
                 Text {
-                    text: root.active-mode == 1 ? "Configurações de Gravação" : "Inspetor Contextual";
+                    min-width: 0px;
+                    horizontal-stretch: 1;
+                    text: root.active-mode == 1
+                        ? "Configurações de Gravação"
+                        : (root.has-selected-overlay
+                            ? root.selected-overlay-layer-name
+                            : (root.has-selected-audio
+                                ? "Propriedades do Áudio"
+                                : (root.selected-count == 0
+                                    ? "Resumo do Projeto"
+                                    : (root.selected-count == 1
+                                        ? "Propriedades do Take"
+                                        : "Edição em Lote (" + root.selected-count + " takes)"))));
                     color: Theme.ink;
                     font-size: 13px;
                     font-weight: 600;
                     vertical-alignment: center;
+                    overflow: elide;
                 }
 
                 IconButton {

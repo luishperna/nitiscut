@@ -87,30 +87,6 @@ export component ClipInspectorContent inherits VerticalLayout {
 
     spacing: Theme.spacing-md;
 
-    // Selection Context Banner (RF03 / RF04 / Overlays / Audio)
-    Rectangle {
-        height: 32px;
-        border-radius: Theme.radius-sm;
-        background: root.selected-count > 1 ? Theme.accent-soft : Theme.surface-elevated;
-        border-width: Theme.border-width;
-        border-color: (root.selected-count > 0 || root.has-selected-overlay || root.has-selected-audio) ? Theme.timeline-focus : Theme.border-subtle;
-
-        Text {
-            text: root.has-selected-overlay
-                ? ("Editando " + root.selected-overlay-layer-name)
-                : (root.has-selected-audio
-                    ? "Editando Áudio Selecionado"
-                    : (root.selected-count == 0 ? "Resumo do Projeto" : (
-                        root.selected-count == 1 ? "Editando 1 clipe selecionado" : "Edição em Lote (" + root.selected-count + " clipes)"
-                    )));
-            color: (root.selected-count > 0 || root.has-selected-overlay || root.has-selected-audio) ? Theme.ink : Theme.ink-muted;
-            font-size: 11px;
-            font-weight: 600;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
-    }
-
     if root.selected-count == 0 && !root.has-selected-overlay && !root.has-selected-audio : VerticalLayout {
         spacing: Theme.spacing-md;
 

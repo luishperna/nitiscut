@@ -57,6 +57,8 @@ export component EditToolbar inherits Rectangle {
     callback redo-clicked();
 
     height: 46px;
+    min-width: 0px;
+    clip: true;
     background: Theme.surface;
 
     HorizontalLayout {
