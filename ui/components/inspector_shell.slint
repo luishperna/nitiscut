@@ -62,6 +62,7 @@ export component InspectorShell inherits Rectangle {
     in property <int> project-takes-count: 0;
     in property <int> project-overlays-count: 0;
     in property <int> project-audios-count: 0;
+    in property <string> project-last-saved-at: "";
 
     callback open-project-folder();
 
@@ -265,6 +266,7 @@ export component InspectorShell inherits Rectangle {
                         project-takes-count: root.project-takes-count;
                         project-overlays-count: root.project-overlays-count;
                         project-audios-count: root.project-audios-count;
+                        project-last-saved-at: root.project-last-saved-at;
 
                         open-project-folder => { root.open-project-folder(); }
 

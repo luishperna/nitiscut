@@ -45,6 +45,7 @@ export component ClipInspectorContent inherits VerticalLayout {
     in property <int> project-takes-count: 0;
     in property <int> project-overlays-count: 0;
     in property <int> project-audios-count: 0;
+    in property <string> project-last-saved-at: "";
 
     callback open-project-folder();
 
@@ -199,6 +200,25 @@ export component ClipInspectorContent inherits VerticalLayout {
                     }
                     Text {
                         text: root.project-overlays-count + " overlays · " + root.project-audios-count + " áudios";
+                        color: Theme.ink;
+                        font-size: 11px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // Last Saved Date/Time
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: Theme.spacing-sm;
+                    Text {
+                        text: "Último salvamento";
+                        color: Theme.ink-muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.project-last-saved-at != "" ? root.project-last-saved-at : "Ainda não salvo";
                         color: Theme.ink;
                         font-size: 11px;
                         font-weight: 500;

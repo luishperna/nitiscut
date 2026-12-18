@@ -44,6 +44,9 @@ export component MainWindow inherits Window {
         }
     }
     in-out property <string> active-project-name: "";
+    // 0 = Idle, 1 = Saving ("Salvando..."), 2 = Saved ("Salvo")
+    in-out property <int> project-save-status: 0;
+    in-out property <string> project-last-saved-at: "";
     in-out property <bool> inspector-open: true;
     in-out property <int> status-kind: 0;
     in-out property <string> status-label: "STANDBY";
@@ -152,6 +155,7 @@ export component MainWindow inherits Window {
     // Window & Navigation Callbacks
     callback mode-changed(int);
     callback request-export();
+    callback request-save();
     callback request-minimize();
     callback request-toggle-maximize();
     callback request-close();
@@ -303,6 +307,12 @@ export component MainWindow inherits Window {
                     return accept;
                 }
             }
+            if (root.active-mode != 0 && !root.export-modal-open && !root.settings-modal-open) {
+                if (event.modifiers.control && (event.text == "s" || event.text == "S")) {
+                    root.request-save();
+                    return accept;
+                }
+            }
             if (root.active-mode == 2 && !root.export-modal-open && !root.settings-modal-open) {
                 if (event.modifiers.control && (event.text == "a" || event.text == "A")) {
                     if (root.base-clips.length > 0 && !root.is-recording) {
@@ -447,6 +457,7 @@ export component MainWindow inherits Window {
                 is-maximized: root.is-maximized;
                 has-clips: root.base-clips.length > 0;
                 is-recording: root.is-recording;
+                save-status: root.project-save-status;
                 status-kind: root.status-kind;
                 status-label: root.status-label;
 
@@ -456,6 +467,7 @@ export component MainWindow inherits Window {
                     root.mode-changed(mode);
                 }
                 rename-project(new-name) => { root.rename-project(new-name); }
+                request-save => { root.request-save(); }
                 open-settings => { root.settings-modal-open = true; }
                 request-export => {
                     root.export-modal-open = true;
@@ -780,6 +792,7 @@ export component MainWindow inherits Window {
                     project-takes-count: root.base-clips.length;
                     project-overlays-count: root.overlay-tracks.length;
                     project-audios-count: root.audio-clips.length;
+                    project-last-saved-at: root.project-last-saved-at;
 
                     open-project-folder => { root.open-active-project-folder(); }
                     close-requested => { root.inspector-open = false; }
