@@ -1870,10 +1870,10 @@ export component Viewport inherits Rectangle {
                     alignment: center;
                     IconButton {
                         icon: @image-url("../icons/scan.svg");
-                        icon-size: 13px;
+                        icon-size: 14px;
                         width: 24px;
                         height: 24px;
-                        active: Math.abs(root.stage-zoom - 1.0) > 0.01 || Math.abs(root.stage-pan-x) > 1px || Math.abs(root.stage-pan-y) > 1px;
+                        enabled: Math.abs(root.stage-zoom - 1.0) > 0.01 || Math.abs(root.stage-pan-x) > 1px || Math.abs(root.stage-pan-y) > 1px;
                         tooltip: "Ajustar Moldura à Tela";
                         clicked => {
                             root.stage-zoom = 1.0;
