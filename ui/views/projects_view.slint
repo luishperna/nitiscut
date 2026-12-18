@@ -105,7 +105,17 @@ component MenuOptionRow inherits Rectangle {
 export component ProjectsView inherits Rectangle {
     in property <[ProjectCardItem]> projects;
     in-out property <string> search-query: "";
-    in-out property <int> sort-mode: 0; // 0 = Recentes, 1 = Nome A-Z
+    // 0 = Última edição, 1 = Data de criação, 2 = Nome, 3 = Duração
+    in-out property <int> sort-mode: 0;
+    property <bool> sort-reversed: false;
+    property <bool> sort-menu-open: false;
+    property <length> sort-menu-right-x: 0px;
+    property <length> sort-menu-top-y: 0px;
+    property <string> sort-label:
+        root.sort-mode == 0 ? "Última edição"
+        : root.sort-mode == 1 ? "Data de criação"
+        : root.sort-mode == 2 ? "Nome"
+        : "Duração";
 
     property <bool> menu-open: false;
     property <int> menu-project-index: -1;
@@ -302,66 +312,142 @@ export component ProjectsView inherits Rectangle {
                     }
 
                     HorizontalLayout {
-                        spacing: Theme.spacing-xs;
+                        spacing: 4px;
                         alignment: end;
 
-                        // Sort toggle pill (Recentes / Nome A-Z)
-                        Rectangle {
+                        // Minimalist Sort Selector Dropdown (same selector design as EditToolbar)
+                        sort-btn := Rectangle {
                             height: 28px;
                             border-radius: Theme.radius-sm;
-                            background: sort-touch.has-hover ? Theme.surface-hover : Theme.code-bg;
+                            background: root.sort-menu-open
+                                ? Theme.surface-active
+                                : (sort-touch.has-hover ? Theme.surface-hover : Theme.surface-elevated);
                             border-width: Theme.border-width;
-                            border-color: Theme.border-subtle;
+                            border-color: root.sort-menu-open ? Theme.timeline-focus : Theme.border-subtle;
 
                             HorizontalLayout {
                                 padding-left: 10px;
-                                padding-right: 10px;
+                                padding-right: 8px;
                                 spacing: 6px;
                                 alignment: center;
 
                                 Text {
-                                    text: root.sort-mode == 0 ? "Ordenar: Recentes" : "Ordenar: Nome A–Z";
-                                    color: sort-touch.has-hover ? Theme.ink : Theme.ink-muted;
+                                    text: root.sort-label;
+                                    color: root.sort-menu-open || sort-touch.has-hover ? Theme.ink : Theme.ink-muted;
                                     font-size: 11px;
                                     font-weight: 600;
                                     vertical-alignment: center;
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    Image {
+                                        width: 12px;
+                                        height: 12px;
+                                        source: @image-url("../icons/chevron-down.svg");
+                                        image-fit: contain;
+                                        colorize: root.sort-menu-open || sort-touch.has-hover ? Theme.ink : Theme.ink-muted;
+                                    }
                                 }
                             }
 
                             sort-touch := TouchArea {
                                 mouse-cursor: pointer;
+
+                                changed has-hover => {
+                                    if (self.has-hover && !root.sort-menu-open) {
+                                        TooltipState.text = "Ordenar projetos";
+                                        TooltipState.anchor-x = sort-btn.absolute-position.x + sort-btn.width / 2;
+                                        TooltipState.anchor-y = sort-btn.absolute-position.y + sort-btn.height + 8px;
+                                        TooltipState.below = true;
+                                        TooltipState.visible = true;
+                                    } else if (TooltipState.text == "Ordenar projetos") {
+                                        TooltipState.visible = false;
+                                    }
+                                }
+
                                 clicked => {
-                                    root.sort-mode = root.sort-mode == 0 ? 1 : 0;
-                                    root.sort-mode-changed(root.sort-mode);
+                                    TooltipState.visible = false;
+                                    root.menu-open = false;
+                                    root.sort-menu-right-x = sort-btn.absolute-position.x - root.absolute-position.x + sort-btn.width;
+                                    root.sort-menu-top-y = sort-btn.absolute-position.y - root.absolute-position.y + sort-btn.height + 6px;
+                                    root.sort-menu-open = !root.sort-menu-open;
                                 }
                             }
                         }
 
-                        // Refresh projects list button
-                        Rectangle {
+                        // Sort Direction Toggle (↓ / ↑)
+                        sort-dir-btn := Rectangle {
+                            width: 28px;
                             height: 28px;
                             border-radius: Theme.radius-sm;
-                            background: refresh-touch.has-hover ? Theme.surface-hover : Theme.code-bg;
-                            border-width: Theme.border-width;
-                            border-color: Theme.border-subtle;
+                            background: sort-dir-touch.has-hover ? Theme.surface-hover : transparent;
 
-                            HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 10px;
-                                alignment: center;
+                            Image {
+                                width: 14px;
+                                height: 14px;
+                                source: root.sort-reversed ? @image-url("../icons/arrow-up.svg") : @image-url("../icons/arrow-down.svg");
+                                image-fit: contain;
+                                colorize: sort-dir-touch.has-hover ? Theme.ink : Theme.ink-muted;
+                            }
 
-                                Text {
-                                    text: "Atualizar";
-                                    color: refresh-touch.has-hover ? Theme.ink : Theme.ink-muted;
-                                    font-size: 11px;
-                                    font-weight: 600;
-                                    vertical-alignment: center;
+                            sort-dir-touch := TouchArea {
+                                mouse-cursor: pointer;
+
+                                changed has-hover => {
+                                    if (self.has-hover) {
+                                        TooltipState.text = root.sort-reversed ? "Inverter ordem (Crescente)" : "Inverter ordem (Decrescente)";
+                                        TooltipState.anchor-x = sort-dir-btn.absolute-position.x + sort-dir-btn.width / 2;
+                                        TooltipState.anchor-y = sort-dir-btn.absolute-position.y + sort-dir-btn.height + 8px;
+                                        TooltipState.below = true;
+                                        TooltipState.visible = true;
+                                    } else if (TooltipState.text == "Inverter ordem (Crescente)" || TooltipState.text == "Inverter ordem (Decrescente)") {
+                                        TooltipState.visible = false;
+                                    }
                                 }
+
+                                clicked => {
+                                    TooltipState.visible = false;
+                                    root.sort-reversed = !root.sort-reversed;
+                                    root.sort-mode-changed(root.sort-mode + (root.sort-reversed ? 10 : 0));
+                                }
+                            }
+                        }
+
+                        // Minimalist Icon-Only Refresh Button
+                        refresh-btn := Rectangle {
+                            width: 28px;
+                            height: 28px;
+                            border-radius: Theme.radius-sm;
+                            background: refresh-touch.has-hover ? Theme.surface-hover : transparent;
+
+                            Image {
+                                width: 14px;
+                                height: 14px;
+                                source: @image-url("../icons/refresh-cw.svg");
+                                image-fit: contain;
+                                colorize: refresh-touch.has-hover ? Theme.ink : Theme.ink-muted;
                             }
 
                             refresh-touch := TouchArea {
                                 mouse-cursor: pointer;
-                                clicked => { root.refresh-projects(); }
+
+                                changed has-hover => {
+                                    if (self.has-hover) {
+                                        TooltipState.text = "Atualizar projetos";
+                                        TooltipState.anchor-x = refresh-btn.absolute-position.x + refresh-btn.width / 2;
+                                        TooltipState.anchor-y = refresh-btn.absolute-position.y + refresh-btn.height + 8px;
+                                        TooltipState.below = true;
+                                        TooltipState.visible = true;
+                                    } else if (TooltipState.text == "Atualizar projetos") {
+                                        TooltipState.visible = false;
+                                    }
+                                }
+
+                                clicked => {
+                                    TooltipState.visible = false;
+                                    root.refresh-projects();
+                                }
                             }
                         }
                     }
@@ -663,6 +749,92 @@ export component ProjectsView inherits Rectangle {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Floating Sort Dropdown Menu (matches our minimalist selector style)
+    if root.sort-menu-open : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: transparent;
+
+        TouchArea {
+            clicked => { root.sort-menu-open = false; }
+        }
+
+        Rectangle {
+            property <length> menu-w: 184px;
+            property <length> menu-h: 154px;
+            x: Math.clamp(root.sort-menu-right-x - self.menu-w, 12px, Math.max(12px, root.width - self.menu-w - 12px));
+            y: Math.clamp(root.sort-menu-top-y, 12px, Math.max(12px, root.height - self.menu-h - 12px));
+            width: self.menu-w;
+            height: self.menu-h;
+            border-radius: Theme.radius-md;
+            background: Theme.surface-elevated;
+            border-width: Theme.border-width;
+            border-color: Theme.border-strong;
+            drop-shadow-color: Theme.shadow;
+            drop-shadow-blur: 18px;
+            drop-shadow-offset-y: 6px;
+
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 6px;
+                spacing: 2px;
+
+                for opt in [
+                    { mode: 0, label: "Última edição" },
+                    { mode: 1, label: "Data de criação" },
+                    { mode: 2, label: "Nome" },
+                    { mode: 3, label: "Duração" },
+                ] : Rectangle {
+                    property <bool> is-active: root.sort-mode == opt.mode;
+                    height: 34px;
+                    border-radius: Theme.radius-sm;
+                    background: self.is-active
+                        ? Theme.surface-active
+                        : (sort-opt-touch.has-hover ? Theme.surface-hover : transparent);
+                    border-width: self.is-active ? Theme.border-width : 0px;
+                    border-color: Theme.timeline-focus;
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 12px;
+                        spacing: 8px;
+                        alignment: start;
+
+                        VerticalLayout {
+                            alignment: center;
+                            width: 14px;
+                            if root.sort-mode == opt.mode : Image {
+                                width: 13px;
+                                height: 13px;
+                                source: @image-url("../icons/check.svg");
+                                image-fit: contain;
+                                colorize: Theme.timeline-focus;
+                            }
+                        }
+
+                        Text {
+                            text: opt.label;
+                            color: root.sort-mode == opt.mode ? Theme.ink : Theme.ink-muted;
+                            font-size: 12px;
+                            font-weight: root.sort-mode == opt.mode ? 600 : 500;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    sort-opt-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.sort-mode = opt.mode;
+                            root.sort-menu-open = false;
+                            root.sort-mode-changed(root.sort-mode + (root.sort-reversed ? 10 : 0));
                         }
                     }
                 }

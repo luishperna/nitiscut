@@ -63,6 +63,9 @@ type SharedProjectThumbCache =
 pub(crate) struct ScannedProject {
     summary: ProjectSummary,
     updated_label: String,
+    modified_time: std::time::SystemTime,
+    created_time: std::time::SystemTime,
+    duration_ms: u64,
     resolution_label: String,
     is_vertical: bool,
     clips_label: String,
@@ -553,23 +556,28 @@ fn scan_saved_projects_fast(
     for entry in entries.filter_map(Result::ok) {
         let path = entry.path();
         if path.is_dir() {
-            let modified = entry
-                .metadata()
-                .and_then(|m| m.modified())
+            let meta = entry.metadata().ok();
+            let modified = meta
+                .as_ref()
+                .and_then(|m| m.modified().ok())
                 .unwrap_or(std::time::UNIX_EPOCH);
+            let created = meta
+                .as_ref()
+                .and_then(|m| m.created().ok())
+                .unwrap_or(modified);
             let ws = ProjectWorkspace::from_existing_dir(path);
             let takes = list_project_takes(&ws);
             let take_count = takes.len();
             let is_vertical = detect_project_is_vertical(&ws);
 
             // Compute fast clip count + total duration label from MP4 headers (<1ms per file)
+            let total_ms: u64 = takes
+                .iter()
+                .filter_map(|p| probe_mp4_metadata_fast(p).and_then(|m| m.duration_ms))
+                .sum();
             let clips_label = if take_count == 0 {
                 String::new()
             } else {
-                let total_ms: u64 = takes
-                    .iter()
-                    .filter_map(|p| probe_mp4_metadata_fast(p).and_then(|m| m.duration_ms))
-                    .sum();
                 let count_txt = if take_count == 1 {
                     "1 clipe".to_owned()
                 } else {
@@ -661,6 +669,9 @@ fn scan_saved_projects_fast(
                         take_count,
                     },
                     updated_label: format_relative_time(modified),
+                    modified_time: modified,
+                    created_time: created,
+                    duration_ms: total_ms,
                     resolution_label,
                     is_vertical,
                     clips_label,
@@ -2362,14 +2373,26 @@ fn run_project_export_and_voiceover_worker(
                 (idx, cloned)
             })
             .collect();
-        if sort_mode == 1 {
-            filtered.sort_by(|a, b| {
-                a.1.summary
-                    .name
-                    .to_lowercase()
-                    .cmp(&b.1.summary.name.to_lowercase())
-            });
-        }
+        let sort_field = sort_mode % 10;
+        let sort_reversed = sort_mode >= 10;
+        filtered.sort_by(|a, b| {
+            let ord = match sort_field {
+                1 => b.1.created_time.cmp(&a.1.created_time),
+                2 => {
+                    a.1.summary
+                        .name
+                        .to_lowercase()
+                        .cmp(&b.1.summary.name.to_lowercase())
+                }
+                3 => b.1.duration_ms.cmp(&a.1.duration_ms),
+                _ => b.1.modified_time.cmp(&a.1.modified_time),
+            };
+            if sort_reversed {
+                ord.reverse()
+            } else {
+                ord
+            }
+        });
         let _ = tx.try_send(BackendUiEvent::ProjectsRefreshed {
             root_dir: root.to_path_buf(),
             projects: filtered,
@@ -2497,6 +2520,9 @@ fn run_project_export_and_voiceover_worker(
                             take_count: 0,
                         },
                         updated_label: "agora mesmo".to_owned(),
+                        modified_time: std::time::SystemTime::now(),
+                        created_time: std::time::SystemTime::now(),
+                        duration_ms: 0,
                         resolution_label: String::new(),
                         is_vertical: false,
                         clips_label: String::new(),
