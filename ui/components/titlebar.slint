@@ -446,7 +446,7 @@ export component TitleBar inherits Rectangle {
                 alignment: center;
                 HorizontalLayout {
                     spacing: 2px;
-                    IconButton {
+                    if root.active-mode != 0 : IconButton {
                         icon: @image-url("../icons/settings.svg");
                         icon-size: 14px;
                         width: 28px;
