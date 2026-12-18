@@ -1,39 +1,139 @@
-// NitisCut Minimalist Settings Modal
+// NitisCut Structured Settings Modal (Sidebar + Categorized Content)
 // License: GPL-3.0-only
 
 import { Theme } from "../theme.slint";
+
+component SettingsNavItem inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 34px;
+    border-radius: Theme.radius-sm;
+    background: root.active
+        ? Theme.surface-active
+        : (nav-touch.has-hover ? Theme.surface-hover : transparent);
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        alignment: start;
+
+        VerticalLayout {
+            alignment: center;
+            Image {
+                width: 14px;
+                height: 14px;
+                source: root.icon;
+                image-fit: contain;
+                colorize: root.active ? Theme.ink : Theme.ink-muted;
+            }
+        }
+
+        Text {
+            text: root.label;
+            color: root.active ? Theme.ink : Theme.ink-muted;
+            font-size: 12px;
+            font-weight: root.active ? 600 : 500;
+            vertical-alignment: center;
+        }
+    }
+
+    nav-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
 
 component ShortcutRow inherits HorizontalLayout {
     in property <string> action-label;
     in property <string> keys-label;
 
     alignment: space-between;
-    height: 28px;
+    height: 34px;
 
     Text {
         text: root.action-label;
-        color: Theme.ink-muted;
+        color: Theme.ink;
         font-size: 12px;
         vertical-alignment: center;
     }
 
-    Rectangle {
-        height: 22px;
-        border-radius: Theme.radius-sm;
-        background: Theme.code-bg;
-        border-width: Theme.border-width;
-        border-color: Theme.border-subtle;
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            height: 24px;
+            border-radius: Theme.radius-sm;
+            background: Theme.code-bg;
+            border-width: Theme.border-width;
+            border-color: Theme.border-subtle;
 
-        HorizontalLayout {
-            padding-left: 8px;
-            padding-right: 8px;
+            HorizontalLayout {
+                padding-left: 9px;
+                padding-right: 9px;
 
-            Text {
-                text: root.keys-label;
-                color: Theme.ink;
-                font-size: 11px;
-                font-weight: 600;
-                vertical-alignment: center;
+                Text {
+                    text: root.keys-label;
+                    color: Theme.ink;
+                    font-size: 11px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+component InfoRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> description: "";
+    in property <string> value-label;
+
+    alignment: space-between;
+    spacing: Theme.spacing-md;
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        spacing: 2px;
+        alignment: center;
+
+        Text {
+            text: root.label;
+            color: Theme.ink;
+            font-size: 13px;
+            font-weight: 600;
+        }
+
+        if root.description != "" : Text {
+            text: root.description;
+            color: Theme.ink-subtle;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+    }
+
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            height: 28px;
+            border-radius: Theme.radius-sm;
+            background: Theme.code-bg;
+            border-width: Theme.border-width;
+            border-color: Theme.border-subtle;
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+
+                Text {
+                    text: root.value-label;
+                    color: Theme.ink-muted;
+                    font-size: 11px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
             }
         }
     }
@@ -42,6 +142,8 @@ component ShortcutRow inherits HorizontalLayout {
 export component SettingsModal inherits Rectangle {
     in property <bool> open: false;
     in property <string> projects-root-label: "";
+    // 0 = Geral, 1 = Atalhos, 2 = Sobre
+    property <int> active-section: 0;
 
     callback close-requested();
     callback open-projects-root();
@@ -50,41 +152,63 @@ export component SettingsModal inherits Rectangle {
     visible: root.open;
     background: Theme.shadow;
 
-    // Backdrop click to close
+    // Full-screen backdrop: blocks all clicks, hover, and scroll events from reaching background
     TouchArea {
         clicked => { root.close-requested(); }
+        scroll-event(ev) => { return accept; }
     }
 
     Rectangle {
-        width: 500px;
-        height: Math.min(580px, parent.height - 48px);
+        width: Math.min(820px, parent.width - 64px);
+        height: Math.min(580px, parent.height - 64px);
         border-radius: Theme.radius-lg;
-        background: Theme.surface-elevated;
+        background: Theme.surface;
         border-width: Theme.border-width;
         border-color: Theme.border-strong;
         clip: true;
 
-        // Absorb clicks inside modal
-        TouchArea {}
+        // Absorb clicks & scroll inside modal so nothing leaks to viewport/timeline behind
+        TouchArea {
+            scroll-event(ev) => { return accept; }
+        }
 
         VerticalLayout {
-            padding: Theme.spacing-lg;
-            spacing: Theme.spacing-md;
+            spacing: 0px;
 
-            HorizontalLayout {
-                alignment: space-between;
+            // Top Header (centered icon + title, right close button)
+            Rectangle {
+                height: 48px;
+                background: Theme.surface;
 
-                Text {
-                    text: "Configurações";
-                    color: Theme.ink;
-                    font-size: 15px;
-                    font-weight: 700;
-                    vertical-alignment: center;
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+
+                    VerticalLayout {
+                        alignment: center;
+                        Image {
+                            width: 15px;
+                            height: 15px;
+                            source: @image-url("../icons/sliders.svg");
+                            image-fit: contain;
+                            colorize: Theme.timeline-focus;
+                        }
+                    }
+
+                    Text {
+                        text: "Configurações";
+                        color: Theme.ink;
+                        font-size: 14px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
                 }
 
                 Rectangle {
-                    width: 26px;
-                    height: 26px;
+                    x: parent.width - self.width - 12px;
+                    y: (parent.height - self.height) / 2;
+                    width: 28px;
+                    height: 28px;
                     border-radius: Theme.radius-sm;
                     background: close-t.has-hover ? Theme.surface-hover : transparent;
 
@@ -108,162 +232,333 @@ export component SettingsModal inherits Rectangle {
                 background: Theme.border-subtle;
             }
 
-            // Projects directory
-            VerticalLayout {
-                spacing: 6px;
+            // Main 2-Column Body: Left Sidebar + Right Content Pane
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 0px;
 
-                Text {
-                    text: "Pasta de projetos";
-                    color: Theme.ink;
-                    font-size: 12px;
-                    font-weight: 600;
+                // Left Category Sidebar
+                Rectangle {
+                    width: 204px;
+                    background: Theme.surface;
+
+                    VerticalLayout {
+                        padding: Theme.spacing-md;
+                        spacing: 4px;
+                        alignment: start;
+
+                        SettingsNavItem {
+                            icon: @image-url("../icons/sliders.svg");
+                            label: "Geral";
+                            active: root.active-section == 0;
+                            clicked => { root.active-section = 0; }
+                        }
+
+                        SettingsNavItem {
+                            icon: @image-url("../icons/book-open.svg");
+                            label: "Atalhos";
+                            active: root.active-section == 1;
+                            clicked => { root.active-section = 1; }
+                        }
+
+                        SettingsNavItem {
+                            icon: @image-url("../icons/sparkles.svg");
+                            label: "Sobre";
+                            active: root.active-section == 2;
+                            clicked => { root.active-section = 2; }
+                        }
+                    }
                 }
 
-                HorizontalLayout {
-                    spacing: Theme.spacing-sm;
+                // Vertical Separator
+                Rectangle {
+                    width: Theme.border-width;
+                    background: Theme.border-subtle;
+                }
 
-                    Rectangle {
-                        horizontal-stretch: 1;
-                        height: 32px;
-                        border-radius: Theme.radius-sm;
-                        background: Theme.code-bg;
-                        border-width: Theme.border-width;
-                        border-color: Theme.border-subtle;
+                // Right Content Area
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: Theme.surface-elevated;
 
-                        HorizontalLayout {
-                            padding-left: 10px;
-                            padding-right: 10px;
+                    // SECTION 0: GERAL
+                    if root.active-section == 0 : VerticalLayout {
+                        padding-left: 28px;
+                        padding-right: 28px;
+                        padding-top: 22px;
+                        padding-bottom: 22px;
+                        spacing: 20px;
+                        alignment: start;
 
-                            Text {
-                                text: root.projects-root-label;
-                                color: Theme.ink-muted;
-                                font-size: 11px;
-                                vertical-alignment: center;
-                                overflow: elide;
-                            }
-                        }
-                    }
-
-                    Rectangle {
-                        height: 32px;
-                        border-radius: Theme.radius-sm;
-                        background: change-t.has-hover ? Theme.surface-hover : Theme.surface;
-                        border-width: Theme.border-width;
-                        border-color: Theme.border-strong;
-
-                        HorizontalLayout {
-                            padding-left: 12px;
-                            padding-right: 12px;
-                            alignment: center;
-
-                            Text {
-                                text: "Alterar";
-                                color: Theme.ink;
-                                font-size: 11px;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                            }
-                        }
-
-                        change-t := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.change-projects-root(); }
-                        }
-                    }
-
-                    Rectangle {
-                        height: 32px;
-                        border-radius: Theme.radius-sm;
-                        background: open-t.has-hover ? Theme.surface-hover : Theme.surface;
-                        border-width: Theme.border-width;
-                        border-color: Theme.border-strong;
-
-                        HorizontalLayout {
-                            padding-left: 10px;
-                            padding-right: 12px;
-                            spacing: 6px;
-                            alignment: center;
+                        // Projects Root Directory
+                        VerticalLayout {
+                            spacing: 10px;
 
                             VerticalLayout {
-                                alignment: center;
-                                Image {
-                                    width: 13px;
-                                    height: 13px;
-                                    source: @image-url("../icons/folder-open.svg");
-                                    image-fit: contain;
-                                    colorize: Theme.ink;
+                                spacing: 2px;
+
+                                Text {
+                                    text: "Pasta de projetos";
+                                    color: Theme.ink;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                }
+
+                                Text {
+                                    text: "Local padrão onde suas gravações e projetos são salvos.";
+                                    color: Theme.ink-subtle;
+                                    font-size: 11px;
                                 }
                             }
 
-                            Text {
-                                text: "Abrir";
-                                color: Theme.ink;
-                                font-size: 11px;
-                                font-weight: 600;
-                                vertical-alignment: center;
+                            HorizontalLayout {
+                                spacing: Theme.spacing-sm;
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: 34px;
+                                    border-radius: Theme.radius-sm;
+                                    background: Theme.code-bg;
+                                    border-width: Theme.border-width;
+                                    border-color: Theme.border-subtle;
+
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 12px;
+
+                                        Text {
+                                            text: root.projects-root-label;
+                                            color: Theme.ink-muted;
+                                            font-size: 11px;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    height: 34px;
+                                    border-radius: Theme.radius-sm;
+                                    background: change-t.has-hover ? Theme.surface-hover : Theme.surface;
+                                    border-width: Theme.border-width;
+                                    border-color: Theme.border-strong;
+
+                                    HorizontalLayout {
+                                        padding-left: 14px;
+                                        padding-right: 14px;
+                                        alignment: center;
+
+                                        Text {
+                                            text: "Alterar";
+                                            color: Theme.ink;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    change-t := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.change-projects-root(); }
+                                    }
+                                }
+
+                                Rectangle {
+                                    height: 34px;
+                                    border-radius: Theme.radius-sm;
+                                    background: open-t.has-hover ? Theme.surface-hover : Theme.surface;
+                                    border-width: Theme.border-width;
+                                    border-color: Theme.border-strong;
+
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 14px;
+                                        spacing: 6px;
+                                        alignment: center;
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Image {
+                                                width: 13px;
+                                                height: 13px;
+                                                source: @image-url("../icons/folder-open.svg");
+                                                image-fit: contain;
+                                                colorize: Theme.ink;
+                                            }
+                                        }
+
+                                        Text {
+                                            text: "Abrir";
+                                            color: Theme.ink;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    open-t := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.open-projects-root(); }
+                                    }
+                                }
                             }
                         }
 
-                        open-t := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.open-projects-root(); }
+                        Rectangle {
+                            height: Theme.border-width;
+                            background: Theme.border-subtle;
+                        }
+
+                        InfoRow {
+                            label: "Formato de mídia";
+                            description: "Gravação e exportação direta sem formato proprietário.";
+                            value-label: "MP4 · H.264 / HEVC + AAC";
+                        }
+
+                        Rectangle {
+                            height: Theme.border-width;
+                            background: Theme.border-subtle;
+                        }
+
+                        InfoRow {
+                            label: "Timeline magnética";
+                            description: "Fecha lacunas automaticamente ao dividir, excluir ou mover clipes.";
+                            value-label: "Sempre ativa";
+                        }
+
+                        Rectangle {
+                            height: Theme.border-width;
+                            background: Theme.border-subtle;
+                        }
+
+                        InfoRow {
+                            label: "Presets de exportação";
+                            description: "Prontos para publicação horizontal e vertical.";
+                            value-label: "16:9 YouTube · 9:16 Reels";
                         }
                     }
-                }
-            }
 
-            // Keyboard Shortcuts (scrollable so rows never overflow the modal card)
-            Text {
-                text: "Atalhos";
-                color: Theme.ink;
-                font-size: 12px;
-                font-weight: 600;
-            }
+                    // SECTION 1: ATALHOS
+                    if root.active-section == 1 : VerticalLayout {
+                        padding-left: 28px;
+                        padding-right: 20px;
+                        padding-top: 20px;
+                        padding-bottom: 20px;
+                        spacing: 12px;
 
-            shortcuts-flick := Flickable {
-                vertical-stretch: 1;
-                content-width: self.width;
-                content-height: shortcuts-col.preferred-height;
+                        shortcuts-flick := Flickable {
+                            vertical-stretch: 1;
+                            content-width: self.width;
+                            content-height: shortcuts-col.preferred-height;
 
-                shortcuts-col := VerticalLayout {
-                    width: shortcuts-flick.width;
-                    spacing: 4px;
+                            shortcuts-col := VerticalLayout {
+                                width: shortcuts-flick.width - 8px;
+                                spacing: 4px;
 
-                    ShortcutRow { action-label: "Reproduzir / Pausar"; keys-label: "Espaço"; }
-                    ShortcutRow { action-label: "Dividir clipe na agulha"; keys-label: "S / Ctrl + B"; }
-                    ShortcutRow { action-label: "Excluir selecionado"; keys-label: "Delete"; }
-                    ShortcutRow { action-label: "Mutar / Desmutar clipe"; keys-label: "M"; }
-                    ShortcutRow { action-label: "Adicionar Texto / Imagem / PiP"; keys-label: "T / I / P"; }
-                    ShortcutRow { action-label: "Gravar / Parar narração"; keys-label: "V"; }
-                    ShortcutRow { action-label: "Importar vídeos / Exportar"; keys-label: "Ctrl + I / Ctrl + E"; }
-                    ShortcutRow { action-label: "Selecionar todos / vários takes"; keys-label: "Ctrl + A / Ctrl·Shift + Clique"; }
-                    ShortcutRow { action-label: "Desfazer / Refazer"; keys-label: "Ctrl + Z / Ctrl + Y"; }
-                    ShortcutRow { action-label: "Avançar / Voltar 1 frame"; keys-label: "← / →"; }
-                    ShortcutRow { action-label: "Take anterior / próximo"; keys-label: "Ctrl + ← / →"; }
-                    ShortcutRow { action-label: "Zoom da timeline / Ajustar"; keys-label: "Ctrl + Scroll / + / - / 0"; }
-                }
-            }
+                                Text {
+                                    text: "REPRODUÇÃO E NAVEGAÇÃO";
+                                    color: Theme.ink-subtle;
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    letter-spacing: 0.8px;
+                                }
 
-            Rectangle {
-                height: Theme.border-width;
-                background: Theme.border-subtle;
-            }
+                                ShortcutRow { action-label: "Reproduzir / Pausar"; keys-label: "Espaço"; }
+                                ShortcutRow { action-label: "Avançar / Voltar 1 quadro"; keys-label: "← / →"; }
+                                ShortcutRow { action-label: "Take anterior / próximo"; keys-label: "Ctrl + ← / →"; }
+                                ShortcutRow { action-label: "Expandir Prévia / Sair da Tela Cheia"; keys-label: "F / Esc"; }
+                                ShortcutRow { action-label: "Zoom da timeline / Ajustar"; keys-label: "Ctrl + Scroll / + / - / 0"; }
 
-            HorizontalLayout {
-                alignment: space-between;
+                                Rectangle {
+                                    height: 12px;
+                                    background: transparent;
+                                }
 
-                Text {
-                    text: "NitisCut · GPL-3.0-only";
-                    color: Theme.ink-subtle;
-                    font-size: 11px;
-                    vertical-alignment: center;
-                }
+                                Text {
+                                    text: "EDIÇÃO E CAMADAS";
+                                    color: Theme.ink-subtle;
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    letter-spacing: 0.8px;
+                                }
 
-                Text {
-                    text: "MP4 H.264 / HEVC";
-                    color: Theme.ink-subtle;
-                    font-size: 11px;
-                    vertical-alignment: center;
+                                ShortcutRow { action-label: "Dividir clipe na agulha"; keys-label: "S / Ctrl + B"; }
+                                ShortcutRow { action-label: "Juntar clipes selecionados"; keys-label: "J"; }
+                                ShortcutRow { action-label: "Copiar e colar (duplicar)"; keys-label: "Ctrl + D"; }
+                                ShortcutRow { action-label: "Excluir selecionado"; keys-label: "Delete"; }
+                                ShortcutRow { action-label: "Mutar / Desmutar clipe"; keys-label: "M"; }
+                                ShortcutRow { action-label: "Adicionar Texto / Imagem / PiP"; keys-label: "T / I / P"; }
+                                ShortcutRow { action-label: "Gravar / Parar narração"; keys-label: "V"; }
+
+                                Rectangle {
+                                    height: 12px;
+                                    background: transparent;
+                                }
+
+                                Text {
+                                    text: "PROJETO E SELEÇÃO";
+                                    color: Theme.ink-subtle;
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    letter-spacing: 0.8px;
+                                }
+
+                                ShortcutRow { action-label: "Selecionar todos / vários takes"; keys-label: "Ctrl + A / Ctrl·Shift + Clique"; }
+                                ShortcutRow { action-label: "Importar vídeos / Exportar"; keys-label: "Ctrl + I / Ctrl + E"; }
+                                ShortcutRow { action-label: "Desfazer / Refazer"; keys-label: "Ctrl + Z / Ctrl + Y"; }
+                            }
+                        }
+                    }
+
+                    // SECTION 2: SOBRE
+                    if root.active-section == 2 : VerticalLayout {
+                        padding-left: 28px;
+                        padding-right: 28px;
+                        padding-top: 26px;
+                        padding-bottom: 22px;
+                        spacing: 18px;
+                        alignment: start;
+
+                        VerticalLayout {
+                            spacing: 6px;
+
+                            Text {
+                                text: "NitisCut";
+                                color: Theme.ink;
+                                font-size: 18px;
+                                font-weight: 700;
+                            }
+
+                            Text {
+                                text: "Gravador inteligente com auto-corte por detecção de movimento e editor rápido de vídeo para processos criativos e publicação em 16:9 e 9:16.";
+                                color: Theme.ink-muted;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        Rectangle {
+                            height: Theme.border-width;
+                            background: Theme.border-subtle;
+                        }
+
+                        InfoRow {
+                            label: "Licença";
+                            description: "Software livre e de código aberto.";
+                            value-label: "GPL-3.0-only";
+                        }
+
+                        Rectangle {
+                            height: Theme.border-width;
+                            background: Theme.border-subtle;
+                        }
+
+                        InfoRow {
+                            label: "Pipeline de mídia";
+                            description: "Compatível com arquivos MP4 padrão sem conversão proprietária.";
+                            value-label: "FFmpeg · H.264 / HEVC";
+                        }
+                    }
                 }
             }
         }
