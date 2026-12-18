@@ -103,6 +103,22 @@ impl EditorSession {
         self.playhead = TimecodeMs::new(position.as_u64().min(max_ms));
     }
 
+    /// Steps the playhead forward or backward by `delta_frames` at `fps` (e.g. `±1` frame at 30fps),
+    /// clamping cleanly to `[0, total_duration_ms]`.
+    pub fn seek_frames(&mut self, delta_frames: i32, fps: u32) -> TimecodeMs {
+        let rate = u64::from(fps.max(1));
+        let cur_ms = self.playhead.as_u64();
+        let cur_frame = (cur_ms.saturating_mul(rate)) / 1_000;
+        let next_frame = (cur_frame as i64 + i64::from(delta_frames)).max(0) as u64;
+        let target_ms = if next_frame == 0 {
+            0
+        } else {
+            (next_frame.saturating_mul(1_000).saturating_add(rate - 1)) / rate
+        };
+        self.seek(TimecodeMs::new(target_ms));
+        self.playhead
+    }
+
     /// Jumps the playhead to the start of the previous take (clip) on the base track.
     ///
     /// If the playhead is mid-way through a take, jumps to the start of the current take;

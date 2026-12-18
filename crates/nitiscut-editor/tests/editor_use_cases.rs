@@ -341,6 +341,15 @@ fn seek_next_and_previous_take_navigates_clip_boundaries() {
     assert_eq!(editor.seek_previous_take().as_u64(), 4_000);
     editor.seek(TimecodeMs::new(7_250));
     assert_eq!(editor.seek_next_take().as_u64(), 10_000);
+
+    // Frame-by-frame stepping at 30fps advances/rewinds exact SMPTE frames
+    editor.seek(TimecodeMs::ZERO);
+    let f1 = editor.seek_frames(1, 30);
+    assert_eq!(f1.format_smpte(30), "00:00:00:01");
+    let f2 = editor.seek_frames(1, 30);
+    assert_eq!(f2.format_smpte(30), "00:00:00:02");
+    let back = editor.seek_frames(-1, 30);
+    assert_eq!(back.format_smpte(30), "00:00:00:01");
 }
 
 #[test]
