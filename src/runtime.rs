@@ -2317,14 +2317,20 @@ fn load_project_and_notify(
         .as_ref()
         .map(|tl| {
             let mut seen = std::collections::HashSet::new();
-            tl.audio_track
-                .clips()
-                .iter()
-                .filter(|c| seen.insert(c.source_path.clone()))
-                .map(|c| c.source_path.clone())
-                .collect()
+            let mut paths = Vec::new();
+            for c in tl.audio_track.clips() {
+                if seen.insert(c.source_path.clone()) {
+                    paths.push(c.source_path.clone());
+                }
+            }
+            for c in tl.base_track.clips() {
+                if seen.insert(c.source_path.clone()) {
+                    paths.push(c.source_path.clone());
+                }
+            }
+            paths
         })
-        .unwrap_or_default();
+        .unwrap_or_else(|| takes.iter().map(|(p, _, _)| p.clone()).collect());
 
     let _ = rec_tx.try_send(RecordCommand::SetActiveProject(project.clone()));
     let _ = rec_tx.try_send(RecordCommand::SetCameraActive(effective_mode == 1));
@@ -3193,9 +3199,18 @@ fn run_project_export_and_voiceover_worker(
                                 });
                         }
 
-                        // Phase 2b: Generate uncached filmstrips in parallel without blocking Play/Seek
+                        // Phase 2b: Generate uncached filmstrips & audio waveforms in parallel without blocking Play/Seek
+                        let wf_paths: Vec<PathBuf> =
+                            missing_filmstrips.iter().map(|(p, _)| p.clone()).collect();
                         spawn_parallel_clip_filmstrips(
                             missing_filmstrips,
+                            gen_id,
+                            Arc::clone(&current_gen),
+                            Arc::clone(&stop_flag),
+                            ui_tx_bg.clone(),
+                        );
+                        spawn_audio_waveform_extraction(
+                            wf_paths,
                             gen_id,
                             current_gen,
                             stop_flag,
@@ -3663,13 +3678,19 @@ pub fn drain_backend_events(
             } => {
                 register_audio_waveform(path.clone(), duration_ms, peaks);
                 let ed = session.borrow();
-                if ed
+                let matches_audio = ed
                     .timeline()
                     .audio_track
                     .clips()
                     .iter()
-                    .any(|c| c.source_path == path)
-                {
+                    .any(|c| c.source_path == path);
+                let matches_base = ed
+                    .timeline()
+                    .base_track
+                    .clips()
+                    .iter()
+                    .any(|c| c.source_path == path);
+                if matches_audio || matches_base {
                     sync_editor_ui(window, &ed, &export_vm);
                 }
             }
