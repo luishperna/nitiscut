@@ -1093,8 +1093,8 @@ struct ResolvedClip {
 fn resolve_clip_at(timeline: &Timeline, timeline_ms: u64) -> Option<ResolvedClip> {
     let placements = timeline.base_track.placements();
     let clips = timeline.base_track.clips();
-    for (idx, (clip, p)) in clips.iter().zip(placements.iter()).enumerate() {
-        if timeline_ms < p.end_ms || idx + 1 == clips.len() {
+    for (clip, p) in clips.iter().zip(placements.iter()) {
+        if timeline_ms < p.end_ms {
             let offset_eff = timeline_ms.saturating_sub(p.start_ms);
             let source_offset = (offset_eff as f64 * f64::from(clip.speed.value())).round() as u64;
             let source_ms = clip
@@ -1251,9 +1251,19 @@ fn run_editor_player(
                                 win.set_clip_rotation_deg(clip_rot);
                                 win.set_editor_frame(Image::from_rgb8(buf));
                                 win.set_has_editor_frame(true);
+                                win.set_editor_past_video(false);
                             }
                         });
                     }
+                } else {
+                    let past_video = !timeline.base_track.is_empty();
+                    let weak_ui = weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = weak_ui.upgrade() {
+                            win.set_has_editor_frame(false);
+                            win.set_editor_past_video(past_video);
+                        }
+                    });
                 }
                 for (ui_index, pip_path, pip_source_ms) in
                     active_pip_overlays_at(&timeline, position_ms)
@@ -1327,6 +1337,134 @@ fn run_editor_player(
                     }
 
                     let Some(resolved) = resolve_clip_at(&timeline, cursor_ms) else {
+                        // Past end of base video: keep playing audio / overlays over a black preview canvas
+                        let black_start_cursor = cursor_ms;
+                        let black_started = Instant::now();
+                        let mut black_frame_index: u64 = 0;
+                        let past_video = !timeline.base_track.is_empty();
+
+                        while !stop.load(Ordering::Relaxed)
+                            && playing_flag.load(Ordering::Acquire)
+                            && cursor_ms < total_ms
+                        {
+                            if !rx.is_empty() {
+                                interrupted_by_cmd = true;
+                                break;
+                            }
+
+                            let frame_pts_ms = (black_frame_index * 1_000) / EDITOR_PLAYBACK_FPS;
+                            black_frame_index += 1;
+                            cursor_ms = black_start_cursor
+                                .saturating_add(frame_pts_ms)
+                                .min(total_ms);
+                            playback_cursor_ms.store(cursor_ms, Ordering::Release);
+                            playback_cursor_dirty.store(true, Ordering::Release);
+
+                            // Keep voiceover / audio track synchronized past video end
+                            match active_audio_clip_at(&timeline, cursor_ms) {
+                                Some((audio_idx, audio_path, offset_ms, rem_ms, vol)) => {
+                                    let needs_spawn = active_vo_audio
+                                        .as_ref()
+                                        .is_none_or(|(idx, _)| *idx != audio_idx);
+                                    if needs_spawn {
+                                        if let Some((_, old)) = active_vo_audio.take() {
+                                            old.stop();
+                                        }
+                                        if let Some(player) = ActiveAudioPlayer::spawn(
+                                            &audio_path,
+                                            offset_ms,
+                                            rem_ms,
+                                            1.0,
+                                            vol,
+                                        ) {
+                                            active_vo_audio = Some((audio_idx, player));
+                                        }
+                                    }
+                                }
+                                None => {
+                                    if let Some((_, old)) = active_vo_audio.take() {
+                                        old.stop();
+                                    }
+                                }
+                            }
+
+                            // Keep PiP overlays synchronized past video end
+                            let desired_pips = active_pip_overlays_at(&timeline, cursor_ms);
+                            let desired_ids: Vec<i32> =
+                                desired_pips.iter().map(|(id, _, _)| *id).collect();
+                            let stale_ids: Vec<i32> = active_pips
+                                .keys()
+                                .copied()
+                                .filter(|id| !desired_ids.contains(id))
+                                .collect();
+                            for id in stale_ids {
+                                if let Some(old) = active_pips.remove(&id) {
+                                    old.stop();
+                                }
+                            }
+                            let mut pip_frame_updates: Vec<(
+                                i32,
+                                PathBuf,
+                                SharedPixelBuffer<Rgb8Pixel>,
+                            )> = Vec::new();
+                            for (ui_idx, pip_path, pip_src_ms) in desired_pips {
+                                if !active_pips.contains_key(&ui_idx) {
+                                    if let Some(stream) =
+                                        ActivePipStream::spawn(ui_idx, pip_path.clone(), pip_src_ms)
+                                    {
+                                        active_pips.insert(ui_idx, stream);
+                                    }
+                                }
+                                if let Some(pip) = active_pips.get_mut(&ui_idx) {
+                                    if pip.stdout.read_exact(&mut pip.raw).is_ok() {
+                                        pip_frame_updates.push((
+                                            pip.ui_index,
+                                            pip.path.clone(),
+                                            SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
+                                                &pip.raw,
+                                                PIP_PREVIEW_W,
+                                                PIP_PREVIEW_H,
+                                            ),
+                                        ));
+                                    }
+                                }
+                            }
+
+                            if !ui_in_flight.swap(true, Ordering::AcqRel) {
+                                let (display_ms, _) = timeline.ruler_scale_ms();
+                                let frac = (cursor_ms as f64 / display_ms.max(1) as f64) as f32;
+                                let tc = TimecodeMs::new(cursor_ms).format_smpte(30);
+                                let weak_ui = weak.clone();
+                                let done = Arc::clone(&ui_in_flight);
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(win) = weak_ui.upgrade() {
+                                        win.set_has_editor_frame(false);
+                                        win.set_editor_past_video(past_video);
+                                        win.set_playhead_fraction(frac);
+                                        win.set_timecode(SharedString::from(tc));
+                                        for (pip_idx, pip_path, pip_buf) in pip_frame_updates {
+                                            let img = Image::from_rgb8(pip_buf);
+                                            register_pip_frame(pip_path, img.clone());
+                                            update_pip_viewport_frame(&win, pip_idx, img);
+                                        }
+                                    }
+                                    done.store(false, Ordering::Release);
+                                });
+                            }
+
+                            if cursor_ms >= total_ms {
+                                break;
+                            }
+
+                            let next_pts_ms = (black_frame_index * 1_000) / EDITOR_PLAYBACK_FPS;
+                            let now_elapsed = black_started.elapsed().as_millis() as u64;
+                            if next_pts_ms > now_elapsed {
+                                thread::sleep(Duration::from_millis(
+                                    (next_pts_ms - now_elapsed)
+                                        .min(frame_interval.as_millis() as u64),
+                                ));
+                            }
+                        }
                         break;
                     };
 
@@ -1530,6 +1668,7 @@ fn run_editor_player(
                                     win.set_clip_rotation_deg(clip_rot);
                                     win.set_editor_frame(Image::from_rgb8(buf));
                                     win.set_has_editor_frame(true);
+                                    win.set_editor_past_video(false);
                                     win.set_playhead_fraction(frac);
                                     win.set_timecode(SharedString::from(tc));
                                     for (pip_idx, pip_path, pip_buf) in pip_frame_updates {
@@ -1585,10 +1724,22 @@ fn run_editor_player(
 
                 if !interrupted_by_cmd || !playing_flag.load(Ordering::Acquire) {
                     playing_flag.store(false, Ordering::Release);
+                    let reached_past_video = !interrupted_by_cmd
+                        && cursor_ms >= timeline.base_track.total_duration_ms()
+                        && !timeline.base_track.is_empty();
+                    let (display_ms, _) = timeline.ruler_scale_ms();
+                    let final_frac = (cursor_ms as f64 / display_ms.max(1) as f64) as f32;
+                    let final_tc = TimecodeMs::new(cursor_ms).format_smpte(30);
                     let weak_ui = weak.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(win) = weak_ui.upgrade() {
                             win.set_is_playing(false);
+                            if reached_past_video {
+                                win.set_has_editor_frame(false);
+                                win.set_editor_past_video(true);
+                                win.set_playhead_fraction(final_frac);
+                                win.set_timecode(SharedString::from(final_tc));
+                            }
                         }
                     });
                 }
@@ -3193,6 +3344,7 @@ fn run_project_export_and_voiceover_worker(
                                             if let Some(win) = weak_ui.upgrade() {
                                                 win.set_editor_frame(Image::from_rgb8(buf));
                                                 win.set_has_editor_frame(true);
+                                                win.set_editor_past_video(false);
                                             }
                                         });
                                     }

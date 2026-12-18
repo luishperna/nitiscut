@@ -152,9 +152,27 @@ pub fn update_pip_viewport_frame(window: &MainWindow, ui_index: i32, image: Imag
         for row in 0..vec_model.row_count() {
             if let Some(mut item) = vec_model.row_data(row) {
                 if item.ui_index == ui_index {
-                    item.image = image;
+                    item.image = image.clone();
                     item.has_image = true;
                     vec_model.set_row_data(row, item);
+                    break;
+                }
+            }
+        }
+    }
+    let ov_model = window.get_overlay_tracks();
+    if let Some(vec_model) = ov_model
+        .as_any()
+        .downcast_ref::<VecModel<OverlayTrackItem>>()
+    {
+        for row in 0..vec_model.row_count() {
+            if let Some(mut item) = vec_model.row_data(row) {
+                if item.index == ui_index {
+                    if !item.has_thumbnail {
+                        item.thumbnail = image;
+                        item.has_thumbnail = true;
+                        vec_model.set_row_data(row, item);
+                    }
                     break;
                 }
             }
@@ -258,15 +276,38 @@ pub fn apply_timeline_snapshot(window: &MainWindow, snap: &TimelineSnapshot) {
     let overlay_items: Vec<OverlayTrackItem> = snap
         .overlay_tracks
         .iter()
-        .map(|o| OverlayTrackItem {
-            index: o.index,
-            layer_name: SharedString::from(o.layer_name.as_str()),
-            item_label: SharedString::from(o.item_label.as_str()),
-            start_fraction: o.start_fraction,
-            width_fraction: o.width_fraction,
-            selected: o.selected,
-            visible: o.visible,
-            locked: o.locked,
+        .map(|o| {
+            let (has_thumbnail, thumbnail) = match (o.kind, &o.media_path) {
+                (1, Some(path)) => match cached_static_image(path) {
+                    Some(img) => (true, img),
+                    None => (false, Image::default()),
+                },
+                (2, Some(path)) => {
+                    let pip_img = PIP_FRAMES
+                        .with(|cache| cache.borrow().get(path).cloned())
+                        .or_else(|| {
+                            CLIP_FILMSTRIPS.with(|cache| cache.borrow().get(path).cloned())
+                        });
+                    match pip_img {
+                        Some(img) => (true, img),
+                        None => (false, Image::default()),
+                    }
+                }
+                _ => (false, Image::default()),
+            };
+            OverlayTrackItem {
+                index: o.index,
+                layer_name: SharedString::from(o.layer_name.as_str()),
+                item_label: SharedString::from(o.item_label.as_str()),
+                kind: o.kind,
+                has_thumbnail,
+                thumbnail,
+                start_fraction: o.start_fraction,
+                width_fraction: o.width_fraction,
+                selected: o.selected,
+                visible: o.visible,
+                locked: o.locked,
+            }
         })
         .collect();
 
@@ -408,6 +449,7 @@ pub fn sync_editor_ui(window: &MainWindow, session: &EditorSession, export_vm: &
         .set_selected_audio_duration_label(SharedString::from(insp.selected_audio_duration_label));
     window.set_can_undo(insp.can_undo);
     window.set_can_redo(insp.can_redo);
+    window.set_format_brush_active(session.is_format_brush_active());
     window.set_export_strategy_hint(SharedString::from(
         export_vm.strategy_hint(session.timeline()),
     ));
@@ -441,8 +483,15 @@ pub fn sync_editor_ui(window: &MainWindow, session: &EditorSession, export_vm: &
     window.set_clip_pan_y(active_pan_y);
     window.set_clip_rotation_deg(active_rot);
     window.set_recorded_takes_count(session.timeline().base_track.len() as i32);
+    let base_dur_ms = session.timeline().base_track.total_duration_ms();
     if session.timeline().base_track.is_empty() {
         window.set_has_editor_frame(false);
+        window.set_editor_past_video(false);
+    } else if playhead_ms >= base_dur_ms {
+        window.set_has_editor_frame(false);
+        window.set_editor_past_video(true);
+    } else {
+        window.set_editor_past_video(false);
     }
 }
 
@@ -552,6 +601,7 @@ fn notify_player_preview(
     };
     if ed.timeline().base_track.is_empty() {
         window.set_has_editor_frame(false);
+        window.set_editor_past_video(false);
         window.set_is_playing(false);
         let _ = sender.try_send(ExportCommand::StopPlayback);
     } else {
@@ -861,13 +911,23 @@ pub fn wire_editor_and_export_controls(
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
+        let tx = export_tx.clone();
         window.on_select_active_clip(move || {
             let mut ed = session.borrow_mut();
             if let Some(clip_id) = active_clip_id_at_playhead(&ed) {
-                if ed.select_clip(clip_id).is_ok() {
+                let applied = ed.is_format_brush_active();
+                let ok = if applied {
+                    ed.apply_format_brush_to_clip(clip_id).is_ok()
+                } else {
+                    ed.select_clip(clip_id).is_ok()
+                };
+                if ok {
                     if let Some(win) = weak.upgrade() {
                         win.set_inspector_open(true);
                         sync_editor_ui(&win, &ed, &export_vm.borrow());
+                        if applied {
+                            notify_player_preview(&win, &ed, &tx);
+                        }
                     }
                 }
             }
@@ -879,13 +939,25 @@ pub fn wire_editor_and_export_controls(
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
+        let tx = export_tx.clone();
         window.on_clip_clicked(move |idx, ctrl, shift| {
             if idx < 0 {
                 return;
             }
             let mut ed = session.borrow_mut();
             let index = idx as usize;
-            let changed = if shift {
+            let applied_brush = if ed.is_format_brush_active() {
+                if let Some(clip_id) = ed.timeline().base_track.clips().get(index).map(|c| c.id) {
+                    ed.apply_format_brush_to_clip(clip_id).unwrap_or(false)
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            let changed = if applied_brush {
+                true
+            } else if shift {
                 ed.select_clip_range(index).is_ok()
             } else if let Some(clip_id) = ed.timeline().base_track.clips().get(index).map(|c| c.id)
             {
@@ -900,7 +972,56 @@ pub fn wire_editor_and_export_controls(
             if changed {
                 if let Some(win) = weak.upgrade() {
                     sync_editor_ui(&win, &ed, &export_vm.borrow());
+                    if applied_brush {
+                        notify_player_preview(&win, &ed, &tx);
+                    }
                 }
+            }
+        });
+    }
+
+    // Duplicate (copy & paste) currently selected element (Take, Overlay, or Audio clip)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        let tx = export_tx.clone();
+        window.on_duplicate_selected_clicked(move || {
+            let mut ed = session.borrow_mut();
+            if ed.duplicate_selected().is_ok() {
+                if let Some(win) = weak.upgrade() {
+                    sync_editor_ui(&win, &ed, &export_vm.borrow());
+                    notify_player_preview(&win, &ed, &tx);
+                }
+            }
+        });
+    }
+
+    // Toggle Format Painter brush (capture properties from selected element or cancel)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_toggle_format_brush(move || {
+            let mut ed = session.borrow_mut();
+            if ed.toggle_format_brush().is_ok() {
+                if let Some(win) = weak.upgrade() {
+                    sync_editor_ui(&win, &ed, &export_vm.borrow());
+                }
+            }
+        });
+    }
+
+    // Cancel Format Painter brush (e.g. via Escape key)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_cancel_format_brush(move || {
+            let mut ed = session.borrow_mut();
+            ed.cancel_format_brush();
+            if let Some(win) = weak.upgrade() {
+                sync_editor_ui(&win, &ed, &export_vm.borrow());
             }
         });
     }
@@ -1702,16 +1823,26 @@ pub fn wire_editor_and_export_controls(
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
+        let tx = export_tx.clone();
         window.on_overlay_clicked(move |idx| {
             if idx < 0 {
                 return;
             }
             let mut ed = session.borrow_mut();
             if let Some(id) = ed.overlay_id_at_ui_index(idx as usize) {
-                if ed.select_overlay(id).is_ok() {
+                let applied = ed.is_format_brush_active();
+                let ok = if applied {
+                    ed.apply_format_brush_to_overlay(id).is_ok()
+                } else {
+                    ed.select_overlay(id).is_ok()
+                };
+                if ok {
                     if let Some(win) = weak.upgrade() {
                         win.set_inspector_open(true);
                         sync_editor_ui(&win, &ed, &export_vm.borrow());
+                        if applied {
+                            notify_player_preview(&win, &ed, &tx);
+                        }
                     }
                 }
             }
@@ -2218,14 +2349,24 @@ pub fn wire_editor_and_export_controls(
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
+        let tx = export_tx.clone();
         window.on_audio_clip_clicked(move |idx| {
             if idx < 0 {
                 return;
             }
             let mut ed = session.borrow_mut();
-            if ed.select_audio_clip_at(idx as usize).is_ok() {
+            let applied = ed.is_format_brush_active();
+            let ok = if applied {
+                ed.apply_format_brush_to_audio(idx as usize).is_ok()
+            } else {
+                ed.select_audio_clip_at(idx as usize).is_ok()
+            };
+            if ok {
                 if let Some(win) = weak.upgrade() {
                     sync_editor_ui(&win, &ed, &export_vm.borrow());
+                    if applied {
+                        notify_player_preview(&win, &ed, &tx);
+                    }
                 }
             }
         });

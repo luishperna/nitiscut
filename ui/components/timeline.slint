@@ -24,6 +24,9 @@ export struct OverlayTrackItem {
     index: int,
     layer-name: string,
     item-label: string,
+    kind: int,
+    has-thumbnail: bool,
+    thumbnail: image,
     start-fraction: float,
     width-fraction: float,
     selected: bool,
@@ -805,16 +808,65 @@ export component MagneticTimeline inherits Rectangle {
                                     background: ov.selected ? Theme.surface-active : (ov-touch.has-hover && !ov.locked ? Theme.surface-hover : Theme.timeline-overlay);
                                     border-width: ov.selected ? 2px : Theme.border-width;
                                     border-color: ov.selected ? Theme.timeline-focus : (ov.locked ? Theme.standby : Theme.border-strong);
+                                    clip: true;
 
-                                    Text {
-                                        x: Theme.spacing-sm;
-                                        width: parent.width - Theme.spacing-md;
-                                        text: ov.item-label;
-                                        color: Theme.ink;
-                                        font-size: 10px;
-                                        font-weight: ov.selected ? 600 : 400;
-                                        vertical-alignment: center;
-                                        overflow: elide;
+                                    HorizontalLayout {
+                                        padding-left: ov.has-thumbnail ? 3px : 6px;
+                                        padding-right: 6px;
+                                        padding-top: 2px;
+                                        padding-bottom: 2px;
+                                        spacing: 6px;
+                                        alignment: start;
+
+                                        // Visual thumbnail preview for Image & PiP Video overlays
+                                        if ov.has-thumbnail : Rectangle {
+                                            width: Math.min(34px, Math.max(18px, ov-block.width - 6px));
+                                            height: parent.height - 4px;
+                                            border-radius: 2px;
+                                            background: Theme.canvas;
+                                            clip: true;
+
+                                            Image {
+                                                width: 100%;
+                                                height: 100%;
+                                                source: ov.thumbnail;
+                                                image-fit: cover;
+                                            }
+                                        }
+
+                                        // Type icon badge for Text overlays or while media thumbnail loads
+                                        if !ov.has-thumbnail : VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                width: 18px;
+                                                height: 18px;
+                                                border-radius: 2px;
+                                                background: Theme.accent-soft;
+
+                                                Image {
+                                                    width: 11px;
+                                                    height: 11px;
+                                                    source: ov.kind == 0
+                                                        ? @image-url("../icons/type.svg")
+                                                        : (ov.kind == 1
+                                                            ? @image-url("../icons/image.svg")
+                                                            : @image-url("../icons/pip.svg"));
+                                                    image-fit: contain;
+                                                    colorize: Theme.ink;
+                                                }
+                                            }
+                                        }
+
+                                        if !ov.has-thumbnail || ov-block.width > 52px : Text {
+                                            min-width: 0px;
+                                            horizontal-stretch: 1;
+                                            text: ov.item-label;
+                                            color: Theme.ink;
+                                            font-size: 10px;
+                                            font-weight: ov.selected ? 600 : 500;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
                                     }
 
                                     ov-touch := TouchArea {
@@ -1488,12 +1540,14 @@ export component MagneticTimeline inherits Rectangle {
                                                     alignment: start;
                                                     horizontal-stretch: 1;
 
-                                                    if audio.is-voiceover : VerticalLayout {
+                                                    VerticalLayout {
                                                         alignment: center;
                                                         Image {
                                                             width: 10px;
                                                             height: 10px;
-                                                            source: @image-url("../icons/mic.svg");
+                                                            source: audio.is-voiceover
+                                                                ? @image-url("../icons/mic.svg")
+                                                                : @image-url("../icons/music.svg");
                                                             image-fit: contain;
                                                             colorize: audio.muted ? Theme.rec : Theme.ink;
                                                         }
@@ -1961,28 +2015,6 @@ export component MagneticTimeline inherits Rectangle {
                         TooltipState.visible = false;
                         root.split-clicked();
                     }
-                }
-            }
-        }
-    }
-
-    // Top Resize Splitter Handle (drag vertically to grow/shrink timeline height)
-    Rectangle {
-        x: 0px;
-        y: 0px;
-        width: parent.width;
-        height: 4px;
-        background: resize-top-touch.has-hover || resize-top-touch.pressed ? Theme.timeline-focus : transparent;
-        opacity: 0.7;
-
-        resize-top-touch := TouchArea {
-            property <length> grab-y: 0px;
-            mouse-cursor: ns-resize;
-            pointer-event(ev) => {
-                if (ev.kind == PointerEventKind.down) {
-                    self.grab-y = self.mouse-y;
-                } else if (ev.kind == PointerEventKind.move && self.pressed) {
-                    root.timeline-height = Math.clamp(root.timeline-height - (self.mouse-y - self.grab-y), 160px, 440px);
                 }
             }
         }

@@ -22,10 +22,13 @@ export component EditToolbar inherits Rectangle {
     in property <bool> can-undo: false;
     in property <bool> can-redo: false;
     in property <bool> voiceover-active: false;
+    in property <bool> format-brush-active: false;
 
     callback import-video-clicked();
     callback split-clicked();
     callback merge-clicked();
+    callback duplicate-clicked();
+    callback toggle-format-brush();
     callback delete-clicked();
     callback select-all-clicked();
     callback add-text-overlay();
@@ -104,6 +107,29 @@ export component EditToolbar inherits Rectangle {
                     active: root.is-batch;
                     enabled: root.has-clips && !root.is-recording;
                     clicked => { root.select-all-clicked(); }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: @image-url("../icons/copy.svg");
+                    tooltip: "Copiar e Colar Selecionado (Ctrl+D)";
+                    enabled: root.has-selection && !root.is-recording;
+                    clicked => { root.duplicate-clicked(); }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: @image-url("../icons/paintbrush.svg");
+                    tooltip: root.format-brush-active
+                        ? "Pincel Ativo: clique em outro elemento para aplicar (Esc cancela)"
+                        : "Pincel de Formatação: copiar propriedades para outro elemento";
+                    active: root.format-brush-active;
+                    enabled: (root.has-selection || root.format-brush-active) && !root.is-recording;
+                    clicked => { root.toggle-format-brush(); }
                 }
             }
 

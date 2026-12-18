@@ -128,7 +128,7 @@ component RotateHandle inherits Rectangle {
         source: @image-url("../icons/refresh-cw.svg");
         image-fit: contain;
         colorize: Theme.timeline-focus;
-        opacity: ta.pressed ? 0.35 : (ta.has-hover ? 0.45 : 1.0);
+        opacity: ta.has-hover || ta.pressed ? 0.0 : 1.0;
     }
 
     ta := TouchArea {
@@ -218,6 +218,7 @@ export component Viewport inherits Rectangle {
 
     // Loaded/recorded video frame (Edit mode only)
     in property <bool> has-editor-frame: false;
+    in property <bool> editor-past-video: false;
     in property <bool> has-editor-clips: false;
     in property <bool> base-track-visible: true;
     in property <bool> editor-aspect-vertical: false;
@@ -425,7 +426,7 @@ export component Viewport inherits Rectangle {
             // - Click clears selection
             // - Drag pans the preview frame inside the stage
             // - Ctrl+Scroll zooms the preview frame itself (25%..300%)
-            if root.active-mode == 2 && (root.has-editor-frame || root.viewport-overlays.length > 0) : TouchArea {
+            if root.active-mode == 2 && (root.has-editor-frame || root.editor-past-video || root.viewport-overlays.length > 0) : TouchArea {
                 property <length> start-x: 0px;
                 property <length> start-y: 0px;
                 property <length> start-pan-x: 0px;
@@ -636,7 +637,7 @@ export component Viewport inherits Rectangle {
                 property <length> vid-x: (self.width - self.vid-w) / 2 + root.editor-pan-x * self.width;
                 property <length> vid-y: (self.height - self.vid-h) / 2 + root.editor-pan-y * self.height;
 
-                visible: root.active-mode == 2 && (root.has-editor-frame || root.viewport-overlays.length > 0);
+                visible: root.active-mode == 2 && (root.has-editor-frame || root.editor-past-video || root.viewport-overlays.length > 0);
                 x: (stage.width - self.width) / 2 + root.stage-pan-x;
                 y: (stage.height - self.height) / 2 + root.stage-pan-y;
                 width: self.fitted-w;
@@ -1517,7 +1518,7 @@ export component Viewport inherits Rectangle {
                 }
             }
 
-            if root.active-mode == 2 && !root.has-editor-frame : VerticalLayout {
+            if root.active-mode == 2 && !root.has-editor-frame && !root.editor-past-video : VerticalLayout {
                 alignment: center;
                 spacing: Theme.spacing-md;
 
@@ -1874,7 +1875,7 @@ export component Viewport inherits Rectangle {
                         width: 24px;
                         height: 24px;
                         enabled: Math.abs(root.stage-zoom - 1.0) > 0.01 || Math.abs(root.stage-pan-x) > 1px || Math.abs(root.stage-pan-y) > 1px;
-                        tooltip: "Ajustar Moldura à Tela";
+                        tooltip: "Ajustar à Prévia";
                         clicked => {
                             root.stage-zoom = 1.0;
                             root.stage-pan-x = 0px;

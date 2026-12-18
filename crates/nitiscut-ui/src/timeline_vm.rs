@@ -43,6 +43,10 @@ pub struct OverlayTrackDto {
     pub layer_name: String,
     /// Short summary label of the overlay item.
     pub item_label: String,
+    /// Overlay kind (`0` = Text, `1` = Image, `2` = PiP).
+    pub kind: i32,
+    /// Optional media source path for thumbnail preview (Image or PiP).
+    pub media_path: Option<PathBuf>,
     /// Normalized start position (`0.0..=1.0`).
     pub start_fraction: f32,
     /// Normalized width (`0.0..=1.0`).
@@ -209,38 +213,22 @@ pub fn build_timeline_snapshot(session: &EditorSession) -> TimelineSnapshot {
             let end_fraction = (item.end_ms() as f64 / denom).clamp(0.0, 1.0) as f32;
 
             let (item_label, kind, text, font_size, media_path) = match &item.content {
-                OverlayContent::Text { text, font_size_px } => (
-                    format!("T: {text}"),
-                    0,
-                    text.clone(),
-                    *font_size_px as f32,
-                    None,
-                ),
+                OverlayContent::Text { text, font_size_px } => {
+                    (text.clone(), 0, text.clone(), *font_size_px as f32, None)
+                }
                 OverlayContent::Image { source_path } => {
                     let name = source_path
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| "Imagem".to_owned());
-                    (
-                        format!("IMG: {name}"),
-                        1,
-                        name,
-                        24.0,
-                        Some(source_path.clone()),
-                    )
+                    (name.clone(), 1, name, 24.0, Some(source_path.clone()))
                 }
                 OverlayContent::PipVideo { source_path, .. } => {
                     let name = source_path
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| "PiP".to_owned());
-                    (
-                        format!("PiP: {name}"),
-                        2,
-                        name,
-                        14.0,
-                        Some(source_path.clone()),
-                    )
+                    (name.clone(), 2, name, 14.0, Some(source_path.clone()))
                 }
             };
 
@@ -248,6 +236,8 @@ pub fn build_timeline_snapshot(session: &EditorSession) -> TimelineSnapshot {
                 index: ui_index,
                 layer_name: layer.name.clone(),
                 item_label,
+                kind,
+                media_path: media_path.clone(),
                 start_fraction,
                 width_fraction,
                 selected: is_selected,
