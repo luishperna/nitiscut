@@ -791,19 +791,35 @@ impl EditorSession {
     }
 
     /// Deletes all currently selected clips and closes gaps magnetically (RF01, RF03, RF04, RF05).
+    ///
+    /// Moves the playhead to the cut point where the first deleted clip started (i.e. the start
+    /// of the next take after magnetic ripple, or the new end of the timeline if the last take
+    /// was removed) so the editor never loses their place.
     pub fn delete_selected_clips(&mut self) -> Result<DomainEvent, EditorError> {
         if self.timeline.base_track.locked || self.selection.is_empty() {
             return Err(EditorError::NoClipsSelected);
         }
 
         let ids = self.selection.clip_ids();
+        let first_deleted_start_ms = self
+            .timeline
+            .base_track
+            .placements()
+            .into_iter()
+            .find(|p| ids.contains(&p.clip_id))
+            .map(|p| p.start_ms);
+
         self.push_undo_snapshot();
         self.timeline.base_track.remove_clips(&ids);
         self.selection.clear();
+        if let Some(start_ms) = first_deleted_start_ms {
+            self.playhead = TimecodeMs::new(start_ms);
+        }
         self.clamp_playhead();
 
         tracing::debug!(
             count = ids.len(),
+            playhead_ms = self.playhead.as_u64(),
             "deleted selected clips with magnetic ripple"
         );
         Ok(DomainEvent::ClipsDeleted { deleted_ids: ids })
