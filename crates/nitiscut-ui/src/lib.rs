@@ -552,6 +552,27 @@ pub fn wire_editor_and_export_controls(
         });
     }
 
+    // Step playhead forward or backward by exact frames (30fps)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        let tx = export_tx.clone();
+        window.on_step_frame(move |delta| {
+            let mut ed = session.borrow_mut();
+            let target_ms = ed.seek_frames(delta, 30).as_u64();
+            if let Some(win) = weak.upgrade() {
+                sync_editor_ui(&win, &ed, &export_vm.borrow());
+            }
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::SeekPreview {
+                    timeline: ed.timeline().clone(),
+                    position_ms: target_ms,
+                });
+            }
+        });
+    }
+
     // Jump playhead to the start of the previous take
     {
         let session = Rc::clone(&session);

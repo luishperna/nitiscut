@@ -80,6 +80,7 @@ export component Viewport inherits Rectangle {
 
     callback import-video-clicked();
     callback toggle-playback();
+    callback step-frame(int);
     callback prev-take-clicked();
     callback next-take-clicked();
     callback seek-timecode(string);
@@ -791,25 +792,25 @@ export component Viewport inherits Rectangle {
             }
         }
 
-        // Edit Mode Player Bar (mathematically centered transport + right-aligned orientation & fullscreen)
+        // Edit Mode Player Bar (compact 30px height, centered 5-button transport + right-aligned orientation & fullscreen)
         if root.active-mode == 2 : Rectangle {
-            height: 40px;
+            height: 30px;
             min-width: 0px;
             background: transparent;
 
-            // Exact Center: Editable Current Time | Prev Take · Play/Pause · Next Take | Total Duration
+            // Exact Center: Editable Timecode | |<  <|  ▶  |>  >| | Total Duration
             HorizontalLayout {
                 width: 100%;
                 height: 100%;
-                spacing: 10px;
+                spacing: 8px;
                 alignment: center;
 
                 VerticalLayout {
                     alignment: center;
 
                     tc-box := Rectangle {
-                        width: 88px;
-                        height: 26px;
+                        width: 84px;
+                        height: 24px;
                         border-radius: Theme.radius-sm;
                         background: Theme.code-bg;
                         border-width: Theme.border-width;
@@ -883,7 +884,7 @@ export component Viewport inherits Rectangle {
                 }
 
                 HorizontalLayout {
-                    spacing: 4px;
+                    spacing: 2px;
                     alignment: center;
 
                     VerticalLayout {
@@ -891,8 +892,8 @@ export component Viewport inherits Rectangle {
                         IconButton {
                             icon: @image-url("../icons/skip-back.svg");
                             icon-size: 14px;
-                            width: 28px;
-                            height: 28px;
+                            width: 26px;
+                            height: 26px;
                             enabled: root.has-playable-media;
                             tooltip: "Take Anterior (Ctrl+←)";
                             clicked => { root.prev-take-clicked(); }
@@ -902,12 +903,68 @@ export component Viewport inherits Rectangle {
                     VerticalLayout {
                         alignment: center;
                         IconButton {
-                            icon: root.is-playing ? @image-url("../icons/pause.svg") : @image-url("../icons/play.svg");
-                            icon-size: 15px;
-                            primary-circle: true;
-                            enabled: root.has-playable-media || root.is-playing;
-                            tooltip: root.is-playing ? "Pausar (Espaço)" : "Reproduzir (Espaço)";
-                            clicked => { root.toggle-playback(); }
+                            icon: @image-url("../icons/step-back.svg");
+                            icon-size: 14px;
+                            width: 26px;
+                            height: 26px;
+                            enabled: root.has-playable-media;
+                            tooltip: "Voltar 1 Frame (←)";
+                            clicked => { root.step-frame(-1); }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        play-btn := Rectangle {
+                            property <bool> can-play: root.has-playable-media || root.is-playing;
+                            width: 28px;
+                            height: 26px;
+                            border-radius: Theme.radius-sm;
+                            background: self.can-play && play-touch.has-hover ? Theme.surface-hover : transparent;
+
+                            Image {
+                                width: 15px;
+                                height: 15px;
+                                source: root.is-playing ? @image-url("../icons/pause.svg") : @image-url("../icons/play.svg");
+                                image-fit: contain;
+                                colorize: !parent.can-play
+                                    ? Theme.ink-subtle
+                                    : (play-touch.has-hover ? Theme.accent-hover : Theme.ink);
+                            }
+
+                            play-touch := TouchArea {
+                                mouse-cursor: parent.can-play ? pointer : default;
+                                changed has-hover => {
+                                    if (self.has-hover) {
+                                        TooltipState.text = root.is-playing ? "Pausar (Espaço)" : "Reproduzir (Espaço)";
+                                        TooltipState.anchor-x = play-btn.absolute-position.x + play-btn.width / 2;
+                                        TooltipState.anchor-y = play-btn.absolute-position.y - 8px;
+                                        TooltipState.below = false;
+                                        TooltipState.visible = true;
+                                    } else if (TooltipState.text == "Pausar (Espaço)" || TooltipState.text == "Reproduzir (Espaço)") {
+                                        TooltipState.visible = false;
+                                    }
+                                }
+                                clicked => {
+                                    if (parent.can-play) {
+                                        TooltipState.visible = false;
+                                        root.toggle-playback();
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            icon: @image-url("../icons/step-forward.svg");
+                            icon-size: 14px;
+                            width: 26px;
+                            height: 26px;
+                            enabled: root.has-playable-media;
+                            tooltip: "Avançar 1 Frame (→)";
+                            clicked => { root.step-frame(1); }
                         }
                     }
 
@@ -916,8 +973,8 @@ export component Viewport inherits Rectangle {
                         IconButton {
                             icon: @image-url("../icons/skip-forward.svg");
                             icon-size: 14px;
-                            width: 28px;
-                            height: 28px;
+                            width: 26px;
+                            height: 26px;
                             enabled: root.has-playable-media;
                             tooltip: "Próximo Take (Ctrl+→)";
                             clicked => { root.next-take-clicked(); }
@@ -926,7 +983,7 @@ export component Viewport inherits Rectangle {
                 }
 
                 Text {
-                    min-width: 72px;
+                    min-width: 70px;
                     text: root.total-duration-label;
                     color: Theme.ink-muted;
                     font-size: 11px;
@@ -940,14 +997,14 @@ export component Viewport inherits Rectangle {
             HorizontalLayout {
                 width: 100%;
                 height: 100%;
-                spacing: 6px;
+                spacing: 4px;
                 alignment: end;
 
                 VerticalLayout {
                     alignment: center;
 
                     orient-btn := Rectangle {
-                        height: 28px;
+                        height: 26px;
                         border-radius: Theme.radius-sm;
                         background: root.orientation-menu-open
                             ? Theme.surface-active
@@ -956,16 +1013,16 @@ export component Viewport inherits Rectangle {
                         border-color: root.orientation-menu-open ? Theme.timeline-focus : Theme.border-subtle;
 
                         HorizontalLayout {
-                            padding-left: 8px;
-                            padding-right: 7px;
-                            spacing: 5px;
+                            padding-left: 7px;
+                            padding-right: 6px;
+                            spacing: 4px;
                             alignment: center;
 
                             VerticalLayout {
                                 alignment: center;
                                 Rectangle {
-                                    width: root.editor-aspect-vertical ? 9px : 15px;
-                                    height: root.editor-aspect-vertical ? 14px : 10px;
+                                    width: root.editor-aspect-vertical ? 8px : 14px;
+                                    height: root.editor-aspect-vertical ? 13px : 9px;
                                     border-radius: 2px;
                                     background: transparent;
                                     border-width: 1.5px;
@@ -976,8 +1033,8 @@ export component Viewport inherits Rectangle {
                             VerticalLayout {
                                 alignment: center;
                                 Image {
-                                    width: 12px;
-                                    height: 12px;
+                                    width: 11px;
+                                    height: 11px;
                                     source: @image-url("../icons/chevron-down.svg");
                                     image-fit: contain;
                                     colorize: root.orientation-menu-open || orient-touch.has-hover ? Theme.ink : Theme.ink-muted;
@@ -1018,9 +1075,9 @@ export component Viewport inherits Rectangle {
                     alignment: center;
                     IconButton {
                         icon: root.preview-expanded ? @image-url("../icons/minimize.svg") : @image-url("../icons/maximize.svg");
-                        icon-size: 14px;
-                        width: 28px;
-                        height: 28px;
+                        icon-size: 13px;
+                        width: 26px;
+                        height: 26px;
                         active: root.preview-expanded;
                         tooltip: root.preview-expanded ? "Sair da Tela Cheia (Esc)" : "Expandir Prévia (F)";
                         clicked => { root.toggle-preview-expanded(); }
