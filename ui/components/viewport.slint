@@ -118,25 +118,21 @@ component RotateHandle inherits Rectangle {
 
     width: 26px;
     height: 26px;
-    border-radius: 13px;
-    background: ta.pressed
-        ? Theme.timeline-focus
-        : (ta.has-hover ? Theme.accent : Theme.surface-elevated);
-    border-width: 1.5px;
-    border-color: ta.has-hover || ta.pressed ? Theme.timeline-focus : Theme.border-strong;
+    background: transparent;
 
     Image {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        width: 13px;
-        height: 13px;
+        width: 15px;
+        height: 15px;
         source: @image-url("../icons/refresh-cw.svg");
         image-fit: contain;
-        colorize: ta.pressed || ta.has-hover ? Theme.accent-ink : Theme.ink;
+        colorize: Theme.timeline-focus;
+        opacity: ta.pressed ? 0.35 : (ta.has-hover ? 0.45 : 1.0);
     }
 
     ta := TouchArea {
-        mouse-cursor: self.pressed ? grabbing : grab;
+        mouse-cursor: none;
         double-clicked => {
             root.drag-started();
             root.rotation-updated(0.0);
@@ -150,6 +146,7 @@ component RotateHandle inherits Rectangle {
                     (self.absolute-position.y + self.mouse-y - root.start-cy) / 1px,
                     (self.absolute-position.x + self.mouse-x - root.start-cx) / 1px
                 ) / 1deg;
+                root.cur-ptr-deg = root.start-ptr-deg;
                 root.start-rot = root.current-rotation;
                 root.drag-started();
             } else if (ev.kind == PointerEventKind.move && self.pressed) {
@@ -174,6 +171,18 @@ component RotateHandle inherits Rectangle {
                 root.drag-ended();
             }
         }
+    }
+
+    // Custom semicircular double-arrow rotation cursor on hover AND while dragging
+    if ta.has-hover || ta.pressed : Image {
+        x: ta.mouse-x - 10px;
+        y: ta.mouse-y - 10px;
+        width: 20px;
+        height: 20px;
+        source: @image-url("../icons/rotate-cursor.svg");
+        image-fit: contain;
+        colorize: Theme.ink;
+        transform-rotation: ta.pressed ? ((root.cur-ptr-deg - 90.0) * 1deg) : (root.current-rotation * 1deg);
     }
 }
 
@@ -241,7 +250,7 @@ export component Viewport inherits Rectangle {
         }
     }
 
-    // Alignment guide visibility during video/overlay drag
+    // Alignment guide visibility during video/overlay drag & preview canvas zoom/pan
     property <bool> dragging-clip: false;
     property <bool> dragging-overlay: false;
     property <bool> guide-center-x: false;
@@ -250,6 +259,9 @@ export component Viewport inherits Rectangle {
     property <bool> guide-right: false;
     property <bool> guide-top: false;
     property <bool> guide-bottom: false;
+    property <float> stage-zoom: 1.0;
+    property <length> stage-pan-x: 0px;
+    property <length> stage-pan-y: 0px;
 
     callback import-video-clicked();
     callback toggle-playback();
@@ -409,17 +421,208 @@ export component Viewport inherits Rectangle {
                 }
             }
 
-            // Clicking dark letterbox area outside the preview canvas clears selection
+            // Empty dark area outside the preview canvas:
+            // - Click clears selection
+            // - Drag pans the preview frame inside the stage
+            // - Ctrl+Scroll zooms the preview frame itself (25%..300%)
             if root.active-mode == 2 && (root.has-editor-frame || root.viewport-overlays.length > 0) : TouchArea {
-                clicked => {
-                    root.clear-overlay-selection();
+                property <length> start-x: 0px;
+                property <length> start-y: 0px;
+                property <length> start-pan-x: 0px;
+                property <length> start-pan-y: 0px;
+                property <bool> did-pan: false;
+
+                mouse-cursor: self.did-pan ? grabbing : default;
+
+                scroll-event(ev) => {
+                    if (root.ctrl-held) {
+                        if (ev.delta-y > 0px) {
+                            root.stage-zoom = Math.clamp(root.stage-zoom * 1.1, 0.25, 3.0);
+                        } else if (ev.delta-y < 0px) {
+                            root.stage-zoom = Math.clamp(root.stage-zoom / 1.1, 0.25, 3.0);
+                        }
+                        return accept;
+                    }
+                    return reject;
+                }
+
+                pointer-event(ev) => {
+                    if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                        self.start-x = self.mouse-x;
+                        self.start-y = self.mouse-y;
+                        self.start-pan-x = root.stage-pan-x;
+                        self.start-pan-y = root.stage-pan-y;
+                        self.did-pan = false;
+                    } else if (ev.kind == PointerEventKind.move && self.pressed) {
+                        if (Math.abs(self.mouse-x - self.start-x) >= 4px || Math.abs(self.mouse-y - self.start-y) >= 4px) {
+                            self.did-pan = true;
+                            root.stage-pan-x = Math.clamp(self.start-pan-x + (self.mouse-x - self.start-x), -stage.width * 0.75, stage.width * 0.75);
+                            root.stage-pan-y = Math.clamp(self.start-pan-y + (self.mouse-y - self.start-y), -stage.height * 0.75, stage.height * 0.75);
+                        }
+                    } else if (ev.kind == PointerEventKind.up) {
+                        if (!self.did-pan) {
+                            root.clear-overlay-selection();
+                        }
+                        self.did-pan = false;
+                    } else if (ev.kind == PointerEventKind.cancel) {
+                        self.did-pan = false;
+                    }
+                }
+            }
+
+            // Unclipped drag region BEHIND preview-canvas so a video take pushed outside the
+            // 16:9 / 9:16 frame (into the dark letterbox) can still be grabbed and dragged back in
+            // without ever blocking overlays inside preview-canvas!
+            if root.active-mode == 2 && root.has-editor-frame && root.base-track-visible : TouchArea {
+                property <length> cx: preview-canvas.x + preview-canvas.vid-x + preview-canvas.vid-w / 2;
+                property <length> cy: preview-canvas.y + preview-canvas.vid-y + preview-canvas.vid-h / 2;
+                property <length> hw: preview-canvas.vid-w / 2;
+                property <length> hh: preview-canvas.vid-h / 2;
+                property <float> ca: Math.abs(Math.cos(root.editor-rotation * 1deg));
+                property <float> sa: Math.abs(Math.sin(root.editor-rotation * 1deg));
+                property <length> env-hw: self.hw * self.ca + self.hh * self.sa;
+                property <length> env-hh: self.hw * self.sa + self.hh * self.ca;
+
+                property <length> start-abs-x: 0px;
+                property <length> start-abs-y: 0px;
+                property <float> start-pan-x: 0.0;
+                property <float> start-pan-y: 0.0;
+                property <float> raw-pan-x: 0.0;
+                property <float> raw-pan-y: 0.0;
+                property <float> snap-x: 0.0;
+                property <float> snap-y: 0.0;
+                property <float> left-pan-x: 0.0;
+                property <float> right-pan-x: 0.0;
+                property <float> top-pan-y: 0.0;
+                property <float> bottom-pan-y: 0.0;
+                property <float> target-pan-x: 0.0;
+                property <float> target-pan-y: 0.0;
+
+                x: self.cx - self.env-hw;
+                y: self.cy - self.env-hh;
+                width: Math.max(16px, self.env-hw * 2);
+                height: Math.max(16px, self.env-hh * 2);
+                mouse-cursor: self.pressed ? grabbing : grab;
+
+                double-clicked => {
+                    root.toggle-playback();
+                }
+                scroll-event(ev) => {
+                    if (root.ctrl-held) {
+                        if (root.has-selected-clip && !root.has-selected-overlay) {
+                            if (ev.delta-y > 0px) {
+                                root.clip-zoom-changed(Math.clamp(root.editor-zoom * 1.1, 0.05, 5.0));
+                            } else if (ev.delta-y < 0px) {
+                                root.clip-zoom-changed(Math.clamp(root.editor-zoom / 1.1, 0.05, 5.0));
+                            }
+                        } else {
+                            if (ev.delta-y > 0px) {
+                                root.stage-zoom = Math.clamp(root.stage-zoom * 1.1, 0.25, 3.0);
+                            } else if (ev.delta-y < 0px) {
+                                root.stage-zoom = Math.clamp(root.stage-zoom / 1.1, 0.25, 3.0);
+                            }
+                        }
+                        return accept;
+                    }
+                    return reject;
+                }
+                pointer-event(ev) => {
+                    if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                        self.start-abs-x = self.absolute-position.x + self.mouse-x;
+                        self.start-abs-y = self.absolute-position.y + self.mouse-y;
+                        self.start-pan-x = root.editor-pan-x;
+                        self.start-pan-y = root.editor-pan-y;
+                        root.dragging-clip = true;
+                        root.select-active-clip();
+                        root.begin-edit-gesture();
+                    } else if (ev.kind == PointerEventKind.move && self.pressed) {
+                        if (preview-canvas.width > 1px && preview-canvas.height > 1px) {
+                            self.raw-pan-x = Math.clamp(
+                                self.start-pan-x + ((self.absolute-position.x + self.mouse-x - self.start-abs-x) / preview-canvas.width),
+                                -1.0,
+                                1.0
+                            );
+                            self.raw-pan-y = Math.clamp(
+                                self.start-pan-y + ((self.absolute-position.y + self.mouse-y - self.start-abs-y) / preview-canvas.height),
+                                -1.0,
+                                1.0
+                            );
+                            self.snap-x = 10px / preview-canvas.width;
+                            self.snap-y = 10px / preview-canvas.height;
+                            self.left-pan-x = (preview-canvas.vid-w - preview-canvas.width) / (2.0 * preview-canvas.width);
+                            self.right-pan-x = -self.left-pan-x;
+                            self.top-pan-y = (preview-canvas.vid-h - preview-canvas.height) / (2.0 * preview-canvas.height);
+                            self.bottom-pan-y = -self.top-pan-y;
+
+                            if (Math.abs(self.raw-pan-x) < self.snap-x) {
+                                self.target-pan-x = 0.0;
+                                root.guide-center-x = true;
+                                root.guide-left = false;
+                                root.guide-right = false;
+                            } else if (Math.abs(self.raw-pan-x - self.left-pan-x) < self.snap-x) {
+                                self.target-pan-x = Math.clamp(self.left-pan-x, -1.0, 1.0);
+                                root.guide-center-x = false;
+                                root.guide-left = true;
+                                root.guide-right = false;
+                            } else if (Math.abs(self.raw-pan-x - self.right-pan-x) < self.snap-x) {
+                                self.target-pan-x = Math.clamp(self.right-pan-x, -1.0, 1.0);
+                                root.guide-center-x = false;
+                                root.guide-left = false;
+                                root.guide-right = true;
+                            } else {
+                                self.target-pan-x = self.raw-pan-x;
+                                root.guide-center-x = false;
+                                root.guide-left = false;
+                                root.guide-right = false;
+                            }
+
+                            if (Math.abs(self.raw-pan-y) < self.snap-y) {
+                                self.target-pan-y = 0.0;
+                                root.guide-center-y = true;
+                                root.guide-top = false;
+                                root.guide-bottom = false;
+                            } else if (Math.abs(self.raw-pan-y - self.top-pan-y) < self.snap-y) {
+                                self.target-pan-y = Math.clamp(self.top-pan-y, -1.0, 1.0);
+                                root.guide-center-y = false;
+                                root.guide-top = true;
+                                root.guide-bottom = false;
+                            } else if (Math.abs(self.raw-pan-y - self.bottom-pan-y) < self.snap-y) {
+                                self.target-pan-y = Math.clamp(self.bottom-pan-y, -1.0, 1.0);
+                                root.guide-center-y = false;
+                                root.guide-top = false;
+                                root.guide-bottom = true;
+                            } else {
+                                self.target-pan-y = self.raw-pan-y;
+                                root.guide-center-y = false;
+                                root.guide-top = false;
+                                root.guide-bottom = false;
+                            }
+
+                            if (Math.abs(self.target-pan-x - root.editor-pan-x) > 0.0001
+                                || Math.abs(self.target-pan-y - root.editor-pan-y) > 0.0001) {
+                                root.clip-pan-adjusted(
+                                    self.target-pan-x - root.editor-pan-x,
+                                    self.target-pan-y - root.editor-pan-y
+                                );
+                            }
+                        }
+                    } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                        root.dragging-clip = false;
+                        root.guide-center-x = false;
+                        root.guide-center-y = false;
+                        root.guide-left = false;
+                        root.guide-right = false;
+                        root.guide-top = false;
+                        root.guide-bottom = false;
+                        root.end-edit-gesture();
+                    }
                 }
             }
 
             // EDIT MODE (2): Aspect-accurate Preview Canvas (16:9 YouTube vs 9:16 Reels/TikTok/Kwai)
             preview-canvas := Rectangle {
                 property <float> target-aspect: root.editor-aspect-vertical ? (9.0 / 16.0) : (16.0 / 9.0);
-                property <length> fitted-w: Math.min(stage.width, stage.height * self.target-aspect);
+                property <length> fitted-w: Math.min(stage.width, stage.height * self.target-aspect) * root.stage-zoom;
                 property <length> fitted-h: self.fitted-w / self.target-aspect;
                 property <bool> clip-selected-active: root.has-selected-clip
                     && !root.has-selected-overlay
@@ -434,17 +637,17 @@ export component Viewport inherits Rectangle {
                 property <length> vid-y: (self.height - self.vid-h) / 2 + root.editor-pan-y * self.height;
 
                 visible: root.active-mode == 2 && (root.has-editor-frame || root.viewport-overlays.length > 0);
-                x: (stage.width - self.width) / 2;
-                y: (stage.height - self.height) / 2;
+                x: (stage.width - self.width) / 2 + root.stage-pan-x;
+                y: (stage.height - self.height) / 2 + root.stage-pan-y;
                 width: self.fitted-w;
                 height: self.fitted-h;
                 background: Theme.canvas;
-                border-width: root.editor-aspect-vertical ? Theme.border-width : 0px;
+                border-width: (root.editor-aspect-vertical || Math.abs(root.stage-zoom - 1.0) > 0.01) ? Theme.border-width : 0px;
                 border-color: Theme.border-strong;
                 clip: true;
 
                 animate width, height {
-                    duration: 180ms;
+                    duration: 120ms;
                     easing: cubic-bezier(0.22, 1.0, 0.36, 1.0);
                 }
 
@@ -481,11 +684,18 @@ export component Viewport inherits Rectangle {
                     }
                     scroll-event(ev) => {
                         if (root.ctrl-held) {
-                            root.select-active-clip();
-                            if (ev.delta-y > 0px) {
-                                root.clip-zoom-changed(Math.clamp(root.editor-zoom * 1.1, 0.05, 5.0));
-                            } else if (ev.delta-y < 0px) {
-                                root.clip-zoom-changed(Math.clamp(root.editor-zoom / 1.1, 0.05, 5.0));
+                            if (root.has-selected-clip && !root.has-selected-overlay) {
+                                if (ev.delta-y > 0px) {
+                                    root.clip-zoom-changed(Math.clamp(root.editor-zoom * 1.1, 0.05, 5.0));
+                                } else if (ev.delta-y < 0px) {
+                                    root.clip-zoom-changed(Math.clamp(root.editor-zoom / 1.1, 0.05, 5.0));
+                                }
+                            } else {
+                                if (ev.delta-y > 0px) {
+                                    root.stage-zoom = Math.clamp(root.stage-zoom * 1.1, 0.25, 3.0);
+                                } else if (ev.delta-y < 0px) {
+                                    root.stage-zoom = Math.clamp(root.stage-zoom / 1.1, 0.25, 3.0);
+                                }
                             }
                             return accept;
                         }
@@ -636,6 +846,9 @@ export component Viewport inherits Rectangle {
                     property <float> resize-start-scale: 1.0;
                     property <bool> inline-editing: false;
                     property <string> inline-draft: "";
+                    property <float> img-aspect: (ov.kind == 1 && ov.has-image && ov.image.height > 0)
+                        ? (ov.image.width / ov.image.height)
+                        : 1.0;
 
                     visible: ov.visible
                         && root.playhead-fraction >= ov.start-fraction - 0.0005
@@ -646,18 +859,24 @@ export component Viewport inherits Rectangle {
                     width: ov.kind == 0
                         ? Math.min(preview-canvas.width * 0.88, Math.max(txt-box.preferred-width, 64px))
                         : (ov.kind == 1
-                            ? preview-canvas.height * 0.28 * ov.scale
+                            ? (self.img-aspect >= 1.0
+                                ? preview-canvas.height * 0.28 * ov.scale
+                                : preview-canvas.height * 0.28 * ov.scale * self.img-aspect)
                             : preview-canvas.height * 0.42 * ov.scale);
                     height: ov.kind == 0
                         ? Math.max(txt-box.preferred-height, 28px)
                         : (ov.kind == 1
-                            ? preview-canvas.height * 0.28 * ov.scale
+                            ? (self.img-aspect >= 1.0
+                                ? (preview-canvas.height * 0.28 * ov.scale) / self.img-aspect
+                                : preview-canvas.height * 0.28 * ov.scale)
                             : preview-canvas.height * 0.236 * ov.scale);
                     border-radius: Theme.radius-sm;
-                    background: ov.kind == 2 ? Theme.code-bg : transparent;
-                    border-width: ov.selected ? 2px : (ov.kind == 2 ? Theme.border-width : 0px);
+                    background: (ov.kind == 2 && !ov.has-image) ? Theme.code-bg : transparent;
+                    border-width: ov.kind == 0
+                        ? (ov.selected ? 2px : 0px)
+                        : (!ov.has-image && ov.kind == 2 ? Theme.border-width : 0px);
                     border-color: ov.selected ? Theme.timeline-focus : Theme.border-strong;
-                    clip: ov.kind == 2;
+                    clip: false;
 
                     // Kind 0: Text overlay (legible dark backdrop + word-wrap + double-click inline edit)
                     txt-box := Rectangle {
@@ -784,6 +1003,25 @@ export component Viewport inherits Rectangle {
 
                         visible: !parent.inline-editing;
                         mouse-cursor: ov.locked ? default : move;
+                        scroll-event(ev) => {
+                            if (root.ctrl-held) {
+                                if (ov.selected && !ov.locked) {
+                                    if (ev.delta-y > 0px) {
+                                        root.overlay-scaled(ov.ui-index, Math.clamp(ov.scale * 1.1, 0.05, 5.0));
+                                    } else if (ev.delta-y < 0px) {
+                                        root.overlay-scaled(ov.ui-index, Math.clamp(ov.scale / 1.1, 0.05, 5.0));
+                                    }
+                                } else {
+                                    if (ev.delta-y > 0px) {
+                                        root.stage-zoom = Math.clamp(root.stage-zoom * 1.1, 0.25, 3.0);
+                                    } else if (ev.delta-y < 0px) {
+                                        root.stage-zoom = Math.clamp(root.stage-zoom / 1.1, 0.25, 3.0);
+                                    }
+                                }
+                                return accept;
+                            }
+                            return reject;
+                        }
                         double-clicked => {
                             if (ov.kind == 0 && !ov.locked) {
                                 root.overlay-clicked(ov.ui-index);
@@ -883,8 +1121,8 @@ export component Viewport inherits Rectangle {
                         }
                     }
 
-                    // 4 Corner Resize Handles for selected unlocked overlays (1:1 center-projection scaling, 5%..500%)
-                    if ov.selected && !ov.locked && !ov-item.inline-editing : TransformHandle {
+                    // 4 Corner Resize Handles for selected unlocked TEXT overlays (Image/PiP use rotated selection layer below)
+                    if ov.selected && !ov.locked && !ov-item.inline-editing && ov.kind == 0 : TransformHandle {
                         x: -9px;
                         y: -9px;
                         box-center-x: ov-item.absolute-position.x + ov-item.width / 2;
@@ -895,7 +1133,7 @@ export component Viewport inherits Rectangle {
                         scale-updated(s) => { root.overlay-scaled(ov.ui-index, s); }
                         drag-ended => { root.end-edit-gesture(); }
                     }
-                    if ov.selected && !ov.locked && !ov-item.inline-editing : TransformHandle {
+                    if ov.selected && !ov.locked && !ov-item.inline-editing && ov.kind == 0 : TransformHandle {
                         x: parent.width - 9px;
                         y: -9px;
                         box-center-x: ov-item.absolute-position.x + ov-item.width / 2;
@@ -906,7 +1144,7 @@ export component Viewport inherits Rectangle {
                         scale-updated(s) => { root.overlay-scaled(ov.ui-index, s); }
                         drag-ended => { root.end-edit-gesture(); }
                     }
-                    if ov.selected && !ov.locked && !ov-item.inline-editing : TransformHandle {
+                    if ov.selected && !ov.locked && !ov-item.inline-editing && ov.kind == 0 : TransformHandle {
                         x: -9px;
                         y: parent.height - 9px;
                         box-center-x: ov-item.absolute-position.x + ov-item.width / 2;
@@ -917,7 +1155,7 @@ export component Viewport inherits Rectangle {
                         scale-updated(s) => { root.overlay-scaled(ov.ui-index, s); }
                         drag-ended => { root.end-edit-gesture(); }
                     }
-                    if ov.selected && !ov.locked && !ov-item.inline-editing : TransformHandle {
+                    if ov.selected && !ov.locked && !ov-item.inline-editing && ov.kind == 0 : TransformHandle {
                         x: parent.width - 9px;
                         y: parent.height - 9px;
                         box-center-x: ov-item.absolute-position.x + ov-item.width / 2;
@@ -928,18 +1166,189 @@ export component Viewport inherits Rectangle {
                         scale-updated(s) => { root.overlay-scaled(ov.ui-index, s); }
                         drag-ended => { root.end-edit-gesture(); }
                     }
+                }
+            }
 
-                    // Bottom rotation handle for Image/PiP overlays
-                    if ov.selected && !ov.locked && !ov-item.inline-editing && ov.kind != 0 : RotateHandle {
-                        x: parent.width / 2 - 13px;
-                        y: parent.height + 14px;
-                        box-center-x: ov-item.absolute-position.x + ov-item.width / 2;
-                        box-center-y: ov-item.absolute-position.y + ov-item.height / 2;
-                        current-rotation: ov.rotation-deg;
-                        drag-started => { root.begin-edit-gesture(); }
-                        rotation-updated(deg) => { root.overlay-rotated(ov.ui-index, deg); }
-                        drag-ended => { root.end-edit-gesture(); }
-                    }
+            // Unclipped Rotated Selection Bounding Box for selected Image / PiP Overlays
+            for ov in root.viewport-overlays : ov-sel-layer := Rectangle {
+                property <bool> active: root.active-mode == 2
+                    && ov.selected
+                    && !ov.locked
+                    && ov.kind != 0
+                    && ov.visible
+                    && root.playhead-fraction >= ov.start-fraction - 0.0005
+                    && root.playhead-fraction <= ov.end-fraction + 0.0005;
+                property <float> img-aspect: (ov.kind == 1 && ov.has-image && ov.image.height > 0)
+                    ? (ov.image.width / ov.image.height)
+                    : 1.0;
+                property <length> ov-w: ov.kind == 1
+                    ? (self.img-aspect >= 1.0
+                        ? preview-canvas.height * 0.28 * ov.scale
+                        : preview-canvas.height * 0.28 * ov.scale * self.img-aspect)
+                    : preview-canvas.height * 0.42 * ov.scale;
+                property <length> ov-h: ov.kind == 1
+                    ? (self.img-aspect >= 1.0
+                        ? (preview-canvas.height * 0.28 * ov.scale) / self.img-aspect
+                        : preview-canvas.height * 0.28 * ov.scale)
+                    : preview-canvas.height * 0.236 * ov.scale;
+
+                property <length> cx: preview-canvas.x + preview-canvas.width * ov.x-norm;
+                property <length> cy: preview-canvas.y + preview-canvas.height * ov.y-norm;
+                property <length> abs-cx: self.absolute-position.x + self.cx;
+                property <length> abs-cy: self.absolute-position.y + self.cy;
+                property <length> hw: self.ov-w / 2;
+                property <length> hh: self.ov-h / 2;
+                property <angle> rot-a: ov.rotation-deg * 1deg;
+                property <float> cos-a: Math.cos(self.rot-a);
+                property <float> sin-a: Math.sin(self.rot-a);
+
+                property <length> tl-x: self.cx - self.hw * self.cos-a + self.hh * self.sin-a;
+                property <length> tl-y: self.cy - self.hw * self.sin-a - self.hh * self.cos-a;
+                property <length> tr-x: self.cx + self.hw * self.cos-a + self.hh * self.sin-a;
+                property <length> tr-y: self.cy + self.hw * self.sin-a - self.hh * self.cos-a;
+                property <length> br-x: self.cx + self.hw * self.cos-a - self.hh * self.sin-a;
+                property <length> br-y: self.cy + self.hw * self.sin-a + self.hh * self.cos-a;
+                property <length> bl-x: self.cx - self.hw * self.cos-a - self.hh * self.sin-a;
+                property <length> bl-y: self.cy - self.hw * self.sin-a + self.hh * self.cos-a;
+
+                property <length> top-x: self.cx + self.hh * self.sin-a;
+                property <length> top-y: self.cy - self.hh * self.cos-a;
+                property <length> bot-x: self.cx - self.hh * self.sin-a;
+                property <length> bot-y: self.cy + self.hh * self.cos-a;
+                property <length> lft-x: self.cx - self.hw * self.cos-a;
+                property <length> lft-y: self.cy - self.hw * self.sin-a;
+                property <length> rgt-x: self.cx + self.hw * self.cos-a;
+                property <length> rgt-y: self.cy + self.hw * self.sin-a;
+
+                property <length> rot-handle-x: self.cx - (self.hh + 26px) * self.sin-a;
+                property <length> rot-handle-y: self.cy + (self.hh + 26px) * self.cos-a;
+
+                visible: self.active;
+                x: 0px;
+                y: 0px;
+                width: self.active ? stage.width : 0px;
+                height: self.active ? stage.height : 0px;
+                background: transparent;
+
+                if self.active : Path {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: Math.max(1.0, parent.width / 1px);
+                    viewbox-height: Math.max(1.0, parent.height / 1px);
+                    stroke: Theme.timeline-focus;
+                    stroke-width: 1.5px;
+                    fill: transparent;
+
+                    MoveTo { x: ov-sel-layer.tl-x / 1px; y: ov-sel-layer.tl-y / 1px; }
+                    LineTo { x: ov-sel-layer.tr-x / 1px; y: ov-sel-layer.tr-y / 1px; }
+                    LineTo { x: ov-sel-layer.br-x / 1px; y: ov-sel-layer.br-y / 1px; }
+                    LineTo { x: ov-sel-layer.bl-x / 1px; y: ov-sel-layer.bl-y / 1px; }
+                    Close {}
+                }
+
+                if self.active : TransformHandle {
+                    x: ov-sel-layer.top-x - 9px;
+                    y: ov-sel-layer.top-y - 9px;
+                    box-center-x: ov-sel-layer.abs-cx;
+                    box-center-y: ov-sel-layer.abs-cy;
+                    current-scale: ov.scale;
+                    cursor: ns-resize;
+                    drag-started => { root.begin-edit-gesture(); }
+                    scale-updated(s) => { root.overlay-scaled(ov.ui-index, s); }
+                    drag-ended => { root.end-edit-gesture(); }
+                }
+                if self.active : TransformHandle {
+                    x: ov-sel-layer.bot-x - 9px;
+                    y: ov-sel-layer.bot-y - 9px;
+                    box-center-x: ov-sel-layer.abs-cx;
+                    box-center-y: ov-sel-layer.abs-cy;
+                    current-scale: ov.scale;
+                    cursor: ns-resize;
+                    drag-started => { root.begin-edit-gesture(); }
+                    scale-updated(s) => { root.overlay-scaled(ov.ui-index, s); }
+                    drag-ended => { root.end-edit-gesture(); }
+                }
+                if self.active : TransformHandle {
+                    x: ov-sel-layer.lft-x - 9px;
+                    y: ov-sel-layer.lft-y - 9px;
+                    box-center-x: ov-sel-layer.abs-cx;
+                    box-center-y: ov-sel-layer.abs-cy;
+                    current-scale: ov.scale;
+                    cursor: ew-resize;
+                    drag-started => { root.begin-edit-gesture(); }
+                    scale-updated(s) => { root.overlay-scaled(ov.ui-index, s); }
+                    drag-ended => { root.end-edit-gesture(); }
+                }
+                if self.active : TransformHandle {
+                    x: ov-sel-layer.rgt-x - 9px;
+                    y: ov-sel-layer.rgt-y - 9px;
+                    box-center-x: ov-sel-layer.abs-cx;
+                    box-center-y: ov-sel-layer.abs-cy;
+                    current-scale: ov.scale;
+                    cursor: ew-resize;
+                    drag-started => { root.begin-edit-gesture(); }
+                    scale-updated(s) => { root.overlay-scaled(ov.ui-index, s); }
+                    drag-ended => { root.end-edit-gesture(); }
+                }
+
+                if self.active : TransformHandle {
+                    x: ov-sel-layer.tl-x - 9px;
+                    y: ov-sel-layer.tl-y - 9px;
+                    box-center-x: ov-sel-layer.abs-cx;
+                    box-center-y: ov-sel-layer.abs-cy;
+                    current-scale: ov.scale;
+                    cursor: nwse-resize;
+                    drag-started => { root.begin-edit-gesture(); }
+                    scale-updated(s) => { root.overlay-scaled(ov.ui-index, s); }
+                    drag-ended => { root.end-edit-gesture(); }
+                }
+                if self.active : TransformHandle {
+                    x: ov-sel-layer.tr-x - 9px;
+                    y: ov-sel-layer.tr-y - 9px;
+                    box-center-x: ov-sel-layer.abs-cx;
+                    box-center-y: ov-sel-layer.abs-cy;
+                    current-scale: ov.scale;
+                    cursor: nesw-resize;
+                    drag-started => { root.begin-edit-gesture(); }
+                    scale-updated(s) => { root.overlay-scaled(ov.ui-index, s); }
+                    drag-ended => { root.end-edit-gesture(); }
+                }
+                if self.active : TransformHandle {
+                    x: ov-sel-layer.bl-x - 9px;
+                    y: ov-sel-layer.bl-y - 9px;
+                    box-center-x: ov-sel-layer.abs-cx;
+                    box-center-y: ov-sel-layer.abs-cy;
+                    current-scale: ov.scale;
+                    cursor: nesw-resize;
+                    drag-started => { root.begin-edit-gesture(); }
+                    scale-updated(s) => { root.overlay-scaled(ov.ui-index, s); }
+                    drag-ended => { root.end-edit-gesture(); }
+                }
+                if self.active : TransformHandle {
+                    x: ov-sel-layer.br-x - 9px;
+                    y: ov-sel-layer.br-y - 9px;
+                    box-center-x: ov-sel-layer.abs-cx;
+                    box-center-y: ov-sel-layer.abs-cy;
+                    current-scale: ov.scale;
+                    cursor: nwse-resize;
+                    drag-started => { root.begin-edit-gesture(); }
+                    scale-updated(s) => { root.overlay-scaled(ov.ui-index, s); }
+                    drag-ended => { root.end-edit-gesture(); }
+                }
+
+                if self.active : RotateHandle {
+                    x: Math.clamp(ov-sel-layer.rot-handle-x - 13px, 4px, stage.width - 30px);
+                    y: Math.clamp(ov-sel-layer.rot-handle-y - 13px, 4px, stage.height - 30px);
+                    box-center-x: ov-sel-layer.abs-cx;
+                    box-center-y: ov-sel-layer.abs-cy;
+                    current-rotation: ov.rotation-deg;
+                    drag-started => { root.begin-edit-gesture(); }
+                    rotation-updated(deg) => { root.overlay-rotated(ov.ui-index, deg); }
+                    drag-ended => { root.end-edit-gesture(); }
                 }
             }
 
@@ -1453,6 +1862,23 @@ export component Viewport inherits Rectangle {
                                     orient-btn.absolute-position.y
                                 );
                             }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: @image-url("../icons/scan.svg");
+                        icon-size: 13px;
+                        width: 24px;
+                        height: 24px;
+                        active: Math.abs(root.stage-zoom - 1.0) > 0.01 || Math.abs(root.stage-pan-x) > 1px || Math.abs(root.stage-pan-y) > 1px;
+                        tooltip: "Ajustar Moldura à Tela";
+                        clicked => {
+                            root.stage-zoom = 1.0;
+                            root.stage-pan-x = 0px;
+                            root.stage-pan-y = 0px;
                         }
                     }
                 }
