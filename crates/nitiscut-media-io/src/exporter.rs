@@ -1,6 +1,7 @@
 //! Pure FFmpeg export pipeline planner & executor (`-c copy` fast path vs `filter_complex`).
 
 use crate::binaries::{background_command, ffprobe_command, resolve_ffmpeg_binary};
+use crate::recorder::{detect_hardware_encoder, HardwareEncoder};
 use nitiscut_domain::{
     DomainError, ExportPreset, ExportReport, MediaExporter, OverlayContent, Timeline, VideoClip,
     VideoCodec,
@@ -226,6 +227,7 @@ pub fn build_export_plan_with_audio_flags(
         preset,
         output_path,
         clip_has_audio,
+        HardwareEncoder::SoftwareX264,
     ))
 }
 
@@ -329,6 +331,7 @@ fn build_filter_complex_plan(
     preset: &ExportPreset,
     output_path: &Path,
     clip_has_audio: &[bool],
+    hw_encoder: HardwareEncoder,
 ) -> ExportPlan {
     let mut args: Vec<String> = vec!["-y".to_owned()];
     let mut filter_parts: Vec<String> = Vec::new();
@@ -347,22 +350,34 @@ fn build_filter_complex_plan(
         let zoom = clip.crop.zoom();
         let out_w = preset.width;
         let out_h = preset.height;
-        let scaled_w = ((f64::from(out_w) * f64::from(zoom)).round() as u32).max(out_w);
-        let scaled_h = ((f64::from(out_h) * f64::from(zoom)).round() as u32).max(out_h);
+        let scaled_w = (((f64::from(out_w) * f64::from(zoom)).round() as u32).max(16)) & !1;
+        let scaled_h = (((f64::from(out_h) * f64::from(zoom)).round() as u32).max(16)) & !1;
         let pan_x = f64::from(clip.crop.pan_x());
         let pan_y = f64::from(clip.crop.pan_y());
+        let rot_deg = f64::from(clip.crop.rotation_deg());
+        let has_rotation = rot_deg.abs() > 0.05;
         let has_free_pan = pan_x.abs() > 0.0005 || pan_y.abs() > 0.0005;
+        let needs_canvas_composite = has_free_pan || zoom < 0.9995 || has_rotation;
         let has_audio = clip_has_audio.get(idx).copied().unwrap_or(true);
+        let audio_active = has_audio && !clip.muted && clip.volume.value() >= 0.0005;
 
-        // Open source with input seeking (-ss / -t BEFORE -i) so long 3h+ videos jump directly
-        // to the clip segment instead of decoding from 0.000s.
-        let input_idx = if base_visible || has_audio {
+        // Open source with GPU hardware decoding (-hwaccel auto) and fast input seeking
+        // (-ss / -t BEFORE -i) so long 4h+ videos jump directly to the clip segment.
+        // Skip demuxing/decoding audio entirely when the clip is muted.
+        let input_idx = if base_visible || audio_active {
             let i = next_input_idx;
             next_input_idx += 1;
+            if base_visible {
+                args.push("-hwaccel".to_owned());
+                args.push("auto".to_owned());
+            }
             args.push("-ss".to_owned());
             args.push(start_s.clone());
             args.push("-t".to_owned());
             args.push(source_dur_s.clone());
+            if !audio_active {
+                args.push("-an".to_owned());
+            }
             args.push("-i".to_owned());
             args.push(clip.source_path.to_string_lossy().into_owned());
             Some(i)
@@ -370,15 +385,22 @@ fn build_filter_complex_plan(
             None
         };
 
-        // Video chain: hidden base track renders solid black canvas while keeping timing intact
+        // Video chain: ALWAYS run `setpts` + `fps` BEFORE `scale`/`crop`/`rotate` so sped-up
+        // timelapses (e.g. 4h at 16x -> 17m) drop 93%+ skipped frames before expensive scaling!
         if base_visible {
             if let Some(i) = input_idx {
-                if has_free_pan {
-                    // Composite over a black canvas so the video can be freely positioned even partially outside bounds
+                if needs_canvas_composite {
+                    // Composite over a black canvas so the video can be zoomed out (<100%), rotated, or freely positioned
+                    let rotate_clause = if has_rotation {
+                        let rad = rot_deg.to_radians();
+                        format!(",format=rgba,rotate={rad:.5}:ow=rotw({rad:.5}):oh=roth({rad:.5}):c=black@0")
+                    } else {
+                        String::new()
+                    };
                     filter_parts.push(format!(
-                        "[{i}:v]setpts=(PTS-STARTPTS)/{speed:.3},\
+                        "[{i}:v]setpts=(PTS-STARTPTS)/{speed:.3},fps={fps},\
                          scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=increase,\
-                         fps={fps},setsar=1[vs{idx}]",
+                         setsar=1{rotate_clause}[vs{idx}]",
                         fps = preset.fps
                     ));
                     filter_parts.push(format!(
@@ -390,10 +412,10 @@ fn build_filter_complex_plan(
                     ));
                 } else {
                     filter_parts.push(format!(
-                        "[{i}:v]setpts=(PTS-STARTPTS)/{speed:.3},\
+                        "[{i}:v]setpts=(PTS-STARTPTS)/{speed:.3},fps={fps},\
                          scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=increase,\
                          crop={out_w}:{out_h}:(iw-{out_w})/2:(ih-{out_h})/2,\
-                         fps={fps},setsar=1[v{idx}]",
+                         setsar=1[v{idx}]",
                         fps = preset.fps
                     ));
                 }
@@ -405,10 +427,10 @@ fn build_filter_complex_plan(
             ));
         }
 
-        // Audio chain: real audio stream if present, otherwise synthesized silence matching effective duration
-        if has_audio {
+        // Audio chain: skip decoding & atempo entirely when muted or silent (huge speedup on 4h timelapses!)
+        if audio_active {
             if let Some(i) = input_idx {
-                let gain = if clip.muted { 0.0 } else { clip.volume.value() };
+                let gain = clip.volume.value();
                 let atempo = build_atempo_chain(speed);
                 filter_parts.push(format!(
                     "[{i}:a]asetpts=PTS-STARTPTS,{atempo},volume={gain:.3}[a{idx}]"
@@ -443,6 +465,13 @@ fn build_filter_complex_plan(
             let x_norm = item.position.x_norm();
             let y_norm = item.position.y_norm();
             let scale = item.position.scale();
+            let ov_rot_deg = f64::from(item.position.rotation_deg());
+            let ov_rotate_clause = if ov_rot_deg.abs() > 0.05 {
+                let rad = ov_rot_deg.to_radians();
+                format!(",format=rgba,rotate={rad:.5}:ow=rotw({rad:.5}):oh=roth({rad:.5}):c=none")
+            } else {
+                String::new()
+            };
 
             match &item.content {
                 OverlayContent::Text { text, font_size_px } => {
@@ -467,7 +496,7 @@ fn build_filter_complex_plan(
 
                     let scaled_pad = format!("ov_src{overlay_counter}");
                     filter_parts.push(format!(
-                        "[{input_idx}:v]scale=iw*{scale:.3}:ih*{scale:.3}[{scaled_pad}]"
+                        "[{input_idx}:v]scale=iw*{scale:.3}:ih*{scale:.3}{ov_rotate_clause}[{scaled_pad}]"
                     ));
                     filter_parts.push(format!(
                         "[{current_video_pad}][{scaled_pad}]overlay=\
@@ -495,7 +524,7 @@ fn build_filter_complex_plan(
                     let scaled_pad = format!("ov_src{overlay_counter}");
                     filter_parts.push(format!(
                         "[{input_idx}:v]setpts=PTS-STARTPTS+{start_s}/TB,\
-                         scale=iw*{scale:.3}:ih*{scale:.3}[{scaled_pad}]"
+                         scale=iw*{scale:.3}:ih*{scale:.3}{ov_rotate_clause}[{scaled_pad}]"
                     ));
                     filter_parts.push(format!(
                         "[{current_video_pad}][{scaled_pad}]overlay=\
@@ -543,11 +572,6 @@ fn build_filter_complex_plan(
     }
 
     let filter_complex = filter_parts.join(";");
-    let vcodec = match preset.video_codec {
-        VideoCodec::H264 => "libx264",
-        VideoCodec::Hevc => "libx265",
-    };
-
     args.extend([
         "-filter_complex".to_owned(),
         filter_complex,
@@ -555,8 +579,32 @@ fn build_filter_complex_plan(
         format!("[{current_video_pad}]"),
         "-map".to_owned(),
         format!("[{final_audio_pad}]"),
-        "-c:v".to_owned(),
-        vcodec.to_owned(),
+    ]);
+
+    match preset.video_codec {
+        VideoCodec::H264 => {
+            args.push("-c:v".to_owned());
+            args.push(hw_encoder.ffmpeg_name().to_owned());
+            args.extend(
+                hw_encoder
+                    .export_preset_args()
+                    .iter()
+                    .map(|s| (*s).to_owned()),
+            );
+        }
+        VideoCodec::Hevc => {
+            args.extend([
+                "-c:v".to_owned(),
+                "libx265".to_owned(),
+                "-preset".to_owned(),
+                "veryfast".to_owned(),
+                "-crf".to_owned(),
+                "23".to_owned(),
+            ]);
+        }
+    }
+
+    args.extend([
         "-pix_fmt".to_owned(),
         "yuv420p".to_owned(),
         "-c:a".to_owned(),
@@ -644,6 +692,8 @@ impl FfmpegExporter {
             );
         }
 
+        let hw_encoder = detect_hardware_encoder(&self.ffmpeg_binary);
+
         // For long timelines with many cuts in FilterComplex mode, render the base track in
         // bounded chunks so FFmpeg never opens dozens of simultaneous decoders or exhausts RAM.
         if !safe_stream_copy && timeline.base_track.len() > FILTER_COMPLEX_CHUNK_SIZE {
@@ -652,6 +702,7 @@ impl FfmpegExporter {
                 preset,
                 output_path,
                 &clip_has_audio,
+                hw_encoder,
                 cancel,
                 on_progress,
             );
@@ -660,7 +711,7 @@ impl FfmpegExporter {
         let plan = if safe_stream_copy {
             build_stream_copy_plan(timeline, output_path)
         } else {
-            build_filter_complex_plan(timeline, preset, output_path, &clip_has_audio)
+            build_filter_complex_plan(timeline, preset, output_path, &clip_has_audio, hw_encoder)
         };
 
         self.run_export_plan(
@@ -679,12 +730,14 @@ impl FfmpegExporter {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn export_chunked_filter_complex<F>(
         &self,
         timeline: &Timeline,
         preset: &ExportPreset,
         output_path: &Path,
         clip_has_audio: &[bool],
+        hw_encoder: HardwareEncoder,
         cancel: &AtomicBool,
         mut on_progress: F,
     ) -> Result<ExportReport, DomainError>
@@ -735,8 +788,13 @@ impl FfmpegExporter {
 
             let chunk_path =
                 output_path.with_extension(format!("nitiscut_chunk_{chunk_idx:03}.mp4"));
-            let chunk_plan =
-                build_filter_complex_plan(&sub_tl, preset, &chunk_path, chunk_audio_flags);
+            let chunk_plan = build_filter_complex_plan(
+                &sub_tl,
+                preset,
+                &chunk_path,
+                chunk_audio_flags,
+                hw_encoder,
+            );
 
             let chunk_base = (chunk_idx as f32 / chunk_count as f32) * base_weight;
             let chunk_span = base_weight / chunk_count as f32;
@@ -838,7 +896,8 @@ impl FfmpegExporter {
                 final_tl.audio_track.add_clip(audio.clone());
             }
 
-            let final_plan = build_filter_complex_plan(&final_tl, preset, output_path, &[true]);
+            let final_plan =
+                build_filter_complex_plan(&final_tl, preset, output_path, &[true], hw_encoder);
             let mut final_cb = |p: f32| {
                 on_progress((0.75 + p * 0.24).clamp(0.0, 0.99));
             };

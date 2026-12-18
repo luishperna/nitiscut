@@ -48,6 +48,19 @@ impl HardwareEncoder {
             Self::SoftwareX264 => &["-preset", "veryfast", "-tune", "zerolatency", "-crf", "20"],
         }
     }
+
+    /// High-throughput, YouTube/Reels-quality encoding arguments for fast video export.
+    #[must_use]
+    pub const fn export_preset_args(self) -> &'static [&'static str] {
+        match self {
+            Self::Nvenc => &["-preset", "p4", "-rc", "vbr", "-cq", "20", "-b:v", "0"],
+            Self::QuickSync => &["-preset", "veryfast", "-global_quality", "20"],
+            Self::Amf => &[
+                "-quality", "balanced", "-rc", "cqp", "-qp_i", "20", "-qp_p", "20",
+            ],
+            Self::SoftwareX264 => &["-preset", "veryfast", "-crf", "20"],
+        }
+    }
 }
 
 /// Pure selection helper parsing `ffmpeg -hide_banner -encoders` output.

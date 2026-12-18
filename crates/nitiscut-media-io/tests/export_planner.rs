@@ -206,3 +206,101 @@ fn uses_input_seeking_before_input_and_respects_hidden_layers() {
         .unwrap();
     assert!(hidden_base_plan.args[fc_idx2 + 1].contains("color=c=black"));
 }
+
+#[test]
+fn composites_zoomed_out_clip_over_black_canvas() {
+    let mut timeline = Timeline::new();
+    let id = timeline
+        .base_track
+        .append_clip(clip("miniature.mp4", 0, 4_000));
+    timeline.base_track.clip_mut(id).unwrap().crop =
+        CropFrame::new(0.17, 0.0, 0.0, AspectRatio::Landscape16x9).unwrap();
+
+    let plan = build_export_plan(
+        &timeline,
+        &ExportPreset::youtube_1080p_60(),
+        Path::new("zoomed_out.mp4"),
+    )
+    .unwrap();
+
+    assert_eq!(plan.strategy, ExportStrategy::FilterComplex);
+    let fc_idx = plan
+        .args
+        .iter()
+        .position(|a| a == "-filter_complex")
+        .expect("filter_complex flag");
+    let fc = &plan.args[fc_idx + 1];
+    assert!(fc.contains("scale=326:184:force_original_aspect_ratio=increase"));
+    assert!(fc.contains("color=c=black:s=1920x1080"));
+    assert!(fc.contains("overlay=x=(W-w)/2"));
+}
+
+#[test]
+fn applies_ffmpeg_rotate_filter_for_rotated_clip() {
+    let mut timeline = Timeline::new();
+    let id = timeline
+        .base_track
+        .append_clip(clip("tilted.mp4", 0, 4_000));
+    timeline.base_track.clip_mut(id).unwrap().crop =
+        CropFrame::new(0.5, 0.0, 0.0, AspectRatio::Landscape16x9)
+            .unwrap()
+            .with_rotation(-15.0)
+            .unwrap();
+
+    let plan = build_export_plan(
+        &timeline,
+        &ExportPreset::youtube_1080p_60(),
+        Path::new("rotated.mp4"),
+    )
+    .unwrap();
+
+    assert_eq!(plan.strategy, ExportStrategy::FilterComplex);
+    let fc_idx = plan
+        .args
+        .iter()
+        .position(|a| a == "-filter_complex")
+        .expect("filter_complex flag");
+    let fc = &plan.args[fc_idx + 1];
+    assert!(fc.contains("format=rgba,rotate="));
+    assert!(fc.contains("c=black@0"));
+}
+
+#[test]
+fn drops_skipped_frames_before_scaling_and_skips_muted_audio_on_fast_timelapse() {
+    let mut timeline = Timeline::new();
+    let id = timeline
+        .base_track
+        .append_clip(clip("four_hours.mp4", 0, 14_400_000));
+    let c = timeline.base_track.clip_mut(id).unwrap();
+    c.speed = PlaybackSpeed::new(16.0).unwrap();
+    c.muted = true;
+
+    let plan = build_export_plan(
+        &timeline,
+        &ExportPreset::youtube_1080p_60(),
+        Path::new("timelapse_17m.mp4"),
+    )
+    .unwrap();
+
+    assert_eq!(plan.strategy, ExportStrategy::FilterComplex);
+    assert!(plan.args.windows(2).any(|w| w == ["-hwaccel", "auto"]));
+    assert!(plan.args.iter().any(|a| a == "-an"));
+    assert!(plan.args.windows(2).any(|w| w == ["-preset", "veryfast"]));
+
+    let fc_idx = plan
+        .args
+        .iter()
+        .position(|a| a == "-filter_complex")
+        .expect("filter_complex flag");
+    let fc = &plan.args[fc_idx + 1];
+    let fps_pos = fc.find("fps=60").expect("fps filter");
+    let scale_pos = fc.find("scale=1920:1080").expect("scale filter");
+    assert!(
+        fps_pos < scale_pos,
+        "fps=60 must run BEFORE scale so 93%+ skipped frames are dropped prior to scaling"
+    );
+    assert!(
+        !fc.contains("atempo="),
+        "muted clip must skip atempo audio decoding completely"
+    );
+}
