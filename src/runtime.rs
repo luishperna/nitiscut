@@ -1016,9 +1016,9 @@ impl ActivePipStream {
     fn spawn(ui_index: i32, path: PathBuf, source_ms: u64) -> Option<Self> {
         let seek_secs = format!("{:.3}", source_ms as f64 / 1000.0);
         let vf = format!(
-            "scale={PIP_PREVIEW_W}:{PIP_PREVIEW_H}:force_original_aspect_ratio=increase,\
-             crop={PIP_PREVIEW_W}:{PIP_PREVIEW_H},\
-             fps={EDITOR_PLAYBACK_FPS}"
+            "fps={EDITOR_PLAYBACK_FPS},\
+             scale={PIP_PREVIEW_W}:{PIP_PREVIEW_H}:force_original_aspect_ratio=increase,\
+             crop={PIP_PREVIEW_W}:{PIP_PREVIEW_H}"
         );
         let mut child = ffmpeg_command()
             .args(["-v", "error", "-ss", &seek_secs, "-i"])
@@ -1217,12 +1217,19 @@ fn spawn_clip_video_decoder(
     let (frame_w, frame_h, crop_vf) = build_preview_source_vf(&resolved.path);
     let is_vertical = resolved.crop.aspect_ratio() == AspectRatio::Vertical9x16;
     let vf = format!(
-        "setpts=(PTS-STARTPTS)/{:.3},{crop_vf},fps={EDITOR_PLAYBACK_FPS}",
+        "setpts=(PTS-STARTPTS)/{:.3},fps={EDITOR_PLAYBACK_FPS},{crop_vf}",
         resolved.speed
     );
 
-    let mut child = ffmpeg_command()
-        .args(["-v", "error", "-ss", &seek_secs, "-i"])
+    let mut cmd = ffmpeg_command();
+    cmd.args(["-v", "error", "-flags2", "fast"]);
+    if resolved.speed >= 6.0 {
+        cmd.args(["-skip_frame", "nokey"]);
+    } else if resolved.speed >= 2.0 {
+        cmd.args(["-skip_frame", "noref"]);
+    }
+    let mut child = cmd
+        .args(["-ss", &seek_secs, "-i"])
         .arg(&resolved.path)
         .args([
             "-an",
@@ -1557,6 +1564,7 @@ fn run_editor_player(
                     let clip_start_cursor = cursor_ms;
                     let mut base_audio: Option<ActiveAudioPlayer> = None;
                     let mut clip_started_at: Option<Instant> = None;
+                    let mut last_presented_at = Instant::now();
                     let mut frame_index: u64 = 0;
 
                     while !stop.load(Ordering::Relaxed) && playing_flag.load(Ordering::Acquire) {
@@ -1614,11 +1622,15 @@ fn run_editor_player(
                             }
                         }
 
-                        // Drop UI presentation for frames that fell behind real-time (e.g. heavy 4K)
-                        // so video catches up cleanly without losing A/V sync.
-                        if frame_pts_ms.saturating_add(90) < elapsed_ms {
+                        // Drop UI presentation for frames that fell behind real-time (e.g. heavy 4K
+                        // or high-speed timelapse), but always present at least every ~85ms (~12fps)
+                        // so heavy clips never freeze visually or stall the playhead.
+                        if frame_pts_ms.saturating_add(90) < elapsed_ms
+                            && last_presented_at.elapsed() < Duration::from_millis(85)
+                        {
                             continue;
                         }
+                        last_presented_at = Instant::now();
 
                         cursor_ms = clip_start_cursor
                             .saturating_add(frame_pts_ms)
