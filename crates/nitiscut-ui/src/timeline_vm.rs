@@ -10,8 +10,14 @@ use std::path::PathBuf;
 pub struct TimelineClipDto {
     /// Zero-based sequential index on the magnetic track.
     pub index: i32,
-    /// Path to the `.mp4` source file (used to look up cached filmstrip thumbnails).
+    /// Path to the `.mp4` source file (used to look up cached filmstrip thumbnails & audio waveforms).
     pub source_path: PathBuf,
+    /// Inclusive source trim start (ms) for accurate waveform slicing.
+    pub in_ms: u64,
+    /// Raw source segment duration (ms) for accurate waveform slicing.
+    pub raw_duration_ms: u64,
+    /// Audio volume multiplier (`0.0..=2.0`).
+    pub volume: f32,
     /// Display filename/label.
     pub label: String,
     /// Formatted effective duration (e.g., `"4.0s"`).
@@ -175,6 +181,9 @@ pub fn build_timeline_snapshot(session: &EditorSession) -> TimelineSnapshot {
             TimelineClipDto {
                 index: idx as i32,
                 source_path: clip.source_path.clone(),
+                in_ms: clip.in_ms(),
+                raw_duration_ms: clip.raw_duration_ms(),
+                volume: clip.volume.value(),
                 label,
                 duration_label: format_whole_seconds(placement.duration_ms()),
                 speed_label: format!("{:.1}x", clip.speed.value()),

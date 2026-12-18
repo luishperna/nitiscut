@@ -45,8 +45,8 @@ pub fn register_audio_waveform(path: PathBuf, total_duration_ms: u64, peaks: Vec
     });
 }
 
-/// Renders a crisp bar-graph waveform image for an audio clip segment, scaling bar height
-/// by clip volume and highlighting loud peaks above the 60% unity reference line in amber.
+/// Renders a crisp bar-graph waveform image for an audio or video clip segment, scaling bar height
+/// proportionally by clip volume (`0.0..=2.0`) without distorting bar width or spacing.
 fn render_audio_waveform_image(
     path: &Path,
     source_start_ms: u64,
@@ -70,19 +70,15 @@ fn render_audio_waveform_image(
     let w = IMG_W as usize;
     let h = IMG_H as usize;
 
-    // Unity/reference horizontal line at ~60% height from bottom (40% from top)
-    let ref_y = ((h as f32) * 0.40).round() as usize;
-    let ref_color = Rgba8Pixel::new(242, 242, 245, if muted { 36 } else { 95 });
-    for x in 0..w {
-        pixels[ref_y * w + x] = ref_color;
-    }
+    // Peak highlight threshold at 50% height (matches 100% unity volume line)
+    let ref_y = h / 2;
 
     let total_f = total_ms.max(1) as f64;
     let start_frac = (source_start_ms as f64 / total_f).clamp(0.0, 1.0);
     let end_frac =
         ((source_start_ms.saturating_add(duration_ms)) as f64 / total_f).clamp(start_frac, 1.0);
     let peak_len = peaks.len();
-    let gain = if muted { 0.35 } else { volume.clamp(0.0, 2.0) };
+    let gain = if muted { 0.25 } else { volume.clamp(0.0, 2.0) };
 
     for bar_idx in 0..BARS {
         let f0 = start_frac + (end_frac - start_frac) * (bar_idx as f64 / BARS as f64);
@@ -98,12 +94,12 @@ fn render_audio_waveform_image(
                 amp = p;
             }
         }
-        // Apply clip volume gain; unity (1.0) maps normal peaks nicely up to ~60-85% height
-        let scaled = (amp * gain * 0.92).clamp(0.0, 1.0);
+        // Scale bar height cleanly by volume (1.0 = ~50% max height, 2.0 = ~100% height)
+        let scaled = (amp * gain * 0.52).clamp(0.0, 1.0);
         let bar_h = if scaled < 0.015 {
             1usize
         } else {
-            ((scaled * (h.saturating_sub(2)) as f32).round() as usize).clamp(1, h - 1)
+            ((scaled * (h.saturating_sub(1)) as f32).round() as usize).clamp(1, h - 1)
         };
         let top_y = h - bar_h;
         let x_start = bar_idx * STEP;
@@ -111,13 +107,13 @@ fn render_audio_waveform_image(
         for y in top_y..h {
             let color = if muted {
                 // Theme.ink-subtle (#63636e) dimmed when muted
-                Rgba8Pixel::new(99, 99, 110, 85)
+                Rgba8Pixel::new(99, 99, 110, 80)
             } else if y < ref_y {
-                // Loud peaks above reference line -> Theme.timeline-focus (#38bdf8)
+                // Loud peaks above unity line -> Theme.timeline-focus (#38bdf8)
                 Rgba8Pixel::new(56, 189, 248, 225)
             } else {
                 // Normal audio levels -> Theme.ink-muted (#9898a2) neutral system tone
-                Rgba8Pixel::new(152, 152, 162, 185)
+                Rgba8Pixel::new(152, 152, 162, 190)
             };
             for dx in 0..BAR_W {
                 let x = x_start + dx;
@@ -233,17 +229,28 @@ pub fn apply_timeline_snapshot(window: &MainWindow, snap: &TimelineSnapshot) {
                 Some(img) => (true, img),
                 None => (false, Image::default()),
             };
+            let wf_opt = render_audio_waveform_image(
+                &c.source_path,
+                c.in_ms,
+                c.raw_duration_ms,
+                c.volume,
+                c.muted,
+            );
+            let has_waveform = wf_opt.is_some();
             TimelineClipItem {
                 index: c.index,
                 label: SharedString::from(c.label.as_str()),
                 duration_label: SharedString::from(c.duration_label.as_str()),
                 speed_label: SharedString::from(c.speed_label.as_str()),
                 muted: c.muted,
+                volume: c.volume,
                 selected: c.selected,
                 start_fraction: c.start_fraction,
                 width_fraction: c.width_fraction,
                 has_thumbnail,
                 thumbnail,
+                has_waveform,
+                waveform: wf_opt.unwrap_or_default(),
             }
         })
         .collect();
@@ -319,6 +326,7 @@ pub fn apply_timeline_snapshot(window: &MainWindow, snap: &TimelineSnapshot) {
                 duration_label: SharedString::from(a.duration_label.as_str()),
                 is_voiceover: a.is_voiceover,
                 muted: a.muted,
+                volume: a.volume,
                 selected: a.selected,
                 start_fraction: a.start_fraction,
                 width_fraction: a.width_fraction,
@@ -1292,6 +1300,139 @@ pub fn wire_editor_and_export_controls(
                 if updated {
                     if let Some(win) = weak.upgrade() {
                         sync_editor_ui(&win, &ed, &export_vm.borrow());
+                        notify_player_preview(&win, &ed, &tx);
+                    }
+                }
+            }
+        });
+    }
+
+    // Timeline rubber-band volume line drag on a specific video take (fast in-place waveform update)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        let tx = export_tx.clone();
+        window.on_clip_volume_dragged(move |idx, raw_vol| {
+            if idx < 0 {
+                return;
+            }
+            let mut ed = session.borrow_mut();
+            let Some(clip_id) = ed
+                .timeline()
+                .base_track
+                .clips()
+                .get(idx as usize)
+                .map(|c| c.id)
+            else {
+                return;
+            };
+            let selection_changed =
+                ed.selection().len() != 1 || !ed.selection().is_selected(clip_id);
+            if selection_changed {
+                let _ = ed.select_clip(clip_id);
+            }
+            if let Ok(vol) = VolumeLevel::new(raw_vol.clamp(0.0, 2.0)) {
+                if ed.set_selected_volume(vol).is_ok() {
+                    if let Some(win) = weak.upgrade() {
+                        if selection_changed {
+                            sync_editor_ui(&win, &ed, &export_vm.borrow());
+                        } else if let Some(clip) =
+                            ed.timeline().base_track.clips().get(idx as usize)
+                        {
+                            let model = win.get_base_clips();
+                            if let Some(vec_model) =
+                                model.as_any().downcast_ref::<VecModel<TimelineClipItem>>()
+                            {
+                                if let Some(mut row) = vec_model.row_data(idx as usize) {
+                                    row.volume = vol.value();
+                                    if let Some(wf) = render_audio_waveform_image(
+                                        &clip.source_path,
+                                        clip.in_ms(),
+                                        clip.raw_duration_ms(),
+                                        vol.value(),
+                                        clip.muted,
+                                    ) {
+                                        row.waveform = wf;
+                                        row.has_waveform = true;
+                                    }
+                                    vec_model.set_row_data(idx as usize, row);
+                                }
+                            }
+                            win.set_clip_volume_value(vol.value());
+                            win.set_clip_volume_label(SharedString::from(format!(
+                                "{}%",
+                                (vol.value() * 100.0).round() as u32
+                            )));
+                            win.set_can_undo(ed.can_undo());
+                            win.set_can_redo(ed.can_redo());
+                        }
+                        notify_player_preview(&win, &ed, &tx);
+                    }
+                }
+            }
+        });
+    }
+
+    // Timeline rubber-band volume line drag on a specific audio/voiceover clip (fast in-place waveform update)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        let tx = export_tx.clone();
+        window.on_audio_volume_dragged(move |idx, raw_vol| {
+            if idx < 0 {
+                return;
+            }
+            let mut ed = session.borrow_mut();
+            let Some(audio_id) = ed
+                .timeline()
+                .audio_track
+                .clips()
+                .get(idx as usize)
+                .map(|c| c.id)
+            else {
+                return;
+            };
+            let selection_changed = ed.selected_audio_clip_id() != Some(audio_id);
+            if selection_changed {
+                let _ = ed.select_audio_clip_at(idx as usize);
+            }
+            if let Ok(vol) = VolumeLevel::new(raw_vol.clamp(0.0, 2.0)) {
+                if ed.set_selected_audio_volume(vol).is_ok() {
+                    if let Some(win) = weak.upgrade() {
+                        if selection_changed {
+                            sync_editor_ui(&win, &ed, &export_vm.borrow());
+                        } else if let Some(audio) =
+                            ed.timeline().audio_track.clips().get(idx as usize)
+                        {
+                            let model = win.get_audio_clips();
+                            if let Some(vec_model) =
+                                model.as_any().downcast_ref::<VecModel<AudioClipItem>>()
+                            {
+                                if let Some(mut row) = vec_model.row_data(idx as usize) {
+                                    row.volume = vol.value();
+                                    if let Some(wf) = render_audio_waveform_image(
+                                        &audio.source_path,
+                                        audio.source_start_ms,
+                                        audio.duration_ms(),
+                                        vol.value(),
+                                        audio.muted,
+                                    ) {
+                                        row.waveform = wf;
+                                        row.has_waveform = true;
+                                    }
+                                    vec_model.set_row_data(idx as usize, row);
+                                }
+                            }
+                            win.set_clip_volume_value(vol.value());
+                            win.set_clip_volume_label(SharedString::from(format!(
+                                "{}%",
+                                (vol.value() * 100.0).round() as u32
+                            )));
+                            win.set_can_undo(ed.can_undo());
+                            win.set_can_redo(ed.can_redo());
+                        }
                         notify_player_preview(&win, &ed, &tx);
                     }
                 }
@@ -2573,6 +2714,25 @@ pub fn wire_window_controls(window: &MainWindow) {
         window
             .window()
             .on_winit_window_event(move |slint_win, event| {
+                if let winit::event::WindowEvent::ModifiersChanged(mods) = event {
+                    if let Some(win) = weak_event.upgrade() {
+                        let state = mods.state();
+                        if win.get_ctrl_held() != state.control_key() {
+                            win.set_ctrl_held(state.control_key());
+                        }
+                        if win.get_shift_held() != state.shift_key() {
+                            win.set_shift_held(state.shift_key());
+                        }
+                    }
+                    return EventResult::Propagate;
+                }
+                if let winit::event::WindowEvent::Focused(false) = event {
+                    if let Some(win) = weak_event.upgrade() {
+                        win.set_ctrl_held(false);
+                        win.set_shift_held(false);
+                    }
+                    return EventResult::Propagate;
+                }
                 if matches!(
                     event,
                     winit::event::WindowEvent::Resized(_) | winit::event::WindowEvent::Moved(_)

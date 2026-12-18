@@ -29,14 +29,20 @@ export component MainWindow inherits Window {
     preferred-height: 820px;
     min-width: 800px;
     min-height: 540px;
+    forward-focus: key-scope;
 
     // Window State
     in-out property <bool> is-maximized: false;
-    property <bool> ctrl-held: false;
-    property <bool> shift-held: false;
+    in-out property <bool> ctrl-held: false;
+    in-out property <bool> shift-held: false;
 
     // Navigation & Shell State: 0 = Projetos (camera OFF), 1 = Gravar (camera ON), 2 = Editar (camera OFF)
     in-out property <int> active-mode: 0;
+    changed active-mode => {
+        if (root.active-mode == 2) {
+            key-scope.focus();
+        }
+    }
     in-out property <string> active-project-name: "";
     in-out property <bool> inspector-open: true;
     in-out property <int> status-kind: 0;
@@ -238,6 +244,8 @@ export component MainWindow inherits Window {
     callback toggle-clip-muted();
     callback adjust-clip-volume(int);
     callback set-clip-volume(float);
+    callback clip-volume-dragged(int, float);
+    callback audio-volume-dragged(int, float);
     callback clear-selection();
     callback undo-clicked();
     callback redo-clicked();
@@ -253,7 +261,7 @@ export component MainWindow inherits Window {
     callback open-export-folder();
 
     // Keyboard shortcuts in Edit mode (active-mode == 2) & global Escape
-    FocusScope {
+    key-scope := FocusScope {
         changed has-focus => {
             if (!self.has-focus) {
                 root.ctrl-held = false;
@@ -365,7 +373,7 @@ export component MainWindow inherits Window {
                     }
                     return accept;
                 }
-                if (event.text == " " && !event.repeat) {
+                if ((event.text == " " || event.text == Key.Space) && !event.repeat) {
                     root.toggle-playback();
                     return accept;
                 }
@@ -524,12 +532,12 @@ export component MainWindow inherits Window {
                                 root.orientation-menu-open = !root.orientation-menu-open;
                             }
                             toggle-preview-expanded => { root.preview-expanded = !root.preview-expanded; }
-                            select-active-clip => { root.select-active-clip(); }
-                            clear-overlay-selection => { root.clear-selection(); }
+                            select-active-clip => { key-scope.focus(); root.select-active-clip(); }
+                            clear-overlay-selection => { key-scope.focus(); root.clear-selection(); }
                             clip-pan-adjusted(dx, dy) => { root.clip-pan-adjusted(dx, dy); }
                             clip-zoom-changed(z) => { root.set-clip-zoom(z); }
                             clip-rotation-changed(deg) => { root.set-clip-rotation(deg); }
-                            overlay-clicked(idx) => { root.overlay-clicked(idx); }
+                            overlay-clicked(idx) => { key-scope.focus(); root.overlay-clicked(idx); }
                             overlay-repositioned(idx, x, y) => { root.overlay-repositioned(idx, x, y); }
                             overlay-scaled(idx, s) => { root.overlay-scaled(idx, s); }
                             overlay-rotated(idx, deg) => { root.overlay-rotated(idx, deg); }
@@ -634,14 +642,14 @@ export component MainWindow inherits Window {
                             external-zoom-cmd: root.timeline-zoom-cmd;
                             external-zoom-seq: root.timeline-zoom-seq;
 
-                            seek-fraction(frac) => { root.seek-fraction(frac); }
-                            clip-clicked(idx) => { root.clip-clicked(idx, root.ctrl-held, root.shift-held); }
+                            seek-fraction(frac) => { key-scope.focus(); root.seek-fraction(frac); }
+                            clip-clicked(idx) => { key-scope.focus(); root.clip-clicked(idx, root.ctrl-held, root.shift-held); }
                             resolve-drop-index(from, frac) => { root.resolve-drop-index(from, frac) }
                             clip-reordered(from, to) => { root.clip-reordered(from, to); }
                             clip-trim-start(idx, delta) => { root.clip-trim-start(idx, delta); }
                             clip-trim-end(idx, delta) => { root.clip-trim-end(idx, delta); }
                             split-clicked => { root.split-clicked(); }
-                            overlay-clicked(idx) => { root.overlay-clicked(idx); }
+                            overlay-clicked(idx) => { key-scope.focus(); root.overlay-clicked(idx); }
                             overlay-moved(idx, frac) => { root.overlay-moved(idx, frac); }
                             overlay-trim-start(idx, delta) => { root.overlay-trim-start(idx, delta); }
                             overlay-trim-end(idx, delta) => { root.overlay-trim-end(idx, delta); }
@@ -650,11 +658,13 @@ export component MainWindow inherits Window {
                             toggle-overlay-visible(idx) => { root.toggle-overlay-visible(idx); }
                             toggle-overlay-locked(idx) => { root.toggle-overlay-locked(idx); }
                             toggle-audio-locked => { root.toggle-audio-locked(); }
-                            audio-clip-clicked(idx) => { root.audio-clip-clicked(idx); }
+                            audio-clip-clicked(idx) => { key-scope.focus(); root.audio-clip-clicked(idx); }
                             audio-clip-moved(idx, frac) => { root.audio-clip-moved(idx, frac); }
                             audio-clip-trim-start(idx, delta) => { root.audio-clip-trim-start(idx, delta); }
                             audio-clip-trim-end(idx, delta) => { root.audio-clip-trim-end(idx, delta); }
-                            clear-selection => { root.clear-selection(); }
+                            clip-volume-dragged(idx, vol) => { root.clip-volume-dragged(idx, vol); }
+                            audio-volume-dragged(idx, vol) => { root.audio-volume-dragged(idx, vol); }
+                            clear-selection => { key-scope.focus(); root.clear-selection(); }
                             begin-edit-gesture => { root.begin-edit-gesture(); }
                             end-edit-gesture => { root.end-edit-gesture(); }
                         }
