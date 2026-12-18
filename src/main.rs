@@ -178,6 +178,14 @@ fn main() -> anyhow::Result<()> {
         Some(export_cmd_tx.clone()),
     );
 
+    // Save indicator & inactivity-debounced autosave state:
+    // - save_spinner_ticks: 30ms ticks for the quick saving spinner (~360ms = 12 ticks)
+    // - dirty_idle_steps: 180ms steps since last observed edit (17 steps ≈ 3.06s inactivity)
+    // - last_observed_timeline: snapshot used to detect ongoing edits vs inactivity
+    let save_spinner_ticks = Rc::new(Cell::new(0_u32));
+    let dirty_idle_steps = Rc::new(Cell::new(0_u32));
+    let last_observed_timeline: Rc<RefCell<Option<Timeline>>> = Rc::new(RefCell::new(None));
+
     // Strictly power camera ON only in Record mode (1), OFF in Projects (0) and Edit (2)
     {
         let rec_tx = record_cmd_tx;
@@ -185,6 +193,9 @@ fn main() -> anyhow::Result<()> {
         let session_for_mode = Rc::clone(&editor_session);
         let project_for_mode = Rc::clone(&active_project);
         let saved_for_mode = Rc::clone(&last_saved_timeline);
+        let spinner_for_mode = Rc::clone(&save_spinner_ticks);
+        let idle_for_mode = Rc::clone(&dirty_idle_steps);
+        let observed_for_mode = Rc::clone(&last_observed_timeline);
         let weak_mode = window.as_weak();
         window.on_mode_changed(move |mode| {
             let mode_name = match mode {
@@ -216,6 +227,9 @@ fn main() -> anyhow::Result<()> {
                         *saved_for_mode.borrow_mut() = Some(current_tl);
                     }
                 }
+                spinner_for_mode.set(0);
+                idle_for_mode.set(0);
+                *observed_for_mode.borrow_mut() = None;
                 if let Some(win) = weak_mode.upgrade() {
                     win.set_project_save_status(0);
                 }
@@ -232,15 +246,14 @@ fn main() -> anyhow::Result<()> {
         });
     }
 
-    // Game-HUD save indicator countdown (in 30ms ticks: 75..66 = "Salvando...", 65..1 = "Salvo", 0 = Idle)
-    let save_hud_ticks = Rc::new(Cell::new(0_u32));
-
     // Manual Save button & Ctrl+S shortcut
     {
         let session_for_save = Rc::clone(&editor_session);
         let project_for_save = Rc::clone(&active_project);
         let saved_for_save = Rc::clone(&last_saved_timeline);
-        let hud_for_save = Rc::clone(&save_hud_ticks);
+        let spinner_for_save = Rc::clone(&save_spinner_ticks);
+        let idle_for_save = Rc::clone(&dirty_idle_steps);
+        let observed_for_save = Rc::clone(&last_observed_timeline);
         let weak_save = window.as_weak();
         window.on_request_save(move || {
             if let Some(ws) = project_for_save.borrow().as_ref() {
@@ -249,9 +262,11 @@ fn main() -> anyhow::Result<()> {
                 current_tl.saved_playhead_ms = ed.playhead().as_u64();
                 save_project_timeline(ws, &current_tl);
                 *saved_for_save.borrow_mut() = Some(current_tl);
-                hud_for_save.set(75);
+                *observed_for_save.borrow_mut() = None;
+                idle_for_save.set(0);
+                spinner_for_save.set(12);
                 if let Some(win) = weak_save.upgrade() {
-                    win.set_project_save_status(1);
+                    win.set_project_save_status(2);
                     win.set_project_last_saved_at(slint::SharedString::from(
                         format_saved_timestamp(std::time::SystemTime::now()),
                     ));
@@ -267,7 +282,9 @@ fn main() -> anyhow::Result<()> {
     let session_for_poll = Rc::clone(&editor_session);
     let project_for_poll = Rc::clone(&active_project);
     let saved_for_poll = Rc::clone(&last_saved_timeline);
-    let hud_for_poll = Rc::clone(&save_hud_ticks);
+    let spinner_for_poll = Rc::clone(&save_spinner_ticks);
+    let idle_for_poll = Rc::clone(&dirty_idle_steps);
+    let observed_for_poll = Rc::clone(&last_observed_timeline);
     poll_timer.start(TimerMode::Repeated, Duration::from_millis(30), move || {
         if playback_cursor_dirty.swap(false, Ordering::AcqRel) {
             let pos = playback_cursor_ms.load(Ordering::Acquire);
@@ -283,41 +300,70 @@ fn main() -> anyhow::Result<()> {
                 &export_cmd_tx,
             );
 
-            // Advance game-HUD save status animation ("Salvando..." -> "Salvo" -> idle)
-            let remaining = hud_for_poll.get();
+            // Advance quick saving spinner (~360ms -> back to clean or dirty)
+            let remaining = spinner_for_poll.get();
             if remaining > 0 {
                 let next = remaining - 1;
-                hud_for_poll.set(next);
-                if next == 65 {
-                    win.set_project_save_status(2);
-                } else if next == 0 {
-                    win.set_project_save_status(0);
+                spinner_for_poll.set(next);
+                if next == 0 {
+                    let still_dirty = project_for_poll.borrow().is_some() && {
+                        let ed = session_for_poll.borrow();
+                        let mut current_tl = ed.timeline().clone();
+                        let prev_saved_playhead = saved_for_poll
+                            .borrow()
+                            .as_ref()
+                            .map_or(0, |t| t.saved_playhead_ms);
+                        current_tl.saved_playhead_ms = prev_saved_playhead;
+                        saved_for_poll.borrow().as_ref() != Some(&current_tl)
+                    };
+                    win.set_project_save_status(if still_dirty { 1 } else { 0 });
                 }
             }
-        }
-        // Debounced autosave (~600ms) whenever the active project's timeline edits have changed
-        let tick = autosave_ticks.get().wrapping_add(1);
-        autosave_ticks.set(tick);
-        if tick.is_multiple_of(20) {
-            if let Some(ws) = project_for_poll.borrow().as_ref() {
-                let ed = session_for_poll.borrow();
-                let mut current_tl = ed.timeline().clone();
-                let prev_saved_playhead = saved_for_poll
-                    .borrow()
-                    .as_ref()
-                    .map_or(0, |t| t.saved_playhead_ms);
-                current_tl.saved_playhead_ms = prev_saved_playhead;
-                let edits_changed = saved_for_poll.borrow().as_ref() != Some(&current_tl);
-                if edits_changed {
-                    current_tl.saved_playhead_ms = ed.playhead().as_u64();
-                    save_project_timeline(ws, &current_tl);
-                    *saved_for_poll.borrow_mut() = Some(current_tl);
-                    hud_for_poll.set(75);
-                    if let Some(win) = weak_poll.upgrade() {
-                        win.set_project_save_status(1);
-                        win.set_project_last_saved_at(slint::SharedString::from(
-                            format_saved_timestamp(std::time::SystemTime::now()),
-                        ));
+
+            // Dirty detection (every ~180ms) + inactivity-debounced autosave (~3s after last edit)
+            let tick = autosave_ticks.get().wrapping_add(1);
+            autosave_ticks.set(tick);
+            if tick.is_multiple_of(6) && spinner_for_poll.get() == 0 {
+                if let Some(ws) = project_for_poll.borrow().as_ref() {
+                    let ed = session_for_poll.borrow();
+                    let mut current_tl = ed.timeline().clone();
+                    let prev_saved_playhead = saved_for_poll
+                        .borrow()
+                        .as_ref()
+                        .map_or(0, |t| t.saved_playhead_ms);
+                    current_tl.saved_playhead_ms = prev_saved_playhead;
+                    let edits_changed = saved_for_poll.borrow().as_ref() != Some(&current_tl);
+
+                    if !edits_changed {
+                        idle_for_poll.set(0);
+                        *observed_for_poll.borrow_mut() = None;
+                        if win.get_project_save_status() != 0 {
+                            win.set_project_save_status(0);
+                        }
+                    } else {
+                        if win.get_project_save_status() != 1 {
+                            win.set_project_save_status(1);
+                        }
+                        if observed_for_poll.borrow().as_ref() != Some(&current_tl) {
+                            *observed_for_poll.borrow_mut() = Some(current_tl);
+                            idle_for_poll.set(0);
+                        } else {
+                            let steps = idle_for_poll.get().saturating_add(1);
+                            if steps >= 17 {
+                                current_tl.saved_playhead_ms = ed.playhead().as_u64();
+                                save_project_timeline(ws, &current_tl);
+                                *saved_for_poll.borrow_mut() = Some(current_tl);
+                                *observed_for_poll.borrow_mut() = None;
+                                idle_for_poll.set(0);
+                                spinner_for_poll.set(12);
+                                win.set_project_save_status(2);
+                                win.set_project_last_saved_at(slint::SharedString::from(
+                                    format_saved_timestamp(std::time::SystemTime::now()),
+                                ));
+                            } else {
+                                idle_for_poll.set(steps);
+                            }
+                        }
                     }
                 }
             }
