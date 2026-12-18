@@ -62,7 +62,7 @@ export component TitleBar inherits Rectangle {
     in property <bool> is-maximized: false;
     in property <bool> has-clips: false;
     in property <bool> is-recording: false;
-    // 0 = Idle, 1 = Saving ("Salvando..."), 2 = Saved ("Salvo")
+    // 0 = Clean (saved), 1 = Dirty (unsaved changes), 2 = Saving (quick spinner)
     in property <int> save-status: 0;
     property <bool> editing-project-name: false;
     property <string> draft-project-name: "";
@@ -293,62 +293,57 @@ export component TitleBar inherits Rectangle {
                 }
             }
 
-            // Manual Save button + Game-HUD style "Salvando..." / "Salvo" pill
+            // Minimalist Save indicator (dimmed when clean, white + dot when dirty, quick spinner when saving)
             if root.active-mode != 0 && root.active-project-name != "" : VerticalLayout {
                 alignment: center;
                 save-btn := Rectangle {
-                    height: 26px;
-                    min-width: 26px;
-                    border-radius: Theme.radius-sm;
-                    background: save-touch.has-hover
-                        ? Theme.surface-hover
+                    property <string> tooltip-label: root.save-status == 2
+                        ? "Salvando..."
                         : (root.save-status == 1
-                            ? Theme.standby-soft
-                            : (root.save-status == 2 ? Theme.highlight-soft : transparent));
-                    border-width: root.save-status != 0 ? Theme.border-width : 0px;
-                    border-color: root.save-status == 1
-                        ? Theme.standby
-                        : (root.save-status == 2 ? Theme.highlight : transparent);
+                            ? "Alterações não salvas · Salvar (Ctrl+S)"
+                            : "Tudo salvo (Ctrl+S)");
+                    width: 26px;
+                    height: 26px;
+                    border-radius: Theme.radius-sm;
+                    background: save-touch.has-hover ? Theme.surface-hover : transparent;
                     animate background { duration: 150ms; easing: ease-out; }
 
-                    HorizontalLayout {
-                        padding-left: root.save-status == 0 ? 6px : 7px;
-                        padding-right: root.save-status == 0 ? 6px : 9px;
-                        spacing: root.save-status == 0 ? 0px : 5px;
-                        alignment: center;
+                    if root.save-status != 2 : Image {
+                        width: 14px;
+                        height: 14px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        source: @image-url("../icons/save.svg");
+                        image-fit: contain;
+                        colorize: root.save-status == 1
+                            ? Theme.ink
+                            : (save-touch.has-hover ? Theme.ink-muted : Theme.ink-subtle);
+                        opacity: root.save-status == 1
+                            ? 1.0
+                            : (save-touch.has-hover ? 0.9 : 0.55);
+                        animate opacity { duration: 150ms; easing: ease-out; }
+                    }
 
-                        VerticalLayout {
-                            alignment: center;
-                            Image {
-                                width: 13px;
-                                height: 13px;
-                                source: root.save-status == 2
-                                    ? @image-url("../icons/check.svg")
-                                    : @image-url("../icons/save.svg");
-                                image-fit: contain;
-                                colorize: root.save-status == 2
-                                    ? Theme.highlight
-                                    : (root.save-status == 1
-                                        ? Theme.standby
-                                        : (save-touch.has-hover ? Theme.ink : Theme.ink-muted));
-                            }
-                        }
+                    // Minimalist notification dot for pending unsaved edits
+                    if root.save-status == 1 : Rectangle {
+                        width: 5px;
+                        height: 5px;
+                        x: parent.width - 6.5px;
+                        y: 3.5px;
+                        border-radius: 2.5px;
+                        background: Theme.ink;
+                    }
 
-                        if root.save-status == 1 : Text {
-                            text: "Salvando...";
-                            color: Theme.standby;
-                            font-size: 11px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
-
-                        if root.save-status == 2 : Text {
-                            text: "Salvo";
-                            color: Theme.highlight;
-                            font-size: 11px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
+                    // Quick lightweight spinner while saving
+                    if root.save-status == 2 : Image {
+                        width: 14px;
+                        height: 14px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        source: @image-url("../icons/loader.svg");
+                        image-fit: contain;
+                        colorize: Theme.ink;
+                        transform-rotation: 360deg * (animation-tick() / 650ms);
                     }
 
                     save-touch := TouchArea {
@@ -356,12 +351,12 @@ export component TitleBar inherits Rectangle {
 
                         changed has-hover => {
                             if (self.has-hover) {
-                                TooltipState.text = "Salvar projeto (Ctrl+S)";
+                                TooltipState.text = save-btn.tooltip-label;
                                 TooltipState.anchor-x = save-btn.absolute-position.x + save-btn.width / 2;
                                 TooltipState.anchor-y = save-btn.absolute-position.y + save-btn.height + 8px;
                                 TooltipState.below = true;
                                 TooltipState.visible = true;
-                            } else if (TooltipState.text == "Salvar projeto (Ctrl+S)") {
+                            } else if (TooltipState.text == save-btn.tooltip-label) {
                                 TooltipState.visible = false;
                             }
                         }

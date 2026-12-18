@@ -44,7 +44,7 @@ export component MainWindow inherits Window {
         }
     }
     in-out property <string> active-project-name: "";
-    // 0 = Idle, 1 = Saving ("Salvando..."), 2 = Saved ("Salvo")
+    // 0 = Clean (saved), 1 = Dirty (unsaved changes), 2 = Saving (quick spinner)
     in-out property <int> project-save-status: 0;
     in-out property <string> project-last-saved-at: "";
     in-out property <bool> inspector-open: true;
