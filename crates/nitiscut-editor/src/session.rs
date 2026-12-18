@@ -21,6 +21,23 @@ struct EditorSnapshot {
     playhead: TimecodeMs,
 }
 
+/// Captured style/transform properties for the Format Painter tool.
+///
+/// Only properties supported by the target element are applied (e.g. applying a
+/// Take's brush onto a Text overlay copies shared position/scale/rotation).
+#[derive(Debug, Clone)]
+pub struct FormatBrush {
+    pub norm_x: Option<f32>,
+    pub norm_y: Option<f32>,
+    pub scale: Option<f32>,
+    pub rotation_deg: Option<f32>,
+    pub speed: Option<PlaybackSpeed>,
+    pub aspect_ratio: Option<AspectRatio>,
+    pub volume: Option<VolumeLevel>,
+    pub muted: Option<bool>,
+    pub font_size_px: Option<u32>,
+}
+
 /// Stateful application service for Edit mode (`[ Editar ]`).
 ///
 /// Pure Rust with zero dependency on UI, capture hardware, or FFmpeg.
@@ -38,6 +55,7 @@ pub struct EditorSession {
     undo_batch_active: bool,
     undo_batch_pushed: bool,
     last_undo_tag: Option<String>,
+    format_brush: Option<FormatBrush>,
 }
 
 impl Default for EditorSession {
@@ -63,6 +81,7 @@ impl EditorSession {
             undo_batch_active: false,
             undo_batch_pushed: false,
             last_undo_tag: None,
+            format_brush: None,
         }
     }
 
@@ -1191,5 +1210,327 @@ impl EditorSession {
         self.timeline.audio_track.remove_clip(clip_id)?;
         self.clamp_playhead();
         Ok(())
+    }
+
+    /// Duplicates the currently selected element (Take(s), Overlay, or Audio clip)
+    /// preserving all of its properties and selecting the newly pasted copy.
+    pub fn duplicate_selected(&mut self) -> Result<(), EditorError> {
+        if let Some(overlay_id) = self.selected_overlay {
+            if self.timeline.is_overlay_locked(overlay_id) {
+                return Err(EditorError::TrackLocked);
+            }
+            let Some((layer_name, orig)) = self.timeline.overlay_item(overlay_id) else {
+                return Err(EditorError::NoClipsSelected);
+            };
+            let new_layer_name = format!("{layer_name} (cópia)");
+            let mut dup = orig.clone();
+            dup.id = OverlayId::new();
+            dup.start_ms = orig.end_ms();
+
+            self.push_undo_snapshot();
+            let (_, new_id) = self.timeline.add_overlay_on_new_layer(new_layer_name, dup);
+            self.selection.clear();
+            self.selection_anchor = None;
+            self.selected_audio_clip = None;
+            self.selected_overlay = Some(new_id);
+            return Ok(());
+        }
+
+        if let Some(audio_id) = self.selected_audio_clip {
+            if self.timeline.audio_track.locked {
+                return Err(EditorError::TrackLocked);
+            }
+            let Some(orig) = self
+                .timeline
+                .audio_track
+                .clips()
+                .iter()
+                .find(|c| c.id == audio_id)
+                .cloned()
+            else {
+                return Err(EditorError::NoClipsSelected);
+            };
+            let mut dup = orig.clone();
+            dup.id = AudioClipId::new();
+            dup.start_ms = orig.end_ms();
+
+            self.push_undo_snapshot();
+            let new_id = self.timeline.audio_track.add_clip(dup);
+            self.selection.clear();
+            self.selection_anchor = None;
+            self.selected_overlay = None;
+            self.selected_audio_clip = Some(new_id);
+            return Ok(());
+        }
+
+        if self.selection.is_empty() {
+            return Err(EditorError::NoClipsSelected);
+        }
+        if self.timeline.base_track.locked {
+            return Err(EditorError::TrackLocked);
+        }
+
+        let mut selected_with_idx: Vec<(usize, VideoClip)> = self
+            .timeline
+            .base_track
+            .clips()
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| self.selection.is_selected(c.id))
+            .map(|(idx, c)| (idx, c.clone()))
+            .collect();
+        if selected_with_idx.is_empty() {
+            return Err(EditorError::NoClipsSelected);
+        }
+
+        let insert_at = selected_with_idx
+            .last()
+            .map(|(idx, _)| idx + 1)
+            .unwrap_or(self.timeline.base_track.len());
+
+        self.push_undo_snapshot();
+        let mut new_ids = Vec::with_capacity(selected_with_idx.len());
+        for (offset, (_, mut dup)) in selected_with_idx.drain(..).enumerate() {
+            dup.id = ClipId::new();
+            let new_id = self
+                .timeline
+                .base_track
+                .insert_clip(insert_at + offset, dup)?;
+            new_ids.push(new_id);
+        }
+
+        self.selected_overlay = None;
+        self.selected_audio_clip = None;
+        self.selection.clear();
+        for id in &new_ids {
+            self.selection.toggle(*id);
+        }
+        self.selection_anchor = new_ids.first().copied();
+        Ok(())
+    }
+
+    /// Returns whether the Format Painter brush is currently armed with copied properties.
+    #[must_use]
+    pub fn is_format_brush_active(&self) -> bool {
+        self.format_brush.is_some()
+    }
+
+    /// Cancels any active Format Painter brush without modifying the timeline.
+    pub fn cancel_format_brush(&mut self) {
+        self.format_brush = None;
+    }
+
+    /// Toggles the Format Painter tool:
+    /// - If already active, cancels it and returns `Ok(false)`.
+    /// - Otherwise, captures the properties of the currently selected element and returns `Ok(true)`.
+    pub fn toggle_format_brush(&mut self) -> Result<bool, EditorError> {
+        if self.format_brush.is_some() {
+            self.format_brush = None;
+            return Ok(false);
+        }
+
+        if let Some(overlay_id) = self.selected_overlay {
+            let Some((_, item)) = self.timeline.overlay_item(overlay_id) else {
+                return Err(EditorError::NoClipsSelected);
+            };
+            let font_size_px = match &item.content {
+                OverlayContent::Text { font_size_px, .. } => Some(*font_size_px),
+                _ => None,
+            };
+            self.format_brush = Some(FormatBrush {
+                norm_x: Some(item.position.x_norm()),
+                norm_y: Some(item.position.y_norm()),
+                scale: Some(item.position.scale()),
+                rotation_deg: Some(item.position.rotation_deg()),
+                speed: None,
+                aspect_ratio: None,
+                volume: None,
+                muted: None,
+                font_size_px,
+            });
+            return Ok(true);
+        }
+
+        if let Some(audio_id) = self.selected_audio_clip {
+            let Some(audio) = self
+                .timeline
+                .audio_track
+                .clips()
+                .iter()
+                .find(|c| c.id == audio_id)
+            else {
+                return Err(EditorError::NoClipsSelected);
+            };
+            self.format_brush = Some(FormatBrush {
+                norm_x: None,
+                norm_y: None,
+                scale: None,
+                rotation_deg: None,
+                speed: None,
+                aspect_ratio: None,
+                volume: Some(audio.volume),
+                muted: Some(audio.muted),
+                font_size_px: None,
+            });
+            return Ok(true);
+        }
+
+        let selected = self.selected_clips_in_order();
+        let Some(clip) = selected.first() else {
+            return Err(EditorError::NoClipsSelected);
+        };
+        self.format_brush = Some(FormatBrush {
+            norm_x: Some((0.5 + clip.crop.pan_x()).clamp(0.0, 1.0)),
+            norm_y: Some((0.5 + clip.crop.pan_y()).clamp(0.0, 1.0)),
+            scale: Some(clip.crop.zoom()),
+            rotation_deg: Some(clip.crop.rotation_deg()),
+            speed: Some(clip.speed),
+            aspect_ratio: Some(clip.crop.aspect_ratio()),
+            volume: Some(clip.volume),
+            muted: Some(clip.muted),
+            font_size_px: None,
+        });
+        Ok(true)
+    }
+
+    /// Applies the active Format Painter brush to a base video clip, transferring all
+    /// compatible properties (full style from another Take; position/scale/rotation from
+    /// an Overlay; volume/mute from an Audio clip), then disarms the brush.
+    pub fn apply_format_brush_to_clip(&mut self, id: ClipId) -> Result<bool, EditorError> {
+        let Some(brush) = self.format_brush.take() else {
+            return Ok(false);
+        };
+        if self.timeline.base_track.locked {
+            return Err(EditorError::TrackLocked);
+        }
+        let Some(existing) = self.timeline.base_track.clip(id).cloned() else {
+            return Err(EditorError::Domain(DomainError::ClipNotFound(id)));
+        };
+
+        let next_zoom = brush
+            .scale
+            .map(|s| s.clamp(0.05, 5.0))
+            .unwrap_or(existing.crop.zoom());
+        let next_pan_x = brush
+            .norm_x
+            .map(|nx| (nx - 0.5).clamp(-1.0, 1.0))
+            .unwrap_or(existing.crop.pan_x());
+        let next_pan_y = brush
+            .norm_y
+            .map(|ny| (ny - 0.5).clamp(-1.0, 1.0))
+            .unwrap_or(existing.crop.pan_y());
+        let next_aspect = brush.aspect_ratio.unwrap_or(existing.crop.aspect_ratio());
+        let next_rot = brush.rotation_deg.unwrap_or(existing.crop.rotation_deg());
+        let next_crop = CropFrame::new(next_zoom, next_pan_x, next_pan_y, next_aspect)?
+            .with_rotation(next_rot)?;
+
+        self.push_undo_snapshot();
+        if let Some(clip) = self.timeline.base_track.clip_mut(id) {
+            clip.crop = next_crop;
+            if let Some(speed) = brush.speed {
+                clip.speed = speed;
+            }
+            if let Some(volume) = brush.volume {
+                clip.volume = volume;
+            }
+            if let Some(muted) = brush.muted {
+                clip.muted = muted;
+            }
+        }
+        self.selected_overlay = None;
+        self.selected_audio_clip = None;
+        self.selection.select_single(id);
+        self.selection_anchor = Some(id);
+        self.clamp_playhead();
+        Ok(true)
+    }
+
+    /// Applies the active Format Painter brush to an overlay item, transferring shared
+    /// position/scale/rotation (and font size when both source and target are Text overlays),
+    /// then disarms the brush.
+    pub fn apply_format_brush_to_overlay(&mut self, id: OverlayId) -> Result<bool, EditorError> {
+        let Some(brush) = self.format_brush.take() else {
+            return Ok(false);
+        };
+        if self.timeline.is_overlay_locked(id) {
+            return Err(EditorError::TrackLocked);
+        }
+        let Some((_, existing)) = self.timeline.overlay_item(id) else {
+            return Err(EditorError::NoClipsSelected);
+        };
+        let existing_pos = existing.position;
+        let is_text = matches!(existing.content, OverlayContent::Text { .. });
+
+        let has_applicable = brush.norm_x.is_some()
+            || brush.norm_y.is_some()
+            || brush.scale.is_some()
+            || brush.rotation_deg.is_some()
+            || (is_text && brush.font_size_px.is_some());
+
+        if has_applicable {
+            let next_x = brush
+                .norm_x
+                .map(|v| v.clamp(0.0, 1.0))
+                .unwrap_or(existing_pos.x_norm());
+            let next_y = brush
+                .norm_y
+                .map(|v| v.clamp(0.0, 1.0))
+                .unwrap_or(existing_pos.y_norm());
+            let next_scale = brush
+                .scale
+                .map(|v| v.clamp(0.05, 5.0))
+                .unwrap_or(existing_pos.scale());
+            let next_rot = brush.rotation_deg.unwrap_or(existing_pos.rotation_deg());
+            let next_pos =
+                OverlayPosition::new(next_x, next_y, next_scale)?.with_rotation(next_rot)?;
+
+            self.push_undo_snapshot();
+            if let Some(item) = self.timeline.overlay_item_mut(id) {
+                item.position = next_pos;
+                if let (OverlayContent::Text { font_size_px, .. }, Some(new_size)) =
+                    (&mut item.content, brush.font_size_px)
+                {
+                    *font_size_px = new_size;
+                }
+            }
+        }
+
+        self.selection.clear();
+        self.selection_anchor = None;
+        self.selected_audio_clip = None;
+        self.selected_overlay = Some(id);
+        Ok(true)
+    }
+
+    /// Applies the active Format Painter brush to an audio clip, transferring shared
+    /// volume and mute settings, then disarms the brush.
+    pub fn apply_format_brush_to_audio(&mut self, index: usize) -> Result<bool, EditorError> {
+        let Some(brush) = self.format_brush.take() else {
+            return Ok(false);
+        };
+        if self.timeline.audio_track.locked {
+            return Err(EditorError::TrackLocked);
+        }
+        let Some(clip_id) = self.timeline.audio_track.clips().get(index).map(|c| c.id) else {
+            return Err(EditorError::NoClipsSelected);
+        };
+
+        if brush.volume.is_some() || brush.muted.is_some() {
+            self.push_undo_snapshot();
+            if let Some(clip) = self.timeline.audio_track.clip_mut(clip_id) {
+                if let Some(volume) = brush.volume {
+                    clip.volume = volume;
+                }
+                if let Some(muted) = brush.muted {
+                    clip.muted = muted;
+                }
+            }
+        }
+
+        self.selection.clear();
+        self.selection_anchor = None;
+        self.selected_overlay = None;
+        self.selected_audio_clip = Some(clip_id);
+        Ok(true)
     }
 }
