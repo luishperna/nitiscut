@@ -198,7 +198,10 @@ export component TitleBar inherits Rectangle {
             if root.active-mode != 0 : VerticalLayout {
                 alignment: center;
                 Rectangle {
-                    width: root.editing-project-name ? 196px : name-layout.preferred-width;
+                    property <length> max-name-w: Math.max(80px, root.width / 2 - 220px);
+                    width: root.editing-project-name
+                        ? Math.min(196px, self.max-name-w)
+                        : Math.min(name-layout.preferred-width, self.max-name-w);
                     height: 26px;
                     border-radius: Theme.radius-sm;
                     background: root.editing-project-name
@@ -206,6 +209,7 @@ export component TitleBar inherits Rectangle {
                         : (name-touch.has-hover ? Theme.surface-hover : transparent);
                     border-width: root.editing-project-name ? Theme.border-width : 0px;
                     border-color: Theme.timeline-focus;
+                    clip: true;
 
                     name-layout := HorizontalLayout {
                         visible: !root.editing-project-name && root.active-project-name != "";
@@ -213,11 +217,14 @@ export component TitleBar inherits Rectangle {
                         padding-right: 8px;
 
                         Text {
+                            min-width: 0px;
+                            horizontal-stretch: 1;
                             text: root.active-project-name;
                             color: Theme.ink;
                             font-size: 12px;
                             font-weight: 600;
                             vertical-alignment: center;
+                            overflow: elide;
                         }
                     }
 
@@ -274,44 +281,6 @@ export component TitleBar inherits Rectangle {
                                     root.rename-project(root.draft-project-name);
                                 }
                             }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Center: Mode Switcher [ Gravar ] | [ Editar ] — shown ONLY inside an open project
-        if root.active-mode != 0 : VerticalLayout {
-            alignment: center;
-
-            Rectangle {
-                height: 30px;
-                border-radius: Theme.radius-md;
-                background: Theme.surface-elevated;
-                border-width: Theme.border-width;
-                border-color: Theme.border-strong;
-
-                HorizontalLayout {
-                    padding: 2px;
-                    spacing: 2px;
-
-                    ModeTab {
-                        label: "Gravar";
-                        icon: @image-url("../icons/video.svg");
-                        active: root.active-mode == 1;
-                        clicked => {
-                            root.active-mode = 1;
-                            root.mode-changed(1);
-                        }
-                    }
-
-                    ModeTab {
-                        label: "Editar";
-                        icon: @image-url("../icons/scissors.svg");
-                        active: root.active-mode == 2;
-                        clicked => {
-                            root.active-mode = 2;
-                            root.mode-changed(2);
                         }
                     }
                 }
@@ -431,6 +400,43 @@ export component TitleBar inherits Rectangle {
                         tooltip-below: true;
                         clicked => { root.request-close(); }
                     }
+                }
+            }
+        }
+    }
+
+    // Center: Mode Switcher [ Gravar ] | [ Editar ] — locked to true horizontal center
+    if root.active-mode != 0 : Rectangle {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: mode-switcher-layout.preferred-width;
+        height: 30px;
+        border-radius: Theme.radius-md;
+        background: Theme.surface-elevated;
+        border-width: Theme.border-width;
+        border-color: Theme.border-strong;
+
+        mode-switcher-layout := HorizontalLayout {
+            padding: 2px;
+            spacing: 2px;
+
+            ModeTab {
+                label: "Gravar";
+                icon: @image-url("../icons/video.svg");
+                active: root.active-mode == 1;
+                clicked => {
+                    root.active-mode = 1;
+                    root.mode-changed(1);
+                }
+            }
+
+            ModeTab {
+                label: "Editar";
+                icon: @image-url("../icons/scissors.svg");
+                active: root.active-mode == 2;
+                clicked => {
+                    root.active-mode = 2;
+                    root.mode-changed(2);
                 }
             }
         }
