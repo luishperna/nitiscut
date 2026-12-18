@@ -443,6 +443,12 @@ fn list_project_takes(project: &ProjectWorkspace) -> Vec<PathBuf> {
     takes
 }
 
+/// Formats a `SystemTime` as local `dd/mm/yyyy HH:MM` for the Project Summary inspector.
+pub fn format_saved_timestamp(time: std::time::SystemTime) -> String {
+    let dt: chrono::DateTime<chrono::Local> = time.into();
+    dt.format("%d/%m/%Y %H:%M").to_string()
+}
+
 fn format_relative_time(modified: std::time::SystemTime) -> String {
     let Ok(elapsed) = std::time::SystemTime::now().duration_since(modified) else {
         return "agora mesmo".to_owned();
@@ -572,15 +578,38 @@ fn scan_saved_projects_fast(
                 .and_then(|m| m.created().ok())
                 .unwrap_or(modified);
             let ws = ProjectWorkspace::from_existing_dir(path);
+            let proj_file_modified = std::fs::metadata(ws.project_file_path())
+                .and_then(|m| m.modified())
+                .ok();
+            let modified = proj_file_modified.map_or(modified, |pm| modified.max(pm));
+            let saved_tl = load_project_timeline(&ws);
             let takes = list_project_takes(&ws);
-            let take_count = takes.len();
-            let is_vertical = detect_project_is_vertical(&ws);
 
-            // Compute fast clip count + total duration label from MP4 headers (<1ms per file)
-            let total_ms: u64 = takes
-                .iter()
-                .filter_map(|p| probe_mp4_metadata_fast(p).and_then(|m| m.duration_ms))
-                .sum();
+            let (take_count, total_ms, first_media, is_vertical) = match saved_tl {
+                Some(ref tl) if !tl.base_track.is_empty() => {
+                    let clips = tl.base_track.clips();
+                    let first = clips.first().map(|c| c.source_path.clone());
+                    let vert = clips
+                        .first()
+                        .is_some_and(|c| c.crop.aspect_ratio() == AspectRatio::Vertical9x16);
+                    (clips.len(), tl.total_duration_ms(), first, vert)
+                }
+                _ => {
+                    let count = takes.len();
+                    let dur: u64 = takes
+                        .iter()
+                        .filter_map(|p| probe_mp4_metadata_fast(p).and_then(|m| m.duration_ms))
+                        .sum();
+                    let vert = saved_tl.as_ref().is_some_and(|tl| {
+                        tl.base_track
+                            .clips()
+                            .first()
+                            .is_some_and(|c| c.crop.aspect_ratio() == AspectRatio::Vertical9x16)
+                    });
+                    (count, dur, takes.first().cloned(), vert)
+                }
+            };
+
             let clips_label = if take_count == 0 {
                 String::new()
             } else {
@@ -621,7 +650,7 @@ fn scan_saved_projects_fast(
             let (thumbnail, resolution_label, needs_probe) = if let Some((thumb, res)) = mem_cached
             {
                 (thumb, res, None)
-            } else if let Some(first_take) = takes.first() {
+            } else if let Some(first_take) = first_media.as_ref() {
                 // 2. Fast-path (<1ms): read resolution from MP4 header & thumbnail from disk cache
                 let fast_res = if is_vertical {
                     "1080 × 1920".to_owned()
@@ -2387,26 +2416,39 @@ pub fn save_project_timeline(project: &ProjectWorkspace, timeline: &Timeline) {
     }
 }
 
+/// Renames a project directory on disk, supporting case-only renames on case-insensitive
+/// filesystems (e.g. Windows NTFS: `lavandas` -> `Lavandas`) via a two-step temporary rename.
+fn rename_project_dir(from: &Path, to: &Path) -> std::io::Result<bool> {
+    if from == to {
+        return Ok(false);
+    }
+    let is_case_only = from
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&to.to_string_lossy());
+    if !is_case_only && to.exists() {
+        return Ok(false);
+    }
+    if is_case_only {
+        let parent = from.parent().unwrap_or_else(|| Path::new("."));
+        let tmp = parent.join(format!(".nitiscut_rename_tmp_{}", std::process::id()));
+        std::fs::rename(from, &tmp)?;
+        if let Err(err) = std::fs::rename(&tmp, to) {
+            let _ = std::fs::rename(&tmp, from);
+            return Err(err);
+        }
+        Ok(true)
+    } else {
+        std::fs::rename(from, to)?;
+        Ok(true)
+    }
+}
+
 fn load_project_timeline(project: &ProjectWorkspace) -> Option<Timeline> {
     let path = project.project_file_path();
     let bytes = std::fs::read(&path).ok()?;
     let mut timeline: Timeline = serde_json::from_slice(&bytes).ok()?;
     timeline.retain_existing_media();
     Some(timeline)
-}
-
-fn detect_project_is_vertical(project: &ProjectWorkspace) -> bool {
-    let Ok(bytes) = std::fs::read(project.project_file_path()) else {
-        return false;
-    };
-    let Ok(timeline) = serde_json::from_slice::<Timeline>(&bytes) else {
-        return false;
-    };
-    timeline
-        .base_track
-        .clips()
-        .first()
-        .is_some_and(|c| c.crop.aspect_ratio() == AspectRatio::Vertical9x16)
 }
 
 fn load_project_and_notify(
@@ -2722,10 +2764,8 @@ fn run_project_export_and_voiceover_worker(
                         .unwrap_or(&projects_root)
                         .to_path_buf();
                     if let Ok(target) = ProjectWorkspace::from_name(&parent, &new_name) {
-                        if target.root_dir != current.root_dir && !target.root_dir.exists() {
-                            if let Err(err) = std::fs::rename(&current.root_dir, &target.root_dir) {
-                                tracing::warn!(error = %err, "failed to rename project folder");
-                            } else {
+                        match rename_project_dir(&current.root_dir, &target.root_dir) {
+                            Ok(true) => {
                                 active_project = Some(target.clone());
                                 let _ = rec_tx
                                     .try_send(RecordCommand::SetActiveProject(target.clone()));
@@ -2762,6 +2802,10 @@ fn run_project_export_and_voiceover_worker(
                                     &projects_root,
                                     &ui_tx,
                                 );
+                            }
+                            Ok(false) => {}
+                            Err(err) => {
+                                tracing::warn!(error = %err, "failed to rename project folder");
                             }
                         }
                     }
@@ -2833,13 +2877,8 @@ fn run_project_export_and_voiceover_worker(
                         .unwrap_or(&projects_root)
                         .to_path_buf();
                     if let Ok(target) = ProjectWorkspace::from_name(&parent, &new_name) {
-                        if target.root_dir != scanned.summary.root_dir && !target.root_dir.exists()
-                        {
-                            if let Err(err) =
-                                std::fs::rename(&scanned.summary.root_dir, &target.root_dir)
-                            {
-                                tracing::warn!(error = %err, "failed to rename project folder");
-                            } else {
+                        match rename_project_dir(&scanned.summary.root_dir, &target.root_dir) {
+                            Ok(true) => {
                                 if active_project
                                     .as_ref()
                                     .is_some_and(|a| a.root_dir == scanned.summary.root_dir)
@@ -2858,6 +2897,10 @@ fn run_project_export_and_voiceover_worker(
                                     &projects_root,
                                     &ui_tx,
                                 );
+                            }
+                            Ok(false) => {}
+                            Err(err) => {
+                                tracing::warn!(error = %err, "failed to rename project folder");
                             }
                         }
                     }
@@ -3663,9 +3706,11 @@ pub fn drain_backend_events(
                 cached_strips,
                 target_mode,
             } => {
-                // Flush pending edits from any previously open project before switching
+                // Flush pending edits & playhead from any previously open project before switching
                 if let Some(prev_ws) = active_project.borrow().as_ref() {
-                    let prev_tl = session.borrow().timeline().clone();
+                    let prev_ed = session.borrow();
+                    let mut prev_tl = prev_ed.timeline().clone();
+                    prev_tl.saved_playhead_ms = prev_ed.playhead().as_u64();
                     if last_saved_timeline.borrow().as_ref() != Some(&prev_tl) {
                         save_project_timeline(prev_ws, &prev_tl);
                     }
@@ -3689,15 +3734,28 @@ pub fn drain_backend_events(
                     }
                     tl
                 };
+                let restored_playhead_ms = new_timeline.saved_playhead_ms;
 
                 let mut ed = session.borrow_mut();
                 *ed = EditorSession::new(new_timeline);
+                if restored_playhead_ms > 0 {
+                    ed.seek(TimecodeMs::new(restored_playhead_ms));
+                }
                 sync_editor_ui(window, &ed, &export_vm);
 
+                let mut initial_saved_tl = ed.timeline().clone();
+                initial_saved_tl.saved_playhead_ms = ed.playhead().as_u64();
                 *active_project.borrow_mut() = Some(project.clone());
-                *last_saved_timeline.borrow_mut() = Some(ed.timeline().clone());
+                *last_saved_timeline.borrow_mut() = Some(initial_saved_tl);
 
                 window.set_active_project_name(SharedString::from(project.name.as_str()));
+                window.set_project_save_status(0);
+                let saved_at = std::fs::metadata(project.project_file_path())
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .map(format_saved_timestamp)
+                    .unwrap_or_default();
+                window.set_project_last_saved_at(SharedString::from(saved_at));
                 window.set_new_project_name(SharedString::new());
                 window.set_active_project_dir(SharedString::from(
                     project.takes_dir().to_string_lossy().as_ref(),
@@ -3712,7 +3770,7 @@ pub fn drain_backend_events(
                 if target_mode == 2 && !ed.timeline().base_track.is_empty() {
                     let _ = export_tx.try_send(ExportCommand::SeekPreview {
                         timeline: ed.timeline().clone(),
-                        position_ms: 0,
+                        position_ms: ed.playhead().as_u64(),
                     });
                 }
             }
@@ -3723,9 +3781,14 @@ pub fn drain_backend_events(
                 let mut ed = session.borrow_mut();
                 ed.rebase_media_paths(&old_root, &new_project.root_dir);
                 sync_editor_ui(window, &ed, &export_vm);
-                save_project_timeline(&new_project, ed.timeline());
+                let mut tl = ed.timeline().clone();
+                tl.saved_playhead_ms = ed.playhead().as_u64();
+                save_project_timeline(&new_project, &tl);
+                window.set_project_last_saved_at(SharedString::from(format_saved_timestamp(
+                    std::time::SystemTime::now(),
+                )));
                 *active_project.borrow_mut() = Some(new_project);
-                *last_saved_timeline.borrow_mut() = Some(ed.timeline().clone());
+                *last_saved_timeline.borrow_mut() = Some(tl);
             }
             BackendUiEvent::ProjectsRefreshed { root_dir, projects } => {
                 window.set_projects_root_label(SharedString::from(

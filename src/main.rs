@@ -18,7 +18,9 @@ use nitiscut_ui::record_vm::RecordCommand;
 use nitiscut_ui::{
     wire_editor_and_export_controls, wire_record_controls, wire_window_controls, MainWindow,
 };
-use runtime::{drain_backend_events, save_project_timeline, AppRuntime, BackendUiEvent};
+use runtime::{
+    drain_backend_events, format_saved_timestamp, save_project_timeline, AppRuntime, BackendUiEvent,
+};
 use slint::{ComponentHandle, Timer, TimerMode};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -206,11 +208,16 @@ fn main() -> anyhow::Result<()> {
 
             if mode == 0 {
                 if let Some(ws) = project_for_mode.borrow().as_ref() {
-                    let current_tl = session_for_mode.borrow().timeline().clone();
+                    let ed = session_for_mode.borrow();
+                    let mut current_tl = ed.timeline().clone();
+                    current_tl.saved_playhead_ms = ed.playhead().as_u64();
                     if saved_for_mode.borrow().as_ref() != Some(&current_tl) {
                         save_project_timeline(ws, &current_tl);
                         *saved_for_mode.borrow_mut() = Some(current_tl);
                     }
+                }
+                if let Some(win) = weak_mode.upgrade() {
+                    win.set_project_save_status(0);
                 }
                 let _ = exp_tx.try_send(ExportCommand::RefreshProjects);
             } else if mode == 2 {
@@ -225,6 +232,34 @@ fn main() -> anyhow::Result<()> {
         });
     }
 
+    // Game-HUD save indicator countdown (in 30ms ticks: 75..66 = "Salvando...", 65..1 = "Salvo", 0 = Idle)
+    let save_hud_ticks = Rc::new(Cell::new(0_u32));
+
+    // Manual Save button & Ctrl+S shortcut
+    {
+        let session_for_save = Rc::clone(&editor_session);
+        let project_for_save = Rc::clone(&active_project);
+        let saved_for_save = Rc::clone(&last_saved_timeline);
+        let hud_for_save = Rc::clone(&save_hud_ticks);
+        let weak_save = window.as_weak();
+        window.on_request_save(move || {
+            if let Some(ws) = project_for_save.borrow().as_ref() {
+                let ed = session_for_save.borrow();
+                let mut current_tl = ed.timeline().clone();
+                current_tl.saved_playhead_ms = ed.playhead().as_u64();
+                save_project_timeline(ws, &current_tl);
+                *saved_for_save.borrow_mut() = Some(current_tl);
+                hud_for_save.set(75);
+                if let Some(win) = weak_save.upgrade() {
+                    win.set_project_save_status(1);
+                    win.set_project_last_saved_at(slint::SharedString::from(
+                        format_saved_timestamp(std::time::SystemTime::now()),
+                    ));
+                }
+            }
+        });
+    }
+
     // Periodic lightweight UI poll for completed takes, projects, voiceovers, playhead sync & autosave
     let poll_timer = Timer::default();
     let weak_poll = window.as_weak();
@@ -232,6 +267,7 @@ fn main() -> anyhow::Result<()> {
     let session_for_poll = Rc::clone(&editor_session);
     let project_for_poll = Rc::clone(&active_project);
     let saved_for_poll = Rc::clone(&last_saved_timeline);
+    let hud_for_poll = Rc::clone(&save_hud_ticks);
     poll_timer.start(TimerMode::Repeated, Duration::from_millis(30), move || {
         if playback_cursor_dirty.swap(false, Ordering::AcqRel) {
             let pos = playback_cursor_ms.load(Ordering::Acquire);
@@ -246,16 +282,43 @@ fn main() -> anyhow::Result<()> {
                 &backend_event_rx,
                 &export_cmd_tx,
             );
+
+            // Advance game-HUD save status animation ("Salvando..." -> "Salvo" -> idle)
+            let remaining = hud_for_poll.get();
+            if remaining > 0 {
+                let next = remaining - 1;
+                hud_for_poll.set(next);
+                if next == 65 {
+                    win.set_project_save_status(2);
+                } else if next == 0 {
+                    win.set_project_save_status(0);
+                }
+            }
         }
-        // Debounced autosave (~600ms) whenever the active project's timeline has changed
+        // Debounced autosave (~600ms) whenever the active project's timeline edits have changed
         let tick = autosave_ticks.get().wrapping_add(1);
         autosave_ticks.set(tick);
         if tick.is_multiple_of(20) {
             if let Some(ws) = project_for_poll.borrow().as_ref() {
-                let current_tl = session_for_poll.borrow().timeline().clone();
-                if saved_for_poll.borrow().as_ref() != Some(&current_tl) {
+                let ed = session_for_poll.borrow();
+                let mut current_tl = ed.timeline().clone();
+                let prev_saved_playhead = saved_for_poll
+                    .borrow()
+                    .as_ref()
+                    .map_or(0, |t| t.saved_playhead_ms);
+                current_tl.saved_playhead_ms = prev_saved_playhead;
+                let edits_changed = saved_for_poll.borrow().as_ref() != Some(&current_tl);
+                if edits_changed {
+                    current_tl.saved_playhead_ms = ed.playhead().as_u64();
                     save_project_timeline(ws, &current_tl);
                     *saved_for_poll.borrow_mut() = Some(current_tl);
+                    hud_for_poll.set(75);
+                    if let Some(win) = weak_poll.upgrade() {
+                        win.set_project_save_status(1);
+                        win.set_project_last_saved_at(slint::SharedString::from(
+                            format_saved_timestamp(std::time::SystemTime::now()),
+                        ));
+                    }
                 }
             }
         }
@@ -263,9 +326,11 @@ fn main() -> anyhow::Result<()> {
 
     window.run().context("Slint event loop exited with error")?;
 
-    // Final flush of any unsaved edits on exit
+    // Final flush of any unsaved edits or playhead position on exit
     if let Some(ws) = active_project.borrow().as_ref() {
-        let current_tl = editor_session.borrow().timeline().clone();
+        let ed = editor_session.borrow();
+        let mut current_tl = ed.timeline().clone();
+        current_tl.saved_playhead_ms = ed.playhead().as_u64();
         if last_saved_timeline.borrow().as_ref() != Some(&current_tl) {
             save_project_timeline(ws, &current_tl);
         }
