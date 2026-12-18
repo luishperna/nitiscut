@@ -503,7 +503,7 @@ impl MagneticTrack {
     }
 }
 
-/// Normalized position and scale for an overlay element (aspect-ratio independent).
+/// Normalized position, scale, and rotation for an overlay element (aspect-ratio independent).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct OverlayPosition {
     /// Horizontal anchor in `0.0..=1.0` (`0.5` = center).
@@ -512,20 +512,24 @@ pub struct OverlayPosition {
     y_norm: f32,
     /// Relative scale in `0.05..=5.0` (`1.0` = default size).
     scale: f32,
+    /// Clockwise rotation angle in degrees (`-180.0..=180.0`, `0.0` = upright).
+    #[serde(default)]
+    rotation_deg: f32,
 }
 
 impl OverlayPosition {
-    /// Centered overlay at `1.0` scale.
+    /// Centered overlay at `1.0` scale and `0°` rotation.
     #[must_use]
     pub const fn centered() -> Self {
         Self {
             x_norm: 0.5,
             y_norm: 0.5,
             scale: 1.0,
+            rotation_deg: 0.0,
         }
     }
 
-    /// Creates a validated overlay position.
+    /// Creates a validated overlay position with `0°` rotation.
     pub fn new(x_norm: f32, y_norm: f32, scale: f32) -> Result<Self, DomainError> {
         if !x_norm.is_finite() || !(0.0..=1.0).contains(&x_norm) {
             return Err(DomainError::InvalidTransform(format!(
@@ -546,7 +550,29 @@ impl OverlayPosition {
             x_norm,
             y_norm,
             scale,
+            rotation_deg: 0.0,
         })
+    }
+
+    /// Returns a copy of this `OverlayPosition` with a validated rotation angle in degrees.
+    pub fn with_rotation(mut self, rotation_deg: f32) -> Result<Self, DomainError> {
+        if !rotation_deg.is_finite() {
+            return Err(DomainError::InvalidTransform(format!(
+                "overlay rotation_deg {rotation_deg} must be finite"
+            )));
+        }
+        let mut normalized = ((rotation_deg + 180.0).rem_euclid(360.0)) - 180.0;
+        if (normalized + 180.0).abs() < 0.0001 && rotation_deg > 0.0 {
+            normalized = 180.0;
+        }
+        self.rotation_deg = normalized;
+        Ok(self)
+    }
+
+    /// Returns the clockwise rotation angle in degrees (`-180.0..=180.0`).
+    #[must_use]
+    pub const fn rotation_deg(self) -> f32 {
+        self.rotation_deg
     }
 
     /// Horizontal normalized coordinate.

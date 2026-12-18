@@ -864,7 +864,9 @@ impl EditorSession {
                 clip.crop.pan_x(),
                 clip.crop.pan_y(),
                 aspect,
-            ) {
+            )
+            .and_then(|c| c.with_rotation(clip.crop.rotation_deg()))
+            {
                 clip.crop = next_crop;
                 updated += 1;
             }

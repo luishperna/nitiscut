@@ -70,8 +70,11 @@ fn volume_and_crop_frame_validate_invariants() {
     assert!(CropFrame::identity().is_identity_for(AspectRatio::Landscape16x9));
     assert!(!CropFrame::identity().is_identity_for(AspectRatio::Vertical9x16));
 
+    let zoomed_out = CropFrame::new(0.17, 0.0, 0.0, AspectRatio::Landscape16x9).unwrap();
+    assert!(!zoomed_out.is_identity_for(AspectRatio::Landscape16x9));
+
     assert!(matches!(
-        CropFrame::new(0.9, 0.0, 0.0, AspectRatio::Landscape16x9),
+        CropFrame::new(0.01, 0.0, 0.0, AspectRatio::Landscape16x9),
         Err(DomainError::InvalidTransform(_))
     ));
     assert!(matches!(

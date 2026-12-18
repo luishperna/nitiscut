@@ -165,10 +165,15 @@ pub enum AspectRatio {
     Vertical9x16,
 }
 
-/// Per-clip zoom and framing parameters (RF03, RF04, RF05).
+/// Minimum allowed clip zoom scale (`0.05` = 5% of canvas).
+pub const MIN_CLIP_ZOOM: f32 = 0.05;
+/// Maximum allowed clip zoom scale (`5.0` = 500% of canvas).
+pub const MAX_CLIP_ZOOM: f32 = 5.0;
+
+/// Per-clip zoom, framing, and rotation parameters (RF03, RF04, RF05).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CropFrame {
-    /// Scale factor (`1.0` = original framing, up to `5.0` = 5x zoom).
+    /// Scale factor (`0.05` = 5% shrink, `1.0` = original framing, up to `5.0` = 500% zoom).
     zoom: f32,
     /// Horizontal pan offset normalized in `-1.0..=1.0` (`0.0` = centered).
     pan_x: f32,
@@ -176,10 +181,13 @@ pub struct CropFrame {
     pan_y: f32,
     /// Framing aspect ratio.
     aspect_ratio: AspectRatio,
+    /// Clockwise rotation angle in degrees (`-180.0..=180.0`, `0.0` = upright).
+    #[serde(default)]
+    rotation_deg: f32,
 }
 
 impl CropFrame {
-    /// Default uncropped 16:9 framing (`zoom = 1.0`, centered).
+    /// Default uncropped 16:9 framing (`zoom = 1.0`, centered, `0°` rotation).
     #[must_use]
     pub const fn identity() -> Self {
         Self {
@@ -187,19 +195,20 @@ impl CropFrame {
             pan_x: 0.0,
             pan_y: 0.0,
             aspect_ratio: AspectRatio::Landscape16x9,
+            rotation_deg: 0.0,
         }
     }
 
-    /// Creates a validated `CropFrame`.
+    /// Creates a validated `CropFrame` with `0°` rotation.
     pub fn new(
         zoom: f32,
         pan_x: f32,
         pan_y: f32,
         aspect_ratio: AspectRatio,
     ) -> Result<Self, DomainError> {
-        if !zoom.is_finite() || !(1.0..=5.0).contains(&zoom) {
+        if !zoom.is_finite() || !(MIN_CLIP_ZOOM..=MAX_CLIP_ZOOM).contains(&zoom) {
             return Err(DomainError::InvalidTransform(format!(
-                "zoom {zoom} must be in 1.0..=5.0"
+                "zoom {zoom} must be in {MIN_CLIP_ZOOM}..={MAX_CLIP_ZOOM}"
             )));
         }
         if !pan_x.is_finite() || !(-1.0..=1.0).contains(&pan_x) {
@@ -217,7 +226,23 @@ impl CropFrame {
             pan_x,
             pan_y,
             aspect_ratio,
+            rotation_deg: 0.0,
         })
+    }
+
+    /// Returns a copy of this `CropFrame` with a validated rotation angle in degrees (`-180.0..=180.0`).
+    pub fn with_rotation(mut self, rotation_deg: f32) -> Result<Self, DomainError> {
+        if !rotation_deg.is_finite() {
+            return Err(DomainError::InvalidTransform(format!(
+                "rotation_deg {rotation_deg} must be finite"
+            )));
+        }
+        let mut normalized = ((rotation_deg + 180.0).rem_euclid(360.0)) - 180.0;
+        if (normalized + 180.0).abs() < 0.0001 && rotation_deg > 0.0 {
+            normalized = 180.0;
+        }
+        self.rotation_deg = normalized;
+        Ok(self)
     }
 
     /// Returns the zoom scale factor.
@@ -244,12 +269,19 @@ impl CropFrame {
         self.aspect_ratio
     }
 
-    /// Returns `true` when framing has no zoom/pan transformations applied.
+    /// Returns the clockwise rotation angle in degrees (`-180.0..=180.0`).
+    #[must_use]
+    pub const fn rotation_deg(self) -> f32 {
+        self.rotation_deg
+    }
+
+    /// Returns `true` when framing has no zoom/pan/rotation transformations applied.
     #[must_use]
     pub fn is_identity_for(self, target_aspect: AspectRatio) -> bool {
         (self.zoom - 1.0).abs() < f32::EPSILON
             && self.pan_x.abs() < f32::EPSILON
             && self.pan_y.abs() < f32::EPSILON
+            && self.rotation_deg.abs() < f32::EPSILON
             && self.aspect_ratio == target_aspect
     }
 }
