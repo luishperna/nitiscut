@@ -2,6 +2,7 @@
 // License: GPL-3.0-only
 
 import { Theme } from "../theme.slint";
+import { IconButton } from "../components/icon_button.slint";
 import { StringSelectDropdown } from "../components/select_dropdown.slint";
 
 export struct CameraProfileItem {
@@ -100,6 +101,9 @@ component StepperRow inherits Rectangle {
 
 export component RecordControlsBar inherits Rectangle {
     in property <bool> is-recording: false;
+    in property <int> status-kind: 0;
+    in property <string> status-label: "STANDBY";
+    in property <string> timecode: "00:00:00:00";
     in-out property <bool> mic-enabled: true;
     in-out property <bool> motion-auto-cut: true;
     in property <float> motion-level: 0.0;
@@ -116,33 +120,88 @@ export component RecordControlsBar inherits Rectangle {
     callback go-to-editor();
     callback open-project-folder();
 
-    height: 72px;
+    height: 56px;
     min-width: 0px;
     clip: true;
     background: Theme.surface;
 
     HorizontalLayout {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
         padding-left: Theme.spacing-md;
         padding-right: Theme.spacing-md;
         spacing: Theme.spacing-sm;
         alignment: space-between;
 
-        // Left: Explicit Microphone Toggle (RF09) + Motion Auto-Cut Toggle
+        // Left: Status + Timecode + Neutral Toggles (Mic RF09, Auto-Cut)
         HorizontalLayout {
-            spacing: 6px;
+            spacing: 8px;
             alignment: start;
+
+            // Subtle operational status dot + timecode
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 28px;
+                    border-radius: Theme.radius-sm;
+                    background: Theme.code-bg;
+                    border-width: Theme.border-width;
+                    border-color: Theme.border-subtle;
+
+                    HorizontalLayout {
+                        padding-left: 9px;
+                        padding-right: 9px;
+                        spacing: 7px;
+                        alignment: center;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 7px;
+                                height: 7px;
+                                border-radius: 3.5px;
+                                background: root.status-kind == 1
+                                    ? Theme.rec
+                                    : (root.status-kind == 2 ? Theme.highlight : Theme.standby);
+                            }
+                        }
+
+                        Text {
+                            text: root.timecode;
+                            color: Theme.ink;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
 
             VerticalLayout {
                 alignment: center;
                 Rectangle {
-                    height: 34px;
-                    border-radius: Theme.radius-md;
-                    background: root.mic-enabled ? Theme.highlight-soft : Theme.rec-soft;
+                    width: Theme.border-width;
+                    height: 18px;
+                    background: Theme.border-subtle;
+                }
+            }
+
+            // Neutral Mic Toggle (RF09)
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 28px;
+                    border-radius: Theme.radius-sm;
+                    background: !root.mic-enabled
+                        ? Theme.rec-soft
+                        : (mic-touch.has-hover ? Theme.surface-hover : Theme.surface-elevated);
                     border-width: Theme.border-width;
-                    border-color: root.mic-enabled ? Theme.highlight : Theme.rec;
+                    border-color: !root.mic-enabled ? Theme.rec : Theme.border-subtle;
 
                     HorizontalLayout {
-                        padding-left: 10px;
+                        padding-left: 9px;
                         padding-right: 10px;
                         spacing: 5px;
                         alignment: center;
@@ -150,19 +209,19 @@ export component RecordControlsBar inherits Rectangle {
                         VerticalLayout {
                             alignment: center;
                             Image {
-                                width: 14px;
-                                height: 14px;
+                                width: 13px;
+                                height: 13px;
                                 source: root.mic-enabled ? @image-url("../icons/mic.svg") : @image-url("../icons/mic-off.svg");
                                 image-fit: contain;
-                                colorize: root.mic-enabled ? Theme.highlight : Theme.rec;
+                                colorize: !root.mic-enabled ? Theme.rec : Theme.ink;
                             }
                         }
 
                         Text {
-                            text: root.mic-enabled ? "Mic ON" : "Mic MUDO";
-                            color: root.mic-enabled ? Theme.highlight : Theme.rec;
+                            text: root.mic-enabled ? "Mic" : "Mudo";
+                            color: !root.mic-enabled ? Theme.rec : Theme.ink;
                             font-size: 11px;
-                            font-weight: 700;
+                            font-weight: 600;
                             vertical-alignment: center;
                         }
                     }
@@ -177,17 +236,20 @@ export component RecordControlsBar inherits Rectangle {
                 }
             }
 
+            // Neutral Auto-Cut / Manual Toggle
             VerticalLayout {
                 alignment: center;
                 Rectangle {
-                    height: 34px;
-                    border-radius: Theme.radius-md;
-                    background: root.motion-auto-cut ? Theme.standby-soft : Theme.surface-elevated;
+                    height: 28px;
+                    border-radius: Theme.radius-sm;
+                    background: auto-touch.has-hover
+                        ? Theme.surface-hover
+                        : (root.motion-auto-cut ? Theme.surface-active : Theme.surface-elevated);
                     border-width: Theme.border-width;
-                    border-color: root.motion-auto-cut ? Theme.standby : Theme.border-strong;
+                    border-color: root.motion-auto-cut ? Theme.border-strong : Theme.border-subtle;
 
                     HorizontalLayout {
-                        padding-left: 10px;
+                        padding-left: 9px;
                         padding-right: 10px;
                         spacing: 5px;
                         alignment: center;
@@ -195,17 +257,17 @@ export component RecordControlsBar inherits Rectangle {
                         VerticalLayout {
                             alignment: center;
                             Image {
-                                width: 13px;
-                                height: 13px;
+                                width: 12px;
+                                height: 12px;
                                 source: @image-url("../icons/sparkles.svg");
                                 image-fit: contain;
-                                colorize: root.motion-auto-cut ? Theme.standby : Theme.ink-muted;
+                                colorize: root.motion-auto-cut ? Theme.ink : Theme.ink-muted;
                             }
                         }
 
                         Text {
                             text: root.motion-auto-cut ? "Auto-Corte" : "Manual";
-                            color: root.motion-auto-cut ? Theme.standby : Theme.ink-muted;
+                            color: root.motion-auto-cut ? Theme.ink : Theme.ink-muted;
                             font-size: 11px;
                             font-weight: 600;
                             vertical-alignment: center;
@@ -223,166 +285,16 @@ export component RecordControlsBar inherits Rectangle {
             }
         }
 
-        // Center: Primary Record / Stop Action Button
-        VerticalLayout {
-            alignment: center;
-            Rectangle {
-                height: 36px;
-                min-width: 148px;
-                border-radius: Theme.radius-md;
-                background: root.is-recording ? Theme.rec : (rec-touch.has-hover ? Theme.surface-hover : Theme.surface-elevated);
-                border-width: Theme.border-width;
-                border-color: Theme.rec;
-
-                HorizontalLayout {
-                    padding-left: Theme.spacing-md;
-                    padding-right: Theme.spacing-md;
-                    spacing: Theme.spacing-sm;
-                    alignment: center;
-
-                    VerticalLayout {
-                        alignment: center;
-                        Rectangle {
-                            width: 10px;
-                            height: 10px;
-                            border-radius: root.is-recording ? 2px : 5px;
-                            background: root.is-recording ? Theme.ink : Theme.rec;
-                        }
-                    }
-
-                    Text {
-                        text: root.is-recording ? "Parar Gravação" : "Iniciar Gravação";
-                        color: Theme.ink;
-                        font-size: 12px;
-                        font-weight: 700;
-                        vertical-alignment: center;
-                    }
-                }
-
-                rec-touch := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.toggle-recording(); }
-                }
-            }
-        }
-
-        // Right: Save Location / Feedback + Open Folder + Recorded Takes + Motion Meter
+        // Right: Compact Neutral Meters + Folder Icon + Takes Counter
         HorizontalLayout {
-            spacing: 6px;
+            spacing: 10px;
             alignment: end;
 
+            // Compact Audio Meter
             VerticalLayout {
                 alignment: center;
-                spacing: 2px;
-                min-width: 0px;
-                max-width: 150px;
-
-                Text {
-                    text: root.last-saved-label != "" ? root.last-saved-label : "Pasta de gravação:";
-                    color: root.last-saved-label != "" ? (root.last-saved-is-ok ? Theme.highlight : Theme.standby) : Theme.ink-subtle;
-                    font-size: 10px;
-                    font-weight: 600;
-                    horizontal-alignment: right;
-                    overflow: elide;
-                }
-
-                Text {
-                    text: root.active-project-dir;
-                    color: Theme.ink-muted;
-                    font-size: 10px;
-                    horizontal-alignment: right;
-                    overflow: elide;
-                }
-            }
-
-            VerticalLayout {
-                alignment: center;
-                Rectangle {
-                    height: 30px;
-                    border-radius: Theme.radius-sm;
-                    background: folder-btn.has-hover ? Theme.surface-hover : Theme.surface-elevated;
-                    border-width: Theme.border-width;
-                    border-color: Theme.border-strong;
-
-                    HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 8px;
-                        spacing: 5px;
-                        alignment: center;
-
-                        VerticalLayout {
-                            alignment: center;
-                            Image {
-                                width: 13px;
-                                height: 13px;
-                                source: @image-url("../icons/folder-open.svg");
-                                image-fit: contain;
-                                colorize: Theme.ink;
-                            }
-                        }
-
-                        Text {
-                            text: "Pasta";
-                            color: Theme.ink;
-                            font-size: 11px;
-                            font-weight: 500;
-                            vertical-alignment: center;
-                        }
-                    }
-
-                    folder-btn := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.open-project-folder(); }
-                    }
-                }
-            }
-
-            VerticalLayout {
-                alignment: center;
-                Rectangle {
-                    height: 30px;
-                    border-radius: Theme.radius-sm;
-                    background: edit-btn.has-hover ? Theme.surface-hover : Theme.surface-elevated;
-                    border-width: Theme.border-width;
-                    border-color: root.recorded-takes-count > 0 ? Theme.highlight : Theme.border-subtle;
-
-                    HorizontalLayout {
-                        padding-left: Theme.spacing-sm;
-                        padding-right: Theme.spacing-sm;
-                        spacing: 5px;
-                        alignment: center;
-
-                        Text {
-                            text: root.recorded-takes-count + " cortes · Editar";
-                            color: root.recorded-takes-count > 0 ? Theme.highlight : Theme.ink-muted;
-                            font-size: 11px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
-
-                        VerticalLayout {
-                            alignment: center;
-                            Image {
-                                width: 13px;
-                                height: 13px;
-                                source: @image-url("../icons/chevron-right.svg");
-                                image-fit: contain;
-                                colorize: root.recorded-takes-count > 0 ? Theme.highlight : Theme.ink-muted;
-                            }
-                        }
-                    }
-
-                    edit-btn := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.go-to-editor(); }
-                    }
-                }
-            }
-
-            VerticalLayout {
-                alignment: center;
-                spacing: 4px;
-                width: 96px;
+                spacing: 3px;
+                width: 78px;
 
                 HorizontalLayout {
                     alignment: space-between;
@@ -392,21 +304,17 @@ export component RecordControlsBar inherits Rectangle {
                         font-size: 10px;
                     }
                     Text {
-                        text: root.mic-enabled ? Math.round(root.audio-level * 100) + "%" : "Mudo";
-                        color: !root.mic-enabled
-                            ? Theme.ink-subtle
-                            : (root.audio-level > 0.85 ? Theme.rec : (root.audio-level > 0.55 ? Theme.standby : Theme.highlight));
+                        text: root.mic-enabled ? Math.round(root.audio-level * 100) + "%" : "—";
+                        color: root.mic-enabled && root.audio-level > 0.85 ? Theme.rec : Theme.ink-muted;
                         font-size: 10px;
                         font-weight: 600;
                     }
                 }
 
                 Rectangle {
-                    height: 6px;
-                    border-radius: 3px;
+                    height: 4px;
+                    border-radius: 2px;
                     background: Theme.code-bg;
-                    border-width: Theme.border-width;
-                    border-color: Theme.border-subtle;
                     clip: true;
 
                     Rectangle {
@@ -416,15 +324,16 @@ export component RecordControlsBar inherits Rectangle {
                         width: root.mic-enabled ? parent.width * Math.clamp(root.audio-level, 0.0, 1.0) : 0px;
                         background: root.audio-level > 0.85
                             ? Theme.rec
-                            : (root.audio-level > 0.55 ? Theme.standby : Theme.highlight);
+                            : (root.audio-level > 0.55 ? Theme.standby : Theme.ink-muted);
                     }
                 }
             }
 
+            // Compact Motion Meter
             VerticalLayout {
                 alignment: center;
-                spacing: 4px;
-                width: 118px;
+                spacing: 3px;
+                width: 88px;
 
                 HorizontalLayout {
                     alignment: space-between;
@@ -442,11 +351,9 @@ export component RecordControlsBar inherits Rectangle {
                 }
 
                 Rectangle {
-                    height: 6px;
-                    border-radius: 3px;
+                    height: 4px;
+                    border-radius: 2px;
                     background: Theme.code-bg;
-                    border-width: Theme.border-width;
-                    border-color: Theme.border-subtle;
                     clip: true;
 
                     Rectangle {
@@ -454,19 +361,130 @@ export component RecordControlsBar inherits Rectangle {
                         y: 0px;
                         height: parent.height;
                         width: parent.width * Math.clamp(root.motion-level, 0.0, 1.0);
-                        background: root.motion-level >= root.motion-threshold ? Theme.rec : Theme.standby;
+                        background: root.motion-level >= root.motion-threshold ? Theme.rec : Theme.ink-muted;
                     }
 
-                    // Visual sensitivity threshold cut-off marker
+                    // Sensitivity threshold marker
                     Rectangle {
-                        x: Math.clamp(parent.width * Math.clamp(root.motion-threshold, 0.0, 1.0) - 1px, 0px, parent.width - 2px);
+                        x: Math.clamp(parent.width * Math.clamp(root.motion-threshold, 0.0, 1.0) - 0.75px, 0px, parent.width - 1.5px);
                         y: 0px;
-                        width: 2px;
+                        width: 1.5px;
                         height: parent.height;
                         background: Theme.ink;
                     }
                 }
             }
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: Theme.border-width;
+                    height: 18px;
+                    background: Theme.border-subtle;
+                }
+            }
+
+            // Clean Folder Icon Button (shows path on hover via tooltip)
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: @image-url("../icons/folder-open.svg");
+                    icon-size: 14px;
+                    width: 28px;
+                    height: 28px;
+                    tooltip: root.active-project-dir != ""
+                        ? "Abrir pasta de gravação (" + root.active-project-dir + ")"
+                        : "Abrir pasta de gravação";
+                    clicked => { root.open-project-folder(); }
+                }
+            }
+
+            // Clean Neutral Takes Counter -> Go to Editor
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 28px;
+                    border-radius: Theme.radius-sm;
+                    background: edit-btn.has-hover ? Theme.surface-hover : Theme.surface-elevated;
+                    border-width: Theme.border-width;
+                    border-color: Theme.border-subtle;
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 8px;
+                        spacing: 4px;
+                        alignment: center;
+
+                        Text {
+                            text: root.recorded-takes-count + (root.recorded-takes-count == 1 ? " take" : " takes");
+                            color: root.recorded-takes-count > 0 ? Theme.ink : Theme.ink-muted;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                width: 12px;
+                                height: 12px;
+                                source: @image-url("../icons/chevron-right.svg");
+                                image-fit: contain;
+                                colorize: root.recorded-takes-count > 0 ? Theme.ink-muted : Theme.ink-subtle;
+                            }
+                        }
+                    }
+
+                    edit-btn := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.go-to-editor(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // Center: Primary Record / Stop Button (locked to true horizontal center)
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: rec-btn-layout.preferred-width;
+        height: 34px;
+        border-radius: Theme.radius-md;
+        background: root.is-recording
+            ? Theme.rec
+            : (rec-touch.has-hover ? Theme.surface-hover : Theme.surface-elevated);
+        border-width: Theme.border-width;
+        border-color: root.is-recording ? Theme.rec : Theme.border-strong;
+
+        rec-btn-layout := HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 18px;
+            spacing: 8px;
+            alignment: center;
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 9px;
+                    height: 9px;
+                    border-radius: root.is-recording ? 2px : 4.5px;
+                    background: root.is-recording ? Theme.ink : Theme.rec;
+                }
+            }
+
+            Text {
+                text: root.is-recording ? "Parar Gravação" : "Iniciar Gravação";
+                color: Theme.ink;
+                font-size: 12px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+        }
+
+        rec-touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.toggle-recording(); }
         }
     }
 }

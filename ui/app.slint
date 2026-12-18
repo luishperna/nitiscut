@@ -579,6 +579,9 @@ export component MainWindow inherits Window {
 
                     if root.active-mode == 1 : RecordControlsBar {
                         is-recording: root.is-recording;
+                        status-kind: root.status-kind;
+                        status-label: root.status-label;
+                        timecode: root.timecode;
                         mic-enabled <=> root.mic-enabled;
                         motion-auto-cut <=> root.motion-auto-cut;
                         motion-level: root.motion-level;
