@@ -136,9 +136,7 @@ export component TitleBar inherits Rectangle {
                 back-btn := Rectangle {
                     height: 26px;
                     border-radius: Theme.radius-sm;
-                    background: back-touch.has-hover ? Theme.surface-hover : Theme.surface-elevated;
-                    border-width: Theme.border-width;
-                    border-color: back-touch.has-hover ? Theme.border-strong : Theme.border-subtle;
+                    background: back-touch.has-hover ? Theme.surface-hover : transparent;
 
                     HorizontalLayout {
                         padding-left: 7px;
