@@ -110,16 +110,14 @@ fn render_audio_waveform_image(
 
         for y in top_y..h {
             let color = if muted {
-                Rgba8Pixel::new(152, 152, 162, 70)
-            } else if y <= 2 {
-                // Near clipping (>92%) -> crisp red tip
-                Rgba8Pixel::new(239, 68, 68, 240)
+                // Theme.ink-subtle (#63636e) dimmed when muted
+                Rgba8Pixel::new(99, 99, 110, 85)
             } else if y < ref_y {
-                // Loud peak above unity line -> warm amber/yellow (matches Theme.standby)
-                Rgba8Pixel::new(245, 158, 11, 235)
+                // Loud peaks above reference line -> Theme.timeline-focus (#38bdf8)
+                Rgba8Pixel::new(56, 189, 248, 225)
             } else {
-                // Normal speech/audio level -> crisp emerald green (matches Theme.highlight)
-                Rgba8Pixel::new(52, 211, 153, 205)
+                // Normal audio levels -> Theme.ink-muted (#9898a2) neutral system tone
+                Rgba8Pixel::new(152, 152, 162, 185)
             };
             for dx in 0..BAR_W {
                 let x = x_start + dx;

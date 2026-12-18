@@ -1334,12 +1334,12 @@ export component MagneticTimeline inherits Rectangle {
                                     VerticalLayout {
                                         spacing: 0px;
 
-                                        // Slim top title strip (matching CapCut/Premiere audio clip header)
+                                        // Slim top title strip (strictly aligned with NitisCut neutral theme)
                                         Rectangle {
                                             height: 15px;
                                             background: audio.muted
                                                 ? Theme.rec-soft
-                                                : Theme.highlight-soft;
+                                                : Theme.accent-soft;
 
                                             HorizontalLayout {
                                                 padding-left: 6px;
@@ -1359,7 +1359,7 @@ export component MagneticTimeline inherits Rectangle {
                                                             height: 10px;
                                                             source: @image-url("../icons/mic.svg");
                                                             image-fit: contain;
-                                                            colorize: audio.muted ? Theme.rec : Theme.highlight;
+                                                            colorize: audio.muted ? Theme.rec : Theme.ink;
                                                         }
                                                     }
 
