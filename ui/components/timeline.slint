@@ -37,6 +37,8 @@ export struct AudioClipItem {
     selected: bool,
     start-fraction: float,
     width-fraction: float,
+    waveform: image,
+    has-waveform: bool,
 }
 
 component TrackMiniToggle inherits Rectangle {
@@ -148,7 +150,7 @@ export component MagneticTimeline inherits Rectangle {
         Theme.spacing-xs * 2
         + root.overlay-tracks.length * (32px + Theme.spacing-xs)
         + 74px
-        + (root.audio-clips.length > 0 ? (36px + Theme.spacing-xs) : 0px);
+        + (root.audio-clips.length > 0 ? (54px + Theme.spacing-xs) : 0px);
     property <length> max-scroll-y: Math.max(0px, root.tracks-content-h - root.tracks-viewport-h);
     property <length> scroll-y: 0px;
     property <length> effective-scroll-y: Math.clamp(root.scroll-y, 0px, root.max-scroll-y);
@@ -735,6 +737,9 @@ export component MagneticTimeline inherits Rectangle {
                                             if (ev.kind == PointerEventKind.move || ev.kind == PointerEventKind.down) {
                                                 root.update-hover(ov-block.x - root.effective-scroll-x + 7px + self.mouse-x);
                                             }
+                                            if (ev.kind == PointerEventKind.down) {
+                                                root.seek-at-view-x(ov-block.x - root.effective-scroll-x + 7px + self.mouse-x);
+                                            }
                                             if (ov.locked) {
                                                 return;
                                             }
@@ -1069,6 +1074,9 @@ export component MagneticTimeline inherits Rectangle {
                                         if (ev.kind == PointerEventKind.move || ev.kind == PointerEventKind.down) {
                                             root.update-hover(clip-block.x - root.effective-scroll-x + 8px + self.mouse-x);
                                         }
+                                        if (ev.kind == PointerEventKind.down) {
+                                            root.seek-at-view-x(clip-block.x - root.effective-scroll-x + 8px + self.mouse-x);
+                                        }
                                         if (root.base-track-locked) {
                                             return;
                                         }
@@ -1232,7 +1240,7 @@ export component MagneticTimeline inherits Rectangle {
 
                 // 3. BOTTOM: Dedicated Audio / Voiceover Track (RF08, RF10)
                 if root.audio-clips.length > 0 : Rectangle {
-                    height: 36px;
+                    height: 54px;
                     background: Theme.code-bg;
 
                     HorizontalLayout {
@@ -1323,57 +1331,82 @@ export component MagneticTimeline inherits Rectangle {
                                         : (audio.muted ? Theme.rec : (root.audio-track-locked ? Theme.standby : Theme.border-strong));
                                     clip: true;
 
-                                    HorizontalLayout {
-                                        padding-left: Theme.spacing-sm;
-                                        padding-right: Theme.spacing-sm;
-                                        spacing: Theme.spacing-xs;
-                                        alignment: space-between;
+                                    VerticalLayout {
+                                        spacing: 0px;
 
-                                        HorizontalLayout {
-                                            spacing: 5px;
-                                            alignment: start;
-                                            horizontal-stretch: 1;
+                                        // Slim top title strip (matching CapCut/Premiere audio clip header)
+                                        Rectangle {
+                                            height: 15px;
+                                            background: audio.muted
+                                                ? Theme.rec-soft
+                                                : Theme.highlight-soft;
 
-                                            if audio.is-voiceover : VerticalLayout {
-                                                alignment: center;
-                                                Image {
-                                                    width: 11px;
-                                                    height: 11px;
-                                                    source: @image-url("../icons/mic.svg");
-                                                    image-fit: contain;
-                                                    colorize: audio.muted ? Theme.rec : Theme.ink;
+                                            HorizontalLayout {
+                                                padding-left: 6px;
+                                                padding-right: 6px;
+                                                spacing: Theme.spacing-xs;
+                                                alignment: space-between;
+
+                                                HorizontalLayout {
+                                                    spacing: 4px;
+                                                    alignment: start;
+                                                    horizontal-stretch: 1;
+
+                                                    if audio.is-voiceover : VerticalLayout {
+                                                        alignment: center;
+                                                        Image {
+                                                            width: 10px;
+                                                            height: 10px;
+                                                            source: @image-url("../icons/mic.svg");
+                                                            image-fit: contain;
+                                                            colorize: audio.muted ? Theme.rec : Theme.highlight;
+                                                        }
+                                                    }
+
+                                                    Text {
+                                                        min-width: 0px;
+                                                        horizontal-stretch: 1;
+                                                        text: audio.label;
+                                                        color: audio.muted ? Theme.ink-muted : Theme.ink;
+                                                        font-size: 9px;
+                                                        font-weight: 600;
+                                                        vertical-alignment: center;
+                                                        overflow: elide;
+                                                    }
                                                 }
-                                            }
 
-                                            Text {
-                                                min-width: 0px;
-                                                horizontal-stretch: 1;
-                                                text: audio.label;
-                                                color: audio.muted ? Theme.ink-muted : Theme.ink;
-                                                font-size: 10px;
-                                                font-weight: audio.selected ? 600 : 400;
-                                                vertical-alignment: center;
-                                                overflow: elide;
+                                                HorizontalLayout {
+                                                    spacing: 4px;
+                                                    alignment: end;
+
+                                                    if audio.muted : Text {
+                                                        text: "MUDO";
+                                                        color: Theme.rec;
+                                                        font-size: 8px;
+                                                        font-weight: 700;
+                                                        vertical-alignment: center;
+                                                    }
+
+                                                    Text {
+                                                        text: audio.duration-label;
+                                                        color: Theme.ink-muted;
+                                                        font-size: 9px;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
                                             }
                                         }
 
-                                        HorizontalLayout {
-                                            spacing: 5px;
-                                            alignment: end;
+                                        // Real PCM audio waveform bar graph
+                                        Rectangle {
+                                            vertical-stretch: 1;
+                                            background: transparent;
 
-                                            if audio.muted : Text {
-                                                text: "MUDO";
-                                                color: Theme.rec;
-                                                font-size: 9px;
-                                                font-weight: 700;
-                                                vertical-alignment: center;
-                                            }
-
-                                            Text {
-                                                text: audio.duration-label;
-                                                color: Theme.ink-muted;
-                                                font-size: 10px;
-                                                vertical-alignment: center;
+                                            if audio.has-waveform : Image {
+                                                width: 100%;
+                                                height: 100%;
+                                                source: audio.waveform;
+                                                image-fit: fill;
                                             }
                                         }
                                     }
@@ -1396,6 +1429,9 @@ export component MagneticTimeline inherits Rectangle {
                                         pointer-event(ev) => {
                                             if (ev.kind == PointerEventKind.move || ev.kind == PointerEventKind.down) {
                                                 root.update-hover(audio-block.x - root.effective-scroll-x + 7px + self.mouse-x);
+                                            }
+                                            if (ev.kind == PointerEventKind.down) {
+                                                root.seek-at-view-x(audio-block.x - root.effective-scroll-x + 7px + self.mouse-x);
                                             }
                                             if (root.audio-track-locked) {
                                                 return;

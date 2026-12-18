@@ -18,7 +18,10 @@ use nitiscut_domain::{
 use nitiscut_editor::EditorSession;
 use record_vm::{RecordCommand, RecordViewModel};
 use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
-use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use slint::{
+    ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer,
+    TimerMode, VecModel,
+};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -30,6 +33,104 @@ thread_local! {
     static CLIP_FILMSTRIPS: RefCell<HashMap<PathBuf, Image>> = RefCell::new(HashMap::new());
     static PIP_FRAMES: RefCell<HashMap<PathBuf, Image>> = RefCell::new(HashMap::new());
     static STATIC_OVERLAY_IMAGES: RefCell<HashMap<PathBuf, Image>> = RefCell::new(HashMap::new());
+    static AUDIO_WAVEFORMS: RefCell<HashMap<PathBuf, (u64, Vec<f32>)>> = RefCell::new(HashMap::new());
+}
+
+/// Registers decoded normalized PCM peak buckets (`0.0..=1.0`) for an audio/voiceover file.
+pub fn register_audio_waveform(path: PathBuf, total_duration_ms: u64, peaks: Vec<f32>) {
+    AUDIO_WAVEFORMS.with(|cache| {
+        cache
+            .borrow_mut()
+            .insert(path, (total_duration_ms.max(1), peaks));
+    });
+}
+
+/// Renders a crisp bar-graph waveform image for an audio clip segment, scaling bar height
+/// by clip volume and highlighting loud peaks above the 60% unity reference line in amber.
+fn render_audio_waveform_image(
+    path: &Path,
+    source_start_ms: u64,
+    duration_ms: u64,
+    volume: f32,
+    muted: bool,
+) -> Option<Image> {
+    let (total_ms, peaks) = AUDIO_WAVEFORMS.with(|cache| cache.borrow().get(path).cloned())?;
+    if peaks.is_empty() {
+        return None;
+    }
+
+    const BARS: usize = 128;
+    const BAR_W: usize = 2;
+    const STEP: usize = 3; // 2px bar + 1px gap
+    const IMG_W: u32 = (BARS * STEP) as u32; // 384px
+    const IMG_H: u32 = 34;
+
+    let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(IMG_W, IMG_H);
+    let pixels = buf.make_mut_slice();
+    let w = IMG_W as usize;
+    let h = IMG_H as usize;
+
+    // Unity/reference horizontal line at ~60% height from bottom (40% from top)
+    let ref_y = ((h as f32) * 0.40).round() as usize;
+    let ref_color = Rgba8Pixel::new(242, 242, 245, if muted { 36 } else { 95 });
+    for x in 0..w {
+        pixels[ref_y * w + x] = ref_color;
+    }
+
+    let total_f = total_ms.max(1) as f64;
+    let start_frac = (source_start_ms as f64 / total_f).clamp(0.0, 1.0);
+    let end_frac =
+        ((source_start_ms.saturating_add(duration_ms)) as f64 / total_f).clamp(start_frac, 1.0);
+    let peak_len = peaks.len();
+    let gain = if muted { 0.35 } else { volume.clamp(0.0, 2.0) };
+
+    for bar_idx in 0..BARS {
+        let f0 = start_frac + (end_frac - start_frac) * (bar_idx as f64 / BARS as f64);
+        let f1 = start_frac + (end_frac - start_frac) * ((bar_idx + 1) as f64 / BARS as f64);
+        let i0 = ((f0 * peak_len as f64).floor() as usize).min(peak_len - 1);
+        let i1 = ((f1 * peak_len as f64).ceil() as usize)
+            .max(i0 + 1)
+            .min(peak_len);
+
+        let mut amp = 0.0_f32;
+        for &p in &peaks[i0..i1] {
+            if p > amp {
+                amp = p;
+            }
+        }
+        // Apply clip volume gain; unity (1.0) maps normal peaks nicely up to ~60-85% height
+        let scaled = (amp * gain * 0.92).clamp(0.0, 1.0);
+        let bar_h = if scaled < 0.015 {
+            1usize
+        } else {
+            ((scaled * (h.saturating_sub(2)) as f32).round() as usize).clamp(1, h - 1)
+        };
+        let top_y = h - bar_h;
+        let x_start = bar_idx * STEP;
+
+        for y in top_y..h {
+            let color = if muted {
+                Rgba8Pixel::new(152, 152, 162, 70)
+            } else if y <= 2 {
+                // Near clipping (>92%) -> crisp red tip
+                Rgba8Pixel::new(239, 68, 68, 240)
+            } else if y < ref_y {
+                // Loud peak above unity line -> warm amber/yellow (matches Theme.standby)
+                Rgba8Pixel::new(245, 158, 11, 235)
+            } else {
+                // Normal speech/audio level -> crisp emerald green (matches Theme.highlight)
+                Rgba8Pixel::new(52, 211, 153, 205)
+            };
+            for dx in 0..BAR_W {
+                let x = x_start + dx;
+                if x < w {
+                    pixels[y * w + x] = color;
+                }
+            }
+        }
+    }
+
+    Some(Image::from_rgba8(buf))
 }
 
 /// Registers a decoded horizontal filmstrip thumbnail for a base video clip path.
@@ -194,6 +295,7 @@ pub fn apply_timeline_snapshot(window: &MainWindow, snap: &TimelineSnapshot) {
                 x_norm: o.x_norm,
                 y_norm: o.y_norm,
                 scale: o.scale,
+                rotation_deg: o.rotation_deg,
                 selected: o.selected,
                 visible: o.visible,
                 locked: o.locked,
@@ -204,15 +306,27 @@ pub fn apply_timeline_snapshot(window: &MainWindow, snap: &TimelineSnapshot) {
     let audio_items: Vec<AudioClipItem> = snap
         .audio_clips
         .iter()
-        .map(|a| AudioClipItem {
-            index: a.index,
-            label: SharedString::from(a.label.as_str()),
-            duration_label: SharedString::from(a.duration_label.as_str()),
-            is_voiceover: a.is_voiceover,
-            muted: a.muted,
-            selected: a.selected,
-            start_fraction: a.start_fraction,
-            width_fraction: a.width_fraction,
+        .map(|a| {
+            let waveform_opt = render_audio_waveform_image(
+                &a.source_path,
+                a.source_start_ms,
+                a.duration_ms,
+                a.volume,
+                a.muted,
+            );
+            let has_waveform = waveform_opt.is_some();
+            AudioClipItem {
+                index: a.index,
+                label: SharedString::from(a.label.as_str()),
+                duration_label: SharedString::from(a.duration_label.as_str()),
+                is_voiceover: a.is_voiceover,
+                muted: a.muted,
+                selected: a.selected,
+                start_fraction: a.start_fraction,
+                width_fraction: a.width_fraction,
+                waveform: waveform_opt.unwrap_or_default(),
+                has_waveform,
+            }
         })
         .collect();
 
@@ -277,6 +391,10 @@ pub fn sync_editor_ui(window: &MainWindow, session: &EditorSession, export_vm: &
         insp.selected_overlay_duration_label,
     ));
     window.set_selected_overlay_scale_label(SharedString::from(insp.selected_overlay_scale_label));
+    window.set_selected_overlay_scale_value(insp.selected_overlay_scale_value);
+    window.set_selected_overlay_x_norm(insp.selected_overlay_x_norm);
+    window.set_selected_overlay_y_norm(insp.selected_overlay_y_norm);
+    window.set_selected_overlay_rotation_deg(insp.selected_overlay_rotation_deg);
     window.set_selected_overlay_pos_label(SharedString::from(insp.selected_overlay_pos_label));
     window.set_has_selected_audio(insp.has_selected_audio);
     window.set_selected_audio_label(SharedString::from(insp.selected_audio_label));
@@ -309,15 +427,100 @@ pub fn sync_editor_ui(window: &MainWindow, session: &EditorSession, export_vm: &
     let active_zoom = active_clip.map(|c| c.crop.zoom()).unwrap_or(1.0);
     let active_pan_x = active_clip.map(|c| c.crop.pan_x()).unwrap_or(0.0);
     let active_pan_y = active_clip.map(|c| c.crop.pan_y()).unwrap_or(0.0);
+    let active_rot = active_clip.map(|c| c.crop.rotation_deg()).unwrap_or(0.0);
     window.set_editor_clip_label(SharedString::from(clip_label));
     window.set_editor_aspect_vertical(is_vertical);
     window.set_clip_zoom_value(active_zoom);
     window.set_clip_pan_x(active_pan_x);
     window.set_clip_pan_y(active_pan_y);
+    window.set_clip_rotation_deg(active_rot);
     window.set_recorded_takes_count(session.timeline().base_track.len() as i32);
     if session.timeline().base_track.is_empty() {
         window.set_has_editor_frame(false);
     }
+}
+
+/// Fast-path UI sync for live clip zoom/pan dragging (updates only viewport + inspector
+/// transform properties without rebuilding timeline or overlay `VecModel`s).
+fn sync_clip_transform_fast(window: &MainWindow, session: &EditorSession) {
+    let playhead_ms = session.playhead().as_u64();
+    let active_clip = {
+        let clips = session.timeline().base_track.clips();
+        let placements = session.timeline().base_track.placements();
+        clips
+            .iter()
+            .zip(placements.iter())
+            .enumerate()
+            .find(|(idx, (_, p))| playhead_ms < p.end_ms || idx + 1 == clips.len())
+            .map(|(_, (c, _))| c)
+            .or_else(|| clips.first())
+    };
+    let primary_selected = session
+        .timeline()
+        .base_track
+        .clips()
+        .iter()
+        .find(|clip| session.selection().is_selected(clip.id))
+        .or(active_clip);
+
+    let active_zoom = active_clip.map(|c| c.crop.zoom()).unwrap_or(1.0);
+    let active_pan_x = active_clip.map(|c| c.crop.pan_x()).unwrap_or(0.0);
+    let active_pan_y = active_clip.map(|c| c.crop.pan_y()).unwrap_or(0.0);
+    let active_rot = active_clip.map(|c| c.crop.rotation_deg()).unwrap_or(0.0);
+    let insp_zoom = primary_selected
+        .map(|c| c.crop.zoom())
+        .unwrap_or(active_zoom);
+
+    window.set_clip_zoom_value(active_zoom);
+    window.set_clip_zoom_label(SharedString::from(format!("{insp_zoom:.2}x")));
+    window.set_clip_pan_x(active_pan_x);
+    window.set_clip_pan_y(active_pan_y);
+    window.set_clip_rotation_deg(active_rot);
+    window.set_can_undo(session.can_undo());
+    window.set_can_redo(session.can_redo());
+}
+
+/// Fast-path UI sync for live overlay move/scale dragging (updates only the target overlay
+/// row in-place + inspector labels, preserving 60/120fps responsiveness).
+fn sync_overlay_transform_fast(
+    window: &MainWindow,
+    session: &EditorSession,
+    ui_index: i32,
+    pos: OverlayPosition,
+) {
+    let model = window.get_viewport_overlays();
+    if let Some(vec_model) = model
+        .as_any()
+        .downcast_ref::<VecModel<ViewportOverlayItem>>()
+    {
+        for row in 0..vec_model.row_count() {
+            if let Some(mut item) = vec_model.row_data(row) {
+                if item.ui_index == ui_index {
+                    item.x_norm = pos.x_norm();
+                    item.y_norm = pos.y_norm();
+                    item.scale = pos.scale();
+                    item.rotation_deg = pos.rotation_deg();
+                    vec_model.set_row_data(row, item);
+                    break;
+                }
+            }
+        }
+    }
+    window.set_selected_overlay_scale_label(SharedString::from(format!(
+        "{}%",
+        (pos.scale() * 100.0).round() as u32
+    )));
+    window.set_selected_overlay_scale_value(pos.scale());
+    window.set_selected_overlay_x_norm(pos.x_norm());
+    window.set_selected_overlay_y_norm(pos.y_norm());
+    window.set_selected_overlay_rotation_deg(pos.rotation_deg());
+    window.set_selected_overlay_pos_label(SharedString::from(format!(
+        "{}% · {}%",
+        (pos.x_norm() * 100.0).round() as u32,
+        (pos.y_norm() * 100.0).round() as u32,
+    )));
+    window.set_can_undo(session.can_undo());
+    window.set_can_redo(session.can_redo());
 }
 
 fn active_clip_id_at_playhead(ed: &EditorSession) -> Option<nitiscut_domain::ClipId> {
@@ -802,14 +1005,23 @@ pub fn wire_editor_and_export_controls(
         });
     }
 
-    // Select all clips (Ctrl+A, RF04)
+    // Select/deselect all clips toggle (Ctrl+A, RF04)
     {
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
         window.on_select_all_clips(move || {
             let mut ed = session.borrow_mut();
-            ed.select_all_clips();
+            let total_clips = ed.timeline().base_track.len();
+            let all_selected = total_clips > 0
+                && ed.selection().len() == total_clips
+                && ed.selected_overlay_id().is_none()
+                && ed.selected_audio_clip_id().is_none();
+            if all_selected {
+                ed.clear_selection();
+            } else {
+                ed.select_all_clips();
+            }
             if let Some(win) = weak.upgrade() {
                 sync_editor_ui(&win, &ed, &export_vm.borrow());
             }
@@ -930,6 +1142,7 @@ pub fn wire_editor_and_export_controls(
             };
             if let Ok(crop) =
                 CropFrame::new(current.zoom_value, current.pan_x, current.pan_y, aspect)
+                    .and_then(|c| c.with_rotation(current.rotation_deg))
             {
                 if ed.set_selected_crop(crop).is_ok() {
                     if let Some(win) = weak.upgrade() {
@@ -944,37 +1157,45 @@ pub fn wire_editor_and_export_controls(
     // Zoom stepper (RF05)
     {
         let session = Rc::clone(&session);
-        let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
         window.on_adjust_clip_zoom(move |delta| {
             let mut ed = session.borrow_mut();
             let current = build_inspector_state(&ed);
-            let next_zoom = (current.zoom_value + (delta as f32) * 0.25).clamp(1.0, 5.0);
+            let step = if current.zoom_value < 1.0 || (current.zoom_value <= 1.0 && delta < 0) {
+                0.10
+            } else {
+                0.25
+            };
+            let next_zoom = (current.zoom_value + (delta as f32) * step).clamp(0.05, 5.0);
             let aspect = if current.aspect_is_vertical {
                 AspectRatio::Vertical9x16
             } else {
                 AspectRatio::Landscape16x9
             };
-            if let Ok(crop) = CropFrame::new(next_zoom, current.pan_x, current.pan_y, aspect) {
+            if let Ok(crop) = CropFrame::new(next_zoom, current.pan_x, current.pan_y, aspect)
+                .and_then(|c| c.with_rotation(current.rotation_deg))
+            {
                 if ed.set_selected_crop(crop).is_ok() {
                     if let Some(win) = weak.upgrade() {
-                        sync_editor_ui(&win, &ed, &export_vm.borrow());
+                        sync_clip_transform_fast(&win, &ed);
                     }
                 }
             }
         });
     }
 
-    // Framing pan drag in Viewport (GPU-native, zero FFmpeg respawn)
+    // Framing pan drag in Viewport (GPU-native, zero FFmpeg respawn, fast-path UI sync)
     {
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
         window.on_clip_pan_adjusted(move |dx, dy| {
             let mut ed = session.borrow_mut();
+            let mut selection_changed = false;
             if ed.selection().is_empty() {
                 if let Some(active_id) = active_clip_id_at_playhead(&ed) {
                     let _ = ed.select_clip(active_id);
+                    selection_changed = true;
                 }
             }
             let current = build_inspector_state(&ed);
@@ -985,10 +1206,16 @@ pub fn wire_editor_and_export_controls(
             } else {
                 AspectRatio::Landscape16x9
             };
-            if let Ok(crop) = CropFrame::new(current.zoom_value, next_pan_x, next_pan_y, aspect) {
+            if let Ok(crop) = CropFrame::new(current.zoom_value, next_pan_x, next_pan_y, aspect)
+                .and_then(|c| c.with_rotation(current.rotation_deg))
+            {
                 if ed.set_selected_crop(crop).is_ok() {
                     if let Some(win) = weak.upgrade() {
-                        sync_editor_ui(&win, &ed, &export_vm.borrow());
+                        if selection_changed {
+                            sync_editor_ui(&win, &ed, &export_vm.borrow());
+                        } else {
+                            sync_clip_transform_fast(&win, &ed);
+                        }
                     }
                 }
             }
@@ -1074,16 +1301,18 @@ pub fn wire_editor_and_export_controls(
         });
     }
 
-    // Clip zoom direct slider / viewport corner handles / Ctrl+Scroll (GPU-native, zero FFmpeg respawn)
+    // Clip zoom direct slider / viewport handles / Ctrl+Scroll (GPU-native, zero FFmpeg respawn, fast-path UI sync)
     {
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
         window.on_set_clip_zoom(move |raw_zoom| {
             let mut ed = session.borrow_mut();
+            let mut selection_changed = false;
             if ed.selection().is_empty() {
                 if let Some(active_id) = active_clip_id_at_playhead(&ed) {
                     let _ = ed.select_clip(active_id);
+                    selection_changed = true;
                 }
             }
             let current = build_inspector_state(&ed);
@@ -1093,14 +1322,120 @@ pub fn wire_editor_and_export_controls(
                 AspectRatio::Landscape16x9
             };
             if let Ok(crop) = CropFrame::new(
-                raw_zoom.clamp(1.0, 4.0),
+                raw_zoom.clamp(0.05, 5.0),
                 current.pan_x,
                 current.pan_y,
                 aspect,
-            ) {
+            )
+            .and_then(|c| c.with_rotation(current.rotation_deg))
+            {
                 if ed.set_selected_crop(crop).is_ok() {
                     if let Some(win) = weak.upgrade() {
-                        sync_editor_ui(&win, &ed, &export_vm.borrow());
+                        if selection_changed {
+                            sync_editor_ui(&win, &ed, &export_vm.borrow());
+                        } else {
+                            sync_clip_transform_fast(&win, &ed);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    // Clip rotation via bottom viewport handle (GPU-native, zero FFmpeg respawn, fast-path UI sync)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_set_clip_rotation(move |raw_deg| {
+            let mut ed = session.borrow_mut();
+            let mut selection_changed = false;
+            if ed.selection().is_empty() {
+                if let Some(active_id) = active_clip_id_at_playhead(&ed) {
+                    let _ = ed.select_clip(active_id);
+                    selection_changed = true;
+                }
+            }
+            let current = build_inspector_state(&ed);
+            let aspect = if current.aspect_is_vertical {
+                AspectRatio::Vertical9x16
+            } else {
+                AspectRatio::Landscape16x9
+            };
+            if let Ok(crop) =
+                CropFrame::new(current.zoom_value, current.pan_x, current.pan_y, aspect)
+                    .and_then(|c| c.with_rotation(raw_deg))
+            {
+                if ed.set_selected_crop(crop).is_ok() {
+                    if let Some(win) = weak.upgrade() {
+                        if selection_changed {
+                            sync_editor_ui(&win, &ed, &export_vm.borrow());
+                        } else {
+                            sync_clip_transform_fast(&win, &ed);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    // Direct clip pan X/Y from Inspector (fast-path UI sync)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_set_clip_pan(move |pan_x, pan_y| {
+            let mut ed = session.borrow_mut();
+            let mut selection_changed = false;
+            if ed.selection().is_empty() {
+                if let Some(active_id) = active_clip_id_at_playhead(&ed) {
+                    let _ = ed.select_clip(active_id);
+                    selection_changed = true;
+                }
+            }
+            let current = build_inspector_state(&ed);
+            let aspect = if current.aspect_is_vertical {
+                AspectRatio::Vertical9x16
+            } else {
+                AspectRatio::Landscape16x9
+            };
+            if let Ok(crop) = CropFrame::new(
+                current.zoom_value,
+                pan_x.clamp(-1.0, 1.0),
+                pan_y.clamp(-1.0, 1.0),
+                aspect,
+            )
+            .and_then(|c| c.with_rotation(current.rotation_deg))
+            {
+                if ed.set_selected_crop(crop).is_ok() {
+                    if let Some(win) = weak.upgrade() {
+                        if selection_changed {
+                            sync_editor_ui(&win, &ed, &export_vm.borrow());
+                        } else {
+                            sync_clip_transform_fast(&win, &ed);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    // Reset selected clip(s) transform (Zoom 100%, Pos 0/0, Rot 0°, keeping aspect ratio)
+    {
+        let session = Rc::clone(&session);
+        let weak = window.as_weak();
+        window.on_reset_clip_transform(move || {
+            let mut ed = session.borrow_mut();
+            let current = build_inspector_state(&ed);
+            let aspect = if current.aspect_is_vertical {
+                AspectRatio::Vertical9x16
+            } else {
+                AspectRatio::Landscape16x9
+            };
+            if let Ok(crop) = CropFrame::new(1.0, 0.0, 0.0, aspect) {
+                if ed.set_selected_crop(crop).is_ok() {
+                    if let Some(win) = weak.upgrade() {
+                        sync_clip_transform_fast(&win, &ed);
                     }
                 }
             }
@@ -1269,7 +1604,7 @@ pub fn wire_editor_and_export_controls(
         });
     }
 
-    // Drag overlay visually inside the Edit Viewport
+    // Drag overlay visually inside the Edit Viewport (fast-path UI sync)
     {
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
@@ -1280,19 +1615,28 @@ pub fn wire_editor_and_export_controls(
             }
             let mut ed = session.borrow_mut();
             if let Some(id) = ed.overlay_id_at_ui_index(idx as usize) {
-                let _ = ed.select_overlay(id);
-                let current_scale = ed
+                let selection_changed = ed.selected_overlay_id() != Some(id);
+                if selection_changed {
+                    let _ = ed.select_overlay(id);
+                }
+                let (current_scale, current_rot) = ed
                     .selected_overlay()
-                    .map(|(_, item)| item.position.scale())
-                    .unwrap_or(1.0);
+                    .map(|(_, item)| (item.position.scale(), item.position.rotation_deg()))
+                    .unwrap_or((1.0, 0.0));
                 if let Ok(pos) = OverlayPosition::new(
                     x_norm.clamp(0.0, 1.0),
                     y_norm.clamp(0.0, 1.0),
                     current_scale,
-                ) {
+                )
+                .and_then(|p| p.with_rotation(current_rot))
+                {
                     if ed.set_selected_overlay_position(pos).is_ok() {
                         if let Some(win) = weak.upgrade() {
-                            sync_editor_ui(&win, &ed, &export_vm.borrow());
+                            if selection_changed {
+                                sync_editor_ui(&win, &ed, &export_vm.borrow());
+                            } else {
+                                sync_overlay_transform_fast(&win, &ed, idx, pos);
+                            }
                         }
                     }
                 }
@@ -1300,7 +1644,7 @@ pub fn wire_editor_and_export_controls(
         });
     }
 
-    // Resize overlay via corner handle in the Edit Viewport
+    // Resize overlay via handles in the Edit Viewport (fast-path UI sync, 5%..500%)
     {
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
@@ -1311,16 +1655,63 @@ pub fn wire_editor_and_export_controls(
             }
             let mut ed = session.borrow_mut();
             if let Some(id) = ed.overlay_id_at_ui_index(idx as usize) {
-                let _ = ed.select_overlay(id);
+                let selection_changed = ed.selected_overlay_id() != Some(id);
+                if selection_changed {
+                    let _ = ed.select_overlay(id);
+                }
                 if let Some((_, item)) = ed.selected_overlay() {
                     if let Ok(pos) = OverlayPosition::new(
                         item.position.x_norm(),
                         item.position.y_norm(),
-                        new_scale.clamp(0.15, 4.0),
-                    ) {
+                        new_scale.clamp(0.05, 5.0),
+                    )
+                    .and_then(|p| p.with_rotation(item.position.rotation_deg()))
+                    {
                         if ed.set_selected_overlay_position(pos).is_ok() {
                             if let Some(win) = weak.upgrade() {
-                                sync_editor_ui(&win, &ed, &export_vm.borrow());
+                                if selection_changed {
+                                    sync_editor_ui(&win, &ed, &export_vm.borrow());
+                                } else {
+                                    sync_overlay_transform_fast(&win, &ed, idx, pos);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    // Rotate overlay via bottom handle in the Edit Viewport (fast-path UI sync)
+    {
+        let session = Rc::clone(&session);
+        let export_vm = Rc::clone(&export_vm);
+        let weak = window.as_weak();
+        window.on_overlay_rotated(move |idx, raw_deg| {
+            if idx < 0 {
+                return;
+            }
+            let mut ed = session.borrow_mut();
+            if let Some(id) = ed.overlay_id_at_ui_index(idx as usize) {
+                let selection_changed = ed.selected_overlay_id() != Some(id);
+                if selection_changed {
+                    let _ = ed.select_overlay(id);
+                }
+                if let Some((_, item)) = ed.selected_overlay() {
+                    if let Ok(pos) = OverlayPosition::new(
+                        item.position.x_norm(),
+                        item.position.y_norm(),
+                        item.position.scale(),
+                    )
+                    .and_then(|p| p.with_rotation(raw_deg))
+                    {
+                        if ed.set_selected_overlay_position(pos).is_ok() {
+                            if let Some(win) = weak.upgrade() {
+                                if selection_changed {
+                                    sync_editor_ui(&win, &ed, &export_vm.borrow());
+                                } else {
+                                    sync_overlay_transform_fast(&win, &ed, idx, pos);
+                                }
                             }
                         }
                     }
@@ -1464,14 +1855,122 @@ pub fn wire_editor_and_export_controls(
         window.on_adjust_overlay_scale(move |step| {
             let mut ed = session.borrow_mut();
             if let Some((_, item)) = ed.selected_overlay() {
-                let next_scale = (item.position.scale() + step as f32 * 0.1).clamp(0.1, 4.0);
+                let next_scale = (item.position.scale() + step as f32 * 0.1).clamp(0.05, 5.0);
                 if let Ok(pos) =
                     OverlayPosition::new(item.position.x_norm(), item.position.y_norm(), next_scale)
+                        .and_then(|p| p.with_rotation(item.position.rotation_deg()))
                 {
                     if ed.set_selected_overlay_position(pos).is_ok() {
                         if let Some(win) = weak.upgrade() {
                             sync_editor_ui(&win, &ed, &export_vm.borrow());
                         }
+                    }
+                }
+            }
+        });
+    }
+
+    // Inspector direct overlay scale / position / rotation / reset
+    {
+        let session = Rc::clone(&session);
+        let weak = window.as_weak();
+        window.on_set_overlay_scale(move |raw_scale| {
+            let mut ed = session.borrow_mut();
+            if let Some(sel_id) = ed.selected_overlay_id() {
+                if let Some((_, item)) = ed.selected_overlay() {
+                    if let Ok(pos) = OverlayPosition::new(
+                        item.position.x_norm(),
+                        item.position.y_norm(),
+                        raw_scale.clamp(0.05, 5.0),
+                    )
+                    .and_then(|p| p.with_rotation(item.position.rotation_deg()))
+                    {
+                        if ed.set_selected_overlay_position(pos).is_ok() {
+                            if let Some(win) = weak.upgrade() {
+                                let ui_idx = (0..ed.timeline().overlay_layers_bottom_to_top().len())
+                                    .find(|&i| ed.overlay_id_at_ui_index(i) == Some(sel_id))
+                                    .unwrap_or(0)
+                                    as i32;
+                                sync_overlay_transform_fast(&win, &ed, ui_idx, pos);
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let session = Rc::clone(&session);
+        let weak = window.as_weak();
+        window.on_set_overlay_position(move |x_norm, y_norm| {
+            let mut ed = session.borrow_mut();
+            if let Some(sel_id) = ed.selected_overlay_id() {
+                if let Some((_, item)) = ed.selected_overlay() {
+                    if let Ok(pos) = OverlayPosition::new(
+                        x_norm.clamp(0.0, 1.0),
+                        y_norm.clamp(0.0, 1.0),
+                        item.position.scale(),
+                    )
+                    .and_then(|p| p.with_rotation(item.position.rotation_deg()))
+                    {
+                        if ed.set_selected_overlay_position(pos).is_ok() {
+                            if let Some(win) = weak.upgrade() {
+                                let ui_idx = (0..ed.timeline().overlay_layers_bottom_to_top().len())
+                                    .find(|&i| ed.overlay_id_at_ui_index(i) == Some(sel_id))
+                                    .unwrap_or(0)
+                                    as i32;
+                                sync_overlay_transform_fast(&win, &ed, ui_idx, pos);
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let session = Rc::clone(&session);
+        let weak = window.as_weak();
+        window.on_set_overlay_rotation(move |raw_deg| {
+            let mut ed = session.borrow_mut();
+            if let Some(sel_id) = ed.selected_overlay_id() {
+                if let Some((_, item)) = ed.selected_overlay() {
+                    if let Ok(pos) = OverlayPosition::new(
+                        item.position.x_norm(),
+                        item.position.y_norm(),
+                        item.position.scale(),
+                    )
+                    .and_then(|p| p.with_rotation(raw_deg))
+                    {
+                        if ed.set_selected_overlay_position(pos).is_ok() {
+                            if let Some(win) = weak.upgrade() {
+                                let ui_idx = (0..ed.timeline().overlay_layers_bottom_to_top().len())
+                                    .find(|&i| ed.overlay_id_at_ui_index(i) == Some(sel_id))
+                                    .unwrap_or(0)
+                                    as i32;
+                                sync_overlay_transform_fast(&win, &ed, ui_idx, pos);
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let session = Rc::clone(&session);
+        let weak = window.as_weak();
+        window.on_reset_overlay_transform(move || {
+            let mut ed = session.borrow_mut();
+            if let Some(sel_id) = ed.selected_overlay_id() {
+                let pos = OverlayPosition::centered();
+                if ed.set_selected_overlay_position(pos).is_ok() {
+                    if let Some(win) = weak.upgrade() {
+                        let ui_idx = (0..ed.timeline().overlay_layers_bottom_to_top().len())
+                            .find(|&i| ed.overlay_id_at_ui_index(i) == Some(sel_id))
+                            .unwrap_or(0) as i32;
+                        sync_overlay_transform_fast(&win, &ed, ui_idx, pos);
                     }
                 }
             }

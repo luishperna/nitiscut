@@ -20,6 +20,8 @@ pub struct ClipInspectorState {
     pub pan_x: f32,
     /// Vertical framing pan in `-1.0..=1.0`.
     pub pan_y: f32,
+    /// Clockwise clip rotation in degrees (`-180.0..=180.0`).
+    pub rotation_deg: f32,
     /// Whether the framing aspect ratio is vertical 9:16.
     pub aspect_is_vertical: bool,
     /// Whether the primary selected clip is muted.
@@ -42,6 +44,14 @@ pub struct ClipInspectorState {
     pub selected_overlay_duration_label: String,
     /// Formatted scale percentage (e.g., `"100%"`).
     pub selected_overlay_scale_label: String,
+    /// Numeric scale factor (`0.05..=5.0`).
+    pub selected_overlay_scale_value: f32,
+    /// Normalized X position (`0.0..=1.0`).
+    pub selected_overlay_x_norm: f32,
+    /// Normalized Y position (`0.0..=1.0`).
+    pub selected_overlay_y_norm: f32,
+    /// Clockwise rotation in degrees (`-180.0..=180.0`).
+    pub selected_overlay_rotation_deg: f32,
     /// Formatted X/Y position (e.g., `"50% · 50%"`).
     pub selected_overlay_pos_label: String,
     /// Whether an audio/voiceover clip on the bottom track is currently selected.
@@ -66,6 +76,7 @@ impl Default for ClipInspectorState {
             zoom_value: 1.0,
             pan_x: 0.0,
             pan_y: 0.0,
+            rotation_deg: 0.0,
             aspect_is_vertical: false,
             clip_muted: false,
             volume_value: 1.0,
@@ -77,6 +88,10 @@ impl Default for ClipInspectorState {
             selected_overlay_font_size_label: "48px".to_owned(),
             selected_overlay_duration_label: "3.0s".to_owned(),
             selected_overlay_scale_label: "100%".to_owned(),
+            selected_overlay_scale_value: 1.0,
+            selected_overlay_x_norm: 0.5,
+            selected_overlay_y_norm: 0.5,
+            selected_overlay_rotation_deg: 0.0,
             selected_overlay_pos_label: "50% · 50%".to_owned(),
             has_selected_audio: false,
             selected_audio_label: String::new(),
@@ -103,6 +118,10 @@ pub fn build_inspector_state(session: &EditorSession) -> ClipInspectorState {
             format!("{:.1}s", item.duration_ms() as f64 / 1000.0);
         state.selected_overlay_scale_label =
             format!("{}%", (item.position.scale() * 100.0).round() as u32);
+        state.selected_overlay_scale_value = item.position.scale();
+        state.selected_overlay_x_norm = item.position.x_norm();
+        state.selected_overlay_y_norm = item.position.y_norm();
+        state.selected_overlay_rotation_deg = item.position.rotation_deg();
         state.selected_overlay_pos_label = format!(
             "{}% · {}%",
             (item.position.x_norm() * 100.0).round() as u32,
@@ -188,6 +207,7 @@ pub fn build_inspector_state(session: &EditorSession) -> ClipInspectorState {
         state.zoom_value = zoom;
         state.pan_x = clip.crop.pan_x();
         state.pan_y = clip.crop.pan_y();
+        state.rotation_deg = clip.crop.rotation_deg();
         state.aspect_is_vertical = clip.crop.aspect_ratio() == AspectRatio::Vertical9x16;
         state.clip_muted = clip.muted;
         state.volume_value = vol;

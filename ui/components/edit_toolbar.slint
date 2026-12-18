@@ -100,7 +100,7 @@ export component EditToolbar inherits Rectangle {
                 alignment: center;
                 IconButton {
                     icon: @image-url("../icons/check-square.svg");
-                    tooltip: "Selecionar Todos (Ctrl+A)";
+                    tooltip: root.is-batch ? "Desmarcar Todos (Ctrl+A)" : "Selecionar Todos (Ctrl+A)";
                     active: root.is-batch;
                     enabled: root.has-clips && !root.is-recording;
                     clicked => { root.select-all-clicked(); }

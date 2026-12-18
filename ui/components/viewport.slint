@@ -7,6 +7,176 @@
 import { Theme } from "../theme.slint";
 import { IconButton, TooltipState } from "icon_button.slint";
 
+component DashedVLine inherits Rectangle {
+    width: 1.5px;
+    background: transparent;
+    clip: true;
+
+    for i in 64 : Rectangle {
+        x: 0px;
+        y: i * 11px;
+        width: 1.5px;
+        height: 6px;
+        border-radius: 0.75px;
+        background: Theme.timeline-focus;
+        opacity: 0.9;
+    }
+}
+
+component DashedHLine inherits Rectangle {
+    height: 1.5px;
+    background: transparent;
+    clip: true;
+
+    for i in 96 : Rectangle {
+        x: i * 11px;
+        y: 0px;
+        width: 6px;
+        height: 1.5px;
+        border-radius: 0.75px;
+        background: Theme.timeline-focus;
+        opacity: 0.9;
+    }
+}
+
+component TransformHandle inherits Rectangle {
+    in property <length> box-center-x: 0px;
+    in property <length> box-center-y: 0px;
+    in property <float> current-scale: 1.0;
+    in property <float> min-scale: 0.05;
+    in property <float> max-scale: 5.0;
+    in property <MouseCursor> cursor: nwse-resize;
+
+    callback drag-started();
+    callback scale-updated(float);
+    callback drag-ended();
+
+    property <length> start-cx: 0px;
+    property <length> start-cy: 0px;
+    property <float> start-dx: 1.0;
+    property <float> start-dy: 1.0;
+    property <float> start-scale: 1.0;
+
+    width: 18px;
+    height: 18px;
+    background: transparent;
+
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: ta.has-hover || ta.pressed ? 10px : 9px;
+        height: ta.has-hover || ta.pressed ? 10px : 9px;
+        border-radius: 1.5px;
+        background: ta.pressed ? Theme.accent : Theme.timeline-focus;
+        border-width: 1.5px;
+        border-color: Theme.canvas;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: root.cursor;
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                root.start-cx = root.box-center-x;
+                root.start-cy = root.box-center-y;
+                root.start-dx = (self.absolute-position.x + self.mouse-x - root.start-cx) / 1px;
+                root.start-dy = (self.absolute-position.y + self.mouse-y - root.start-cy) / 1px;
+                root.start-scale = root.current-scale;
+                root.drag-started();
+            } else if (ev.kind == PointerEventKind.move && self.pressed) {
+                root.scale-updated(Math.clamp(
+                    root.start-scale * (
+                        (
+                            ((self.absolute-position.x + self.mouse-x - root.start-cx) / 1px) * root.start-dx
+                            + ((self.absolute-position.y + self.mouse-y - root.start-cy) / 1px) * root.start-dy
+                        ) / Math.max(16.0, root.start-dx * root.start-dx + root.start-dy * root.start-dy)
+                    ),
+                    root.min-scale,
+                    root.max-scale
+                ));
+            } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                root.drag-ended();
+            }
+        }
+    }
+}
+
+component RotateHandle inherits Rectangle {
+    in property <length> box-center-x: 0px;
+    in property <length> box-center-y: 0px;
+    in property <float> current-rotation: 0.0;
+
+    callback drag-started();
+    callback rotation-updated(float);
+    callback drag-ended();
+
+    property <length> start-cx: 0px;
+    property <length> start-cy: 0px;
+    property <float> start-ptr-deg: 90.0;
+    property <float> start-rot: 0.0;
+    property <float> cur-ptr-deg: 90.0;
+    property <float> norm-deg: 0.0;
+
+    width: 26px;
+    height: 26px;
+    border-radius: 13px;
+    background: ta.pressed
+        ? Theme.timeline-focus
+        : (ta.has-hover ? Theme.accent : Theme.surface-elevated);
+    border-width: 1.5px;
+    border-color: ta.has-hover || ta.pressed ? Theme.timeline-focus : Theme.border-strong;
+
+    Image {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 13px;
+        height: 13px;
+        source: @image-url("../icons/refresh-cw.svg");
+        image-fit: contain;
+        colorize: ta.pressed || ta.has-hover ? Theme.accent-ink : Theme.ink;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: self.pressed ? grabbing : grab;
+        double-clicked => {
+            root.drag-started();
+            root.rotation-updated(0.0);
+            root.drag-ended();
+        }
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                root.start-cx = root.box-center-x;
+                root.start-cy = root.box-center-y;
+                root.start-ptr-deg = Math.atan2(
+                    (self.absolute-position.y + self.mouse-y - root.start-cy) / 1px,
+                    (self.absolute-position.x + self.mouse-x - root.start-cx) / 1px
+                ) / 1deg;
+                root.start-rot = root.current-rotation;
+                root.drag-started();
+            } else if (ev.kind == PointerEventKind.move && self.pressed) {
+                root.cur-ptr-deg = Math.atan2(
+                    (self.absolute-position.y + self.mouse-y - root.start-cy) / 1px,
+                    (self.absolute-position.x + self.mouse-x - root.start-cx) / 1px
+                ) / 1deg;
+                root.norm-deg = Math.mod(root.start-rot + (root.cur-ptr-deg - root.start-ptr-deg) + 540.0, 360.0) - 180.0;
+                // Magnetic snap at 0°, ±90°, and ±180°
+                if (Math.abs(root.norm-deg) < 4.0) {
+                    root.rotation-updated(0.0);
+                } else if (Math.abs(root.norm-deg - 90.0) < 4.0) {
+                    root.rotation-updated(90.0);
+                } else if (Math.abs(root.norm-deg + 90.0) < 4.0) {
+                    root.rotation-updated(-90.0);
+                } else if (Math.abs(Math.abs(root.norm-deg) - 180.0) < 4.0) {
+                    root.rotation-updated(180.0);
+                } else {
+                    root.rotation-updated(root.norm-deg);
+                }
+            } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                root.drag-ended();
+            }
+        }
+    }
+}
+
 export struct ViewportOverlayItem {
     ui-index: int,
     kind: int, // 0 = Text, 1 = Image, 2 = PiP
@@ -19,6 +189,7 @@ export struct ViewportOverlayItem {
     x-norm: float,
     y-norm: float,
     scale: float,
+    rotation-deg: float,
     selected: bool,
     visible: bool,
     locked: bool,
@@ -44,6 +215,7 @@ export component Viewport inherits Rectangle {
     in property <float> editor-zoom: 1.0;
     in property <float> editor-pan-x: 0.0;
     in property <float> editor-pan-y: 0.0;
+    in property <float> editor-rotation: 0.0;
     in property <bool> ctrl-held: false;
     in property <image> editor-frame;
     in property <string> editor-clip-label: "";
@@ -69,14 +241,15 @@ export component Viewport inherits Rectangle {
         }
     }
 
-    // Alignment guide visibility during overlay drag & clip zoom resize state
+    // Alignment guide visibility during video/overlay drag
+    property <bool> dragging-clip: false;
     property <bool> dragging-overlay: false;
     property <bool> guide-center-x: false;
     property <bool> guide-center-y: false;
-    property <bool> resizing-clip: false;
-    property <length> clip-resize-start-x: 0px;
-    property <length> clip-resize-start-y: 0px;
-    property <float> clip-resize-start-zoom: 1.0;
+    property <bool> guide-left: false;
+    property <bool> guide-right: false;
+    property <bool> guide-top: false;
+    property <bool> guide-bottom: false;
 
     callback import-video-clicked();
     callback toggle-playback();
@@ -90,9 +263,11 @@ export component Viewport inherits Rectangle {
     callback clear-overlay-selection();
     callback clip-pan-adjusted(float, float);
     callback clip-zoom-changed(float);
+    callback clip-rotation-changed(float);
     callback overlay-clicked(int);
     callback overlay-repositioned(int, float, float);
     callback overlay-scaled(int, float);
+    callback overlay-rotated(int, float);
     callback overlay-text-edited(int, string);
     callback begin-edit-gesture();
     callback end-edit-gesture();
@@ -273,7 +448,7 @@ export component Viewport inherits Rectangle {
                     easing: cubic-bezier(0.22, 1.0, 0.36, 1.0);
                 }
 
-                // Recorded or imported video preview ONLY (GPU-accelerated zoom & free pan over black canvas)
+                // Recorded or imported video preview ONLY (GPU-accelerated zoom, rotation & free pan over black canvas)
                 if root.has-editor-frame && root.base-track-visible : Image {
                     width: preview-canvas.vid-w;
                     height: preview-canvas.vid-h;
@@ -281,13 +456,25 @@ export component Viewport inherits Rectangle {
                     y: preview-canvas.vid-y;
                     source: root.editor-frame;
                     image-fit: fill;
+                    transform-rotation: root.editor-rotation * 1deg;
                 }
 
-                // Click to select active take, double-click to play/pause, drag to freely move video, Ctrl+Scroll to zoom
+                // Click to select active take, double-click to play/pause, drag to freely move video with magnetic snap, Ctrl+Scroll to zoom
                 if root.has-editor-frame && root.base-track-visible : TouchArea {
-                    property <length> last-x: 0px;
-                    property <length> last-y: 0px;
-                    property <bool> did-drag: false;
+                    property <length> start-x: 0px;
+                    property <length> start-y: 0px;
+                    property <float> start-pan-x: 0.0;
+                    property <float> start-pan-y: 0.0;
+                    property <float> raw-pan-x: 0.0;
+                    property <float> raw-pan-y: 0.0;
+                    property <float> snap-x: 0.0;
+                    property <float> snap-y: 0.0;
+                    property <float> left-pan-x: 0.0;
+                    property <float> right-pan-x: 0.0;
+                    property <float> top-pan-y: 0.0;
+                    property <float> bottom-pan-y: 0.0;
+                    property <float> target-pan-x: 0.0;
+                    property <float> target-pan-y: 0.0;
                     mouse-cursor: self.pressed ? grabbing : grab;
                     double-clicked => {
                         root.toggle-playback();
@@ -296,9 +483,9 @@ export component Viewport inherits Rectangle {
                         if (root.ctrl-held) {
                             root.select-active-clip();
                             if (ev.delta-y > 0px) {
-                                root.clip-zoom-changed(Math.clamp(root.editor-zoom + 0.1, 1.0, 4.0));
+                                root.clip-zoom-changed(Math.clamp(root.editor-zoom * 1.1, 0.05, 5.0));
                             } else if (ev.delta-y < 0px) {
-                                root.clip-zoom-changed(Math.clamp(root.editor-zoom - 0.1, 1.0, 4.0));
+                                root.clip-zoom-changed(Math.clamp(root.editor-zoom / 1.1, 0.05, 5.0));
                             }
                             return accept;
                         }
@@ -306,70 +493,129 @@ export component Viewport inherits Rectangle {
                     }
                     pointer-event(ev) => {
                         if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
-                            self.last-x = self.mouse-x;
-                            self.last-y = self.mouse-y;
-                            self.did-drag = false;
+                            self.start-x = self.mouse-x;
+                            self.start-y = self.mouse-y;
+                            self.start-pan-x = root.editor-pan-x;
+                            self.start-pan-y = root.editor-pan-y;
+                            root.dragging-clip = true;
                             root.select-active-clip();
                             root.begin-edit-gesture();
                         } else if (ev.kind == PointerEventKind.move && self.pressed) {
                             if (preview-canvas.width > 1px && preview-canvas.height > 1px) {
-                                if (Math.abs(self.mouse-x - self.last-x) >= 1px || Math.abs(self.mouse-y - self.last-y) >= 1px) {
-                                    self.did-drag = true;
+                                self.raw-pan-x = Math.clamp(
+                                    self.start-pan-x + (self.mouse-x - self.start-x) / preview-canvas.width,
+                                    -1.0,
+                                    1.0
+                                );
+                                self.raw-pan-y = Math.clamp(
+                                    self.start-pan-y + (self.mouse-y - self.start-y) / preview-canvas.height,
+                                    -1.0,
+                                    1.0
+                                );
+                                self.snap-x = 10px / preview-canvas.width;
+                                self.snap-y = 10px / preview-canvas.height;
+                                self.left-pan-x = (preview-canvas.vid-w - preview-canvas.width) / (2.0 * preview-canvas.width);
+                                self.right-pan-x = -self.left-pan-x;
+                                self.top-pan-y = (preview-canvas.vid-h - preview-canvas.height) / (2.0 * preview-canvas.height);
+                                self.bottom-pan-y = -self.top-pan-y;
+
+                                // Magnetic X snap (Center -> Left edge -> Right edge)
+                                if (Math.abs(self.raw-pan-x) < self.snap-x) {
+                                    self.target-pan-x = 0.0;
+                                    root.guide-center-x = true;
+                                    root.guide-left = false;
+                                    root.guide-right = false;
+                                } else if (Math.abs(self.raw-pan-x - self.left-pan-x) < self.snap-x) {
+                                    self.target-pan-x = Math.clamp(self.left-pan-x, -1.0, 1.0);
+                                    root.guide-center-x = false;
+                                    root.guide-left = true;
+                                    root.guide-right = false;
+                                } else if (Math.abs(self.raw-pan-x - self.right-pan-x) < self.snap-x) {
+                                    self.target-pan-x = Math.clamp(self.right-pan-x, -1.0, 1.0);
+                                    root.guide-center-x = false;
+                                    root.guide-left = false;
+                                    root.guide-right = true;
+                                } else {
+                                    self.target-pan-x = self.raw-pan-x;
+                                    root.guide-center-x = false;
+                                    root.guide-left = false;
+                                    root.guide-right = false;
+                                }
+
+                                // Magnetic Y snap (Center -> Top edge -> Bottom edge)
+                                if (Math.abs(self.raw-pan-y) < self.snap-y) {
+                                    self.target-pan-y = 0.0;
+                                    root.guide-center-y = true;
+                                    root.guide-top = false;
+                                    root.guide-bottom = false;
+                                } else if (Math.abs(self.raw-pan-y - self.top-pan-y) < self.snap-y) {
+                                    self.target-pan-y = Math.clamp(self.top-pan-y, -1.0, 1.0);
+                                    root.guide-center-y = false;
+                                    root.guide-top = true;
+                                    root.guide-bottom = false;
+                                } else if (Math.abs(self.raw-pan-y - self.bottom-pan-y) < self.snap-y) {
+                                    self.target-pan-y = Math.clamp(self.bottom-pan-y, -1.0, 1.0);
+                                    root.guide-center-y = false;
+                                    root.guide-top = false;
+                                    root.guide-bottom = true;
+                                } else {
+                                    self.target-pan-y = self.raw-pan-y;
+                                    root.guide-center-y = false;
+                                    root.guide-top = false;
+                                    root.guide-bottom = false;
+                                }
+
+                                if (Math.abs(self.target-pan-x - root.editor-pan-x) > 0.0001
+                                    || Math.abs(self.target-pan-y - root.editor-pan-y) > 0.0001) {
                                     root.clip-pan-adjusted(
-                                        (self.mouse-x - self.last-x) / preview-canvas.width,
-                                        (self.mouse-y - self.last-y) / preview-canvas.height
+                                        self.target-pan-x - root.editor-pan-x,
+                                        self.target-pan-y - root.editor-pan-y
                                     );
-                                    self.last-x = self.mouse-x;
-                                    self.last-y = self.mouse-y;
                                 }
                             }
                         } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                            root.dragging-clip = false;
+                            root.guide-center-x = false;
+                            root.guide-center-y = false;
+                            root.guide-left = false;
+                            root.guide-right = false;
+                            root.guide-top = false;
+                            root.guide-bottom = false;
                             root.end-edit-gesture();
-                            self.did-drag = false;
                         }
                     }
                 }
 
-                // Live Zoom Feedback Badge while resizing video take
-                if root.resizing-clip : Rectangle {
-                    x: 10px;
-                    y: 10px;
-                    height: 22px;
-                    border-radius: Theme.radius-sm;
-                    background: Theme.canvas.transparentize(0.18);
-                    border-width: Theme.border-width;
-                    border-color: Theme.timeline-focus;
-
-                    HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 8px;
-                        alignment: center;
-                        Text {
-                            text: "Zoom " + Math.round(root.editor-zoom * 100) + "%";
-                            color: Theme.ink;
-                            font-size: 11px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
-                    }
-                }
-
-                // Center alignment guides & 9:16 safe-zone overlay while dragging an overlay
-                if root.dragging-overlay && root.guide-center-x : Rectangle {
-                    x: parent.width / 2;
+                // Dashed Center & Edge Alignment Guides while dragging video or any overlay (Text/Image/PiP)
+                if (root.dragging-overlay || root.dragging-clip) && root.guide-center-x : DashedVLine {
+                    x: parent.width / 2 - 0.75px;
                     y: 0px;
-                    width: 1px;
                     height: parent.height;
-                    background: Theme.timeline-focus;
-                    opacity: 0.75;
                 }
-                if root.dragging-overlay && root.guide-center-y : Rectangle {
+                if (root.dragging-overlay || root.dragging-clip) && root.guide-center-y : DashedHLine {
                     x: 0px;
-                    y: parent.height / 2;
+                    y: parent.height / 2 - 0.75px;
                     width: parent.width;
-                    height: 1px;
-                    background: Theme.timeline-focus;
-                    opacity: 0.75;
+                }
+                if (root.dragging-overlay || root.dragging-clip) && root.guide-left : DashedVLine {
+                    x: 1px;
+                    y: 0px;
+                    height: parent.height;
+                }
+                if (root.dragging-overlay || root.dragging-clip) && root.guide-right : DashedVLine {
+                    x: parent.width - 2.5px;
+                    y: 0px;
+                    height: parent.height;
+                }
+                if (root.dragging-overlay || root.dragging-clip) && root.guide-top : DashedHLine {
+                    x: 0px;
+                    y: 1px;
+                    width: parent.width;
+                }
+                if (root.dragging-overlay || root.dragging-clip) && root.guide-bottom : DashedHLine {
+                    x: 0px;
+                    y: parent.height - 2.5px;
+                    width: parent.width;
                 }
                 if root.dragging-overlay && root.editor-aspect-vertical : Rectangle {
                     x: parent.width * 0.08;
@@ -379,7 +625,7 @@ export component Viewport inherits Rectangle {
                     background: transparent;
                     border-width: 1px;
                     border-color: Theme.standby;
-                    opacity: 0.55;
+                    opacity: 0.45;
                 }
 
                 // Live Bottom-to-Top Overlay Preview Layers scoped to the active aspect canvas (RF06, RF07)
@@ -469,6 +715,7 @@ export component Viewport inherits Rectangle {
                         height: 100%;
                         source: ov.image;
                         image-fit: contain;
+                        transform-rotation: ov.rotation-deg * 1deg;
                     }
 
                     if ov.kind == 1 && !ov.has-image : Rectangle {
@@ -494,6 +741,7 @@ export component Viewport inherits Rectangle {
                         height: 100%;
                         source: ov.image;
                         image-fit: cover;
+                        transform-rotation: ov.rotation-deg * 1deg;
                     }
 
                     if ov.kind == 2 && !ov.has-image : VerticalLayout {
@@ -519,6 +767,21 @@ export component Viewport inherits Rectangle {
                     }
 
                     TouchArea {
+                        property <length> start-abs-x: 0px;
+                        property <length> start-abs-y: 0px;
+                        property <float> start-x-norm: 0.5;
+                        property <float> start-y-norm: 0.5;
+                        property <float> raw-x: 0.5;
+                        property <float> raw-y: 0.5;
+                        property <float> snap-x: 0.0;
+                        property <float> snap-y: 0.0;
+                        property <float> left-x: 0.0;
+                        property <float> right-x: 1.0;
+                        property <float> top-y: 0.0;
+                        property <float> bottom-y: 1.0;
+                        property <float> target-x: 0.5;
+                        property <float> target-y: 0.5;
+
                         visible: !parent.inline-editing;
                         mouse-cursor: ov.locked ? default : move;
                         double-clicked => {
@@ -533,239 +796,315 @@ export component Viewport inherits Rectangle {
                                 return;
                             }
                             if (ev.kind == PointerEventKind.down) {
-                                parent.grab-x = self.mouse-x;
-                                parent.grab-y = self.mouse-y;
+                                self.start-abs-x = self.absolute-position.x + self.mouse-x;
+                                self.start-abs-y = self.absolute-position.y + self.mouse-y;
+                                self.start-x-norm = ov.x-norm;
+                                self.start-y-norm = ov.y-norm;
                                 root.dragging-overlay = true;
                                 root.begin-edit-gesture();
                                 root.overlay-clicked(ov.ui-index);
                             } else if (ev.kind == PointerEventKind.move && self.pressed) {
                                 if (preview-canvas.width > 1px && preview-canvas.height > 1px) {
-                                    // Soft snap to center guides (0.5)
-                                    root.guide-center-x = Math.abs(
-                                        Math.clamp((parent.x + parent.width / 2 + self.mouse-x - parent.grab-x) / preview-canvas.width, 0.05, 0.95) - 0.5
-                                    ) < 0.025;
-                                    root.guide-center-y = Math.abs(
-                                        Math.clamp((parent.y + parent.height / 2 + self.mouse-y - parent.grab-y) / preview-canvas.height, 0.05, 0.95) - 0.5
-                                    ) < 0.025;
-                                    root.overlay-repositioned(
-                                        ov.ui-index,
-                                        root.guide-center-x
-                                            ? 0.5
-                                            : Math.clamp((parent.x + parent.width / 2 + self.mouse-x - parent.grab-x) / preview-canvas.width, 0.05, 0.95),
-                                        root.guide-center-y
-                                            ? 0.5
-                                            : Math.clamp((parent.y + parent.height / 2 + self.mouse-y - parent.grab-y) / preview-canvas.height, 0.05, 0.95)
+                                    self.raw-x = Math.clamp(
+                                        self.start-x-norm + ((self.absolute-position.x + self.mouse-x - self.start-abs-x) / preview-canvas.width),
+                                        0.0,
+                                        1.0
                                     );
+                                    self.raw-y = Math.clamp(
+                                        self.start-y-norm + ((self.absolute-position.y + self.mouse-y - self.start-abs-y) / preview-canvas.height),
+                                        0.0,
+                                        1.0
+                                    );
+                                    self.snap-x = 10px / preview-canvas.width;
+                                    self.snap-y = 10px / preview-canvas.height;
+                                    self.left-x = Math.clamp((parent.width / 2) / preview-canvas.width, 0.0, 0.5);
+                                    self.right-x = Math.clamp(1.0 - self.left-x, 0.5, 1.0);
+                                    self.top-y = Math.clamp((parent.height / 2) / preview-canvas.height, 0.0, 0.5);
+                                    self.bottom-y = Math.clamp(1.0 - self.top-y, 0.5, 1.0);
+
+                                    // Magnetic X snap (Center -> Left edge -> Right edge)
+                                    if (Math.abs(self.raw-x - 0.5) < self.snap-x) {
+                                        self.target-x = 0.5;
+                                        root.guide-center-x = true;
+                                        root.guide-left = false;
+                                        root.guide-right = false;
+                                    } else if (Math.abs(self.raw-x - self.left-x) < self.snap-x) {
+                                        self.target-x = self.left-x;
+                                        root.guide-center-x = false;
+                                        root.guide-left = true;
+                                        root.guide-right = false;
+                                    } else if (Math.abs(self.raw-x - self.right-x) < self.snap-x) {
+                                        self.target-x = self.right-x;
+                                        root.guide-center-x = false;
+                                        root.guide-left = false;
+                                        root.guide-right = true;
+                                    } else {
+                                        self.target-x = self.raw-x;
+                                        root.guide-center-x = false;
+                                        root.guide-left = false;
+                                        root.guide-right = false;
+                                    }
+
+                                    // Magnetic Y snap (Center -> Top edge -> Bottom edge)
+                                    if (Math.abs(self.raw-y - 0.5) < self.snap-y) {
+                                        self.target-y = 0.5;
+                                        root.guide-center-y = true;
+                                        root.guide-top = false;
+                                        root.guide-bottom = false;
+                                    } else if (Math.abs(self.raw-y - self.top-y) < self.snap-y) {
+                                        self.target-y = self.top-y;
+                                        root.guide-center-y = false;
+                                        root.guide-top = true;
+                                        root.guide-bottom = false;
+                                    } else if (Math.abs(self.raw-y - self.bottom-y) < self.snap-y) {
+                                        self.target-y = self.bottom-y;
+                                        root.guide-center-y = false;
+                                        root.guide-top = false;
+                                        root.guide-bottom = true;
+                                    } else {
+                                        self.target-y = self.raw-y;
+                                        root.guide-center-y = false;
+                                        root.guide-top = false;
+                                        root.guide-bottom = false;
+                                    }
+
+                                    root.overlay-repositioned(ov.ui-index, self.target-x, self.target-y);
                                 }
                             } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
                                 root.dragging-overlay = false;
                                 root.guide-center-x = false;
                                 root.guide-center-y = false;
+                                root.guide-left = false;
+                                root.guide-right = false;
+                                root.guide-top = false;
+                                root.guide-bottom = false;
                                 root.end-edit-gesture();
                             }
                         }
                     }
 
-                    // Bottom-right corner resize handle for selected unlocked overlays
-                    if ov.selected && !ov.locked && !ov-item.inline-editing : Rectangle {
-                        x: parent.width - 12px;
-                        y: parent.height - 12px;
-                        width: 12px;
-                        height: 12px;
-                        border-radius: 3px;
-                        background: Theme.timeline-focus;
-                        border-width: 1px;
-                        border-color: Theme.canvas;
+                    // 4 Corner Resize Handles for selected unlocked overlays (1:1 center-projection scaling, 5%..500%)
+                    if ov.selected && !ov.locked && !ov-item.inline-editing : TransformHandle {
+                        x: -9px;
+                        y: -9px;
+                        box-center-x: ov-item.absolute-position.x + ov-item.width / 2;
+                        box-center-y: ov-item.absolute-position.y + ov-item.height / 2;
+                        current-scale: ov.scale;
+                        cursor: nwse-resize;
+                        drag-started => { root.begin-edit-gesture(); }
+                        scale-updated(s) => { root.overlay-scaled(ov.ui-index, s); }
+                        drag-ended => { root.end-edit-gesture(); }
+                    }
+                    if ov.selected && !ov.locked && !ov-item.inline-editing : TransformHandle {
+                        x: parent.width - 9px;
+                        y: -9px;
+                        box-center-x: ov-item.absolute-position.x + ov-item.width / 2;
+                        box-center-y: ov-item.absolute-position.y + ov-item.height / 2;
+                        current-scale: ov.scale;
+                        cursor: nesw-resize;
+                        drag-started => { root.begin-edit-gesture(); }
+                        scale-updated(s) => { root.overlay-scaled(ov.ui-index, s); }
+                        drag-ended => { root.end-edit-gesture(); }
+                    }
+                    if ov.selected && !ov.locked && !ov-item.inline-editing : TransformHandle {
+                        x: -9px;
+                        y: parent.height - 9px;
+                        box-center-x: ov-item.absolute-position.x + ov-item.width / 2;
+                        box-center-y: ov-item.absolute-position.y + ov-item.height / 2;
+                        current-scale: ov.scale;
+                        cursor: nesw-resize;
+                        drag-started => { root.begin-edit-gesture(); }
+                        scale-updated(s) => { root.overlay-scaled(ov.ui-index, s); }
+                        drag-ended => { root.end-edit-gesture(); }
+                    }
+                    if ov.selected && !ov.locked && !ov-item.inline-editing : TransformHandle {
+                        x: parent.width - 9px;
+                        y: parent.height - 9px;
+                        box-center-x: ov-item.absolute-position.x + ov-item.width / 2;
+                        box-center-y: ov-item.absolute-position.y + ov-item.height / 2;
+                        current-scale: ov.scale;
+                        cursor: nwse-resize;
+                        drag-started => { root.begin-edit-gesture(); }
+                        scale-updated(s) => { root.overlay-scaled(ov.ui-index, s); }
+                        drag-ended => { root.end-edit-gesture(); }
+                    }
 
-                        TouchArea {
-                            mouse-cursor: nwse-resize;
-                            pointer-event(ev) => {
-                                if (ev.kind == PointerEventKind.down) {
-                                    ov-item.resize-start-x = self.mouse-x;
-                                    ov-item.resize-start-scale = ov.scale;
-                                    root.begin-edit-gesture();
-                                } else if (ev.kind == PointerEventKind.move && self.pressed) {
-                                    if (preview-canvas.width > 1px) {
-                                        root.overlay-scaled(
-                                            ov.ui-index,
-                                            Math.clamp(
-                                                ov-item.resize-start-scale + ((self.mouse-x - ov-item.resize-start-x) / 140px),
-                                                0.15,
-                                                4.0
-                                            )
-                                        );
-                                    }
-                                } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
-                                    root.end-edit-gesture();
-                                }
-                            }
-                        }
+                    // Bottom rotation handle for Image/PiP overlays
+                    if ov.selected && !ov.locked && !ov-item.inline-editing && ov.kind != 0 : RotateHandle {
+                        x: parent.width / 2 - 13px;
+                        y: parent.height + 14px;
+                        box-center-x: ov-item.absolute-position.x + ov-item.width / 2;
+                        box-center-y: ov-item.absolute-position.y + ov-item.height / 2;
+                        current-rotation: ov.rotation-deg;
+                        drag-started => { root.begin-edit-gesture(); }
+                        rotation-updated(deg) => { root.overlay-rotated(ov.ui-index, deg); }
+                        drag-ended => { root.end-edit-gesture(); }
                     }
                 }
             }
 
-            // Unclipped Video Selection Bounding Box (highlights the ACTUAL video bounds, extending outside the crop frame!)
-            if root.active-mode == 2 && preview-canvas.clip-selected-active : video-selection-box := Rectangle {
-                x: preview-canvas.x + preview-canvas.vid-x;
-                y: preview-canvas.y + preview-canvas.vid-y;
-                width: preview-canvas.vid-w;
-                height: preview-canvas.vid-h;
+            // Unclipped Rotated Video Selection Bounding Box (highlights the ACTUAL rotated video bounds, 5%..500%)
+            if root.active-mode == 2 && preview-canvas.clip-selected-active : video-selection-layer := Rectangle {
+                property <length> cx: preview-canvas.x + preview-canvas.vid-x + preview-canvas.vid-w / 2;
+                property <length> cy: preview-canvas.y + preview-canvas.vid-y + preview-canvas.vid-h / 2;
+                property <length> abs-cx: self.absolute-position.x + self.cx;
+                property <length> abs-cy: self.absolute-position.y + self.cy;
+                property <length> hw: preview-canvas.vid-w / 2;
+                property <length> hh: preview-canvas.vid-h / 2;
+                property <angle> rot-a: root.editor-rotation * 1deg;
+                property <float> cos-a: Math.cos(self.rot-a);
+                property <float> sin-a: Math.sin(self.rot-a);
+
+                property <length> tl-x: self.cx - self.hw * self.cos-a + self.hh * self.sin-a;
+                property <length> tl-y: self.cy - self.hw * self.sin-a - self.hh * self.cos-a;
+                property <length> tr-x: self.cx + self.hw * self.cos-a + self.hh * self.sin-a;
+                property <length> tr-y: self.cy + self.hw * self.sin-a - self.hh * self.cos-a;
+                property <length> br-x: self.cx + self.hw * self.cos-a - self.hh * self.sin-a;
+                property <length> br-y: self.cy + self.hw * self.sin-a + self.hh * self.cos-a;
+                property <length> bl-x: self.cx - self.hw * self.cos-a - self.hh * self.sin-a;
+                property <length> bl-y: self.cy - self.hw * self.sin-a + self.hh * self.cos-a;
+
+                property <length> top-x: self.cx + self.hh * self.sin-a;
+                property <length> top-y: self.cy - self.hh * self.cos-a;
+                property <length> bot-x: self.cx - self.hh * self.sin-a;
+                property <length> bot-y: self.cy + self.hh * self.cos-a;
+                property <length> lft-x: self.cx - self.hw * self.cos-a;
+                property <length> lft-y: self.cy - self.hw * self.sin-a;
+                property <length> rgt-x: self.cx + self.hw * self.cos-a;
+                property <length> rgt-y: self.cy + self.hw * self.sin-a;
+
+                property <length> rot-handle-x: self.cx - (self.hh + 28px) * self.sin-a;
+                property <length> rot-handle-y: self.cy + (self.hh + 28px) * self.cos-a;
+
+                x: 0px;
+                y: 0px;
+                width: stage.width;
+                height: stage.height;
                 background: transparent;
-                border-width: 1.5px;
-                border-color: Theme.timeline-focus;
 
-                // Subtle 4 edge midpoint markers
-                Rectangle { x: parent.width / 2 - 4px; y: -4px; width: 8px; height: 8px; border-radius: 1.5px; background: Theme.timeline-focus; }
-                Rectangle { x: parent.width / 2 - 4px; y: parent.height - 4px; width: 8px; height: 8px; border-radius: 1.5px; background: Theme.timeline-focus; }
-                Rectangle { x: -4px; y: parent.height / 2 - 4px; width: 8px; height: 8px; border-radius: 1.5px; background: Theme.timeline-focus; }
-                Rectangle { x: parent.width - 4px; y: parent.height / 2 - 4px; width: 8px; height: 8px; border-radius: 1.5px; background: Theme.timeline-focus; }
+                // Rotated crisp selection border
+                Path {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                    viewbox-x: 0;
+                    viewbox-y: 0;
+                    viewbox-width: Math.max(1.0, parent.width / 1px);
+                    viewbox-height: Math.max(1.0, parent.height / 1px);
+                    stroke: Theme.timeline-focus;
+                    stroke-width: 1.5px;
+                    fill: transparent;
 
-                // Top-Left Corner Resize Handle
-                Rectangle {
-                    x: -5px;
-                    y: -5px;
-                    width: 10px;
-                    height: 10px;
-                    border-radius: 2px;
-                    background: Theme.accent;
-                    border-width: 1.5px;
-                    border-color: Theme.timeline-focus;
-
-                    TouchArea {
-                        property <length> anchor-x: 0px;
-                        property <length> anchor-y: 0px;
-                        mouse-cursor: nwse-resize;
-                        pointer-event(ev) => {
-                            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
-                                self.anchor-x = self.mouse-x;
-                                self.anchor-y = self.mouse-y;
-                                root.resizing-clip = true;
-                                root.begin-edit-gesture();
-                            } else if (ev.kind == PointerEventKind.move && self.pressed) {
-                                if (Math.abs(self.mouse-x - self.anchor-x) >= 1px || Math.abs(self.mouse-y - self.anchor-y) >= 1px) {
-                                    root.clip-zoom-changed(Math.clamp(
-                                        root.editor-zoom + ((-(self.mouse-x - self.anchor-x) - (self.mouse-y - self.anchor-y)) / 220px),
-                                        1.0,
-                                        4.0
-                                    ));
-                                }
-                            } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
-                                root.resizing-clip = false;
-                                root.end-edit-gesture();
-                            }
-                        }
-                    }
+                    MoveTo { x: video-selection-layer.tl-x / 1px; y: video-selection-layer.tl-y / 1px; }
+                    LineTo { x: video-selection-layer.tr-x / 1px; y: video-selection-layer.tr-y / 1px; }
+                    LineTo { x: video-selection-layer.br-x / 1px; y: video-selection-layer.br-y / 1px; }
+                    LineTo { x: video-selection-layer.bl-x / 1px; y: video-selection-layer.bl-y / 1px; }
+                    Close {}
                 }
 
-                // Top-Right Corner Resize Handle
-                Rectangle {
-                    x: parent.width - 5px;
-                    y: -5px;
-                    width: 10px;
-                    height: 10px;
-                    border-radius: 2px;
-                    background: Theme.accent;
-                    border-width: 1.5px;
-                    border-color: Theme.timeline-focus;
-
-                    TouchArea {
-                        property <length> anchor-x: 0px;
-                        property <length> anchor-y: 0px;
-                        mouse-cursor: nesw-resize;
-                        pointer-event(ev) => {
-                            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
-                                self.anchor-x = self.mouse-x;
-                                self.anchor-y = self.mouse-y;
-                                root.resizing-clip = true;
-                                root.begin-edit-gesture();
-                            } else if (ev.kind == PointerEventKind.move && self.pressed) {
-                                if (Math.abs(self.mouse-x - self.anchor-x) >= 1px || Math.abs(self.mouse-y - self.anchor-y) >= 1px) {
-                                    root.clip-zoom-changed(Math.clamp(
-                                        root.editor-zoom + (((self.mouse-x - self.anchor-x) - (self.mouse-y - self.anchor-y)) / 220px),
-                                        1.0,
-                                        4.0
-                                    ));
-                                }
-                            } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
-                                root.resizing-clip = false;
-                                root.end-edit-gesture();
-                            }
-                        }
-                    }
+                // 4 Edge Midpoint Resize Handles
+                TransformHandle {
+                    x: video-selection-layer.top-x - 9px;
+                    y: video-selection-layer.top-y - 9px;
+                    box-center-x: video-selection-layer.abs-cx;
+                    box-center-y: video-selection-layer.abs-cy;
+                    current-scale: root.editor-zoom;
+                    cursor: ns-resize;
+                    drag-started => { root.begin-edit-gesture(); }
+                    scale-updated(z) => { root.clip-zoom-changed(z); }
+                    drag-ended => { root.end-edit-gesture(); }
+                }
+                TransformHandle {
+                    x: video-selection-layer.bot-x - 9px;
+                    y: video-selection-layer.bot-y - 9px;
+                    box-center-x: video-selection-layer.abs-cx;
+                    box-center-y: video-selection-layer.abs-cy;
+                    current-scale: root.editor-zoom;
+                    cursor: ns-resize;
+                    drag-started => { root.begin-edit-gesture(); }
+                    scale-updated(z) => { root.clip-zoom-changed(z); }
+                    drag-ended => { root.end-edit-gesture(); }
+                }
+                TransformHandle {
+                    x: video-selection-layer.lft-x - 9px;
+                    y: video-selection-layer.lft-y - 9px;
+                    box-center-x: video-selection-layer.abs-cx;
+                    box-center-y: video-selection-layer.abs-cy;
+                    current-scale: root.editor-zoom;
+                    cursor: ew-resize;
+                    drag-started => { root.begin-edit-gesture(); }
+                    scale-updated(z) => { root.clip-zoom-changed(z); }
+                    drag-ended => { root.end-edit-gesture(); }
+                }
+                TransformHandle {
+                    x: video-selection-layer.rgt-x - 9px;
+                    y: video-selection-layer.rgt-y - 9px;
+                    box-center-x: video-selection-layer.abs-cx;
+                    box-center-y: video-selection-layer.abs-cy;
+                    current-scale: root.editor-zoom;
+                    cursor: ew-resize;
+                    drag-started => { root.begin-edit-gesture(); }
+                    scale-updated(z) => { root.clip-zoom-changed(z); }
+                    drag-ended => { root.end-edit-gesture(); }
                 }
 
-                // Bottom-Left Corner Resize Handle
-                Rectangle {
-                    x: -5px;
-                    y: parent.height - 5px;
-                    width: 10px;
-                    height: 10px;
-                    border-radius: 2px;
-                    background: Theme.accent;
-                    border-width: 1.5px;
-                    border-color: Theme.timeline-focus;
-
-                    TouchArea {
-                        property <length> anchor-x: 0px;
-                        property <length> anchor-y: 0px;
-                        mouse-cursor: nesw-resize;
-                        pointer-event(ev) => {
-                            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
-                                self.anchor-x = self.mouse-x;
-                                self.anchor-y = self.mouse-y;
-                                root.resizing-clip = true;
-                                root.begin-edit-gesture();
-                            } else if (ev.kind == PointerEventKind.move && self.pressed) {
-                                if (Math.abs(self.mouse-x - self.anchor-x) >= 1px || Math.abs(self.mouse-y - self.anchor-y) >= 1px) {
-                                    root.clip-zoom-changed(Math.clamp(
-                                        root.editor-zoom + ((-(self.mouse-x - self.anchor-x) + (self.mouse-y - self.anchor-y)) / 220px),
-                                        1.0,
-                                        4.0
-                                    ));
-                                }
-                            } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
-                                root.resizing-clip = false;
-                                root.end-edit-gesture();
-                            }
-                        }
-                    }
+                // 4 Corner Resize Handles
+                TransformHandle {
+                    x: video-selection-layer.tl-x - 9px;
+                    y: video-selection-layer.tl-y - 9px;
+                    box-center-x: video-selection-layer.abs-cx;
+                    box-center-y: video-selection-layer.abs-cy;
+                    current-scale: root.editor-zoom;
+                    cursor: nwse-resize;
+                    drag-started => { root.begin-edit-gesture(); }
+                    scale-updated(z) => { root.clip-zoom-changed(z); }
+                    drag-ended => { root.end-edit-gesture(); }
+                }
+                TransformHandle {
+                    x: video-selection-layer.tr-x - 9px;
+                    y: video-selection-layer.tr-y - 9px;
+                    box-center-x: video-selection-layer.abs-cx;
+                    box-center-y: video-selection-layer.abs-cy;
+                    current-scale: root.editor-zoom;
+                    cursor: nesw-resize;
+                    drag-started => { root.begin-edit-gesture(); }
+                    scale-updated(z) => { root.clip-zoom-changed(z); }
+                    drag-ended => { root.end-edit-gesture(); }
+                }
+                TransformHandle {
+                    x: video-selection-layer.bl-x - 9px;
+                    y: video-selection-layer.bl-y - 9px;
+                    box-center-x: video-selection-layer.abs-cx;
+                    box-center-y: video-selection-layer.abs-cy;
+                    current-scale: root.editor-zoom;
+                    cursor: nesw-resize;
+                    drag-started => { root.begin-edit-gesture(); }
+                    scale-updated(z) => { root.clip-zoom-changed(z); }
+                    drag-ended => { root.end-edit-gesture(); }
+                }
+                TransformHandle {
+                    x: video-selection-layer.br-x - 9px;
+                    y: video-selection-layer.br-y - 9px;
+                    box-center-x: video-selection-layer.abs-cx;
+                    box-center-y: video-selection-layer.abs-cy;
+                    current-scale: root.editor-zoom;
+                    cursor: nwse-resize;
+                    drag-started => { root.begin-edit-gesture(); }
+                    scale-updated(z) => { root.clip-zoom-changed(z); }
+                    drag-ended => { root.end-edit-gesture(); }
                 }
 
-                // Bottom-Right Corner Resize Handle
-                Rectangle {
-                    x: parent.width - 5px;
-                    y: parent.height - 5px;
-                    width: 10px;
-                    height: 10px;
-                    border-radius: 2px;
-                    background: Theme.accent;
-                    border-width: 1.5px;
-                    border-color: Theme.timeline-focus;
-
-                    TouchArea {
-                        property <length> anchor-x: 0px;
-                        property <length> anchor-y: 0px;
-                        mouse-cursor: nwse-resize;
-                        pointer-event(ev) => {
-                            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
-                                self.anchor-x = self.mouse-x;
-                                self.anchor-y = self.mouse-y;
-                                root.resizing-clip = true;
-                                root.begin-edit-gesture();
-                            } else if (ev.kind == PointerEventKind.move && self.pressed) {
-                                if (Math.abs(self.mouse-x - self.anchor-x) >= 1px || Math.abs(self.mouse-y - self.anchor-y) >= 1px) {
-                                    root.clip-zoom-changed(Math.clamp(
-                                        root.editor-zoom + (((self.mouse-x - self.anchor-x) + (self.mouse-y - self.anchor-y)) / 220px),
-                                        1.0,
-                                        4.0
-                                    ));
-                                }
-                            } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
-                                root.resizing-clip = false;
-                                root.end-edit-gesture();
-                            }
-                        }
-                    }
+                // Bottom Circular Rotation Handle (Canva-style, double-click resets to 0°)
+                RotateHandle {
+                    x: Math.clamp(video-selection-layer.rot-handle-x - 13px, 4px, stage.width - 30px);
+                    y: Math.clamp(video-selection-layer.rot-handle-y - 13px, 4px, stage.height - 30px);
+                    box-center-x: video-selection-layer.abs-cx;
+                    box-center-y: video-selection-layer.abs-cy;
+                    current-rotation: root.editor-rotation;
+                    drag-started => { root.begin-edit-gesture(); }
+                    rotation-updated(deg) => { root.clip-rotation-changed(deg); }
+                    drag-ended => { root.end-edit-gesture(); }
                 }
             }
 
@@ -838,9 +1177,9 @@ export component Viewport inherits Rectangle {
             background: Theme.border-subtle;
         }
 
-        // Edit Mode Player Bar (seamless Theme.code-bg, compact 28px height)
+        // Edit Mode Player Bar (seamless Theme.code-bg, balanced 36px height with breathing room)
         if root.active-mode == 2 : Rectangle {
-            height: 28px;
+            height: 36px;
             min-width: 0px;
             background: Theme.code-bg;
 

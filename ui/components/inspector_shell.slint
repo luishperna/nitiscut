@@ -27,6 +27,9 @@ export component InspectorShell inherits Rectangle {
     in property <float> clip-speed-value: 1.0;
     in property <string> clip-zoom-label: "1.00x";
     in property <float> clip-zoom-value: 1.0;
+    in property <float> clip-pan-x: 0.0;
+    in property <float> clip-pan-y: 0.0;
+    in property <float> clip-rotation-deg: 0.0;
     in property <bool> clip-aspect-vertical: false;
     in property <bool> clip-muted: false;
     in property <float> clip-volume-value: 1.0;
@@ -40,6 +43,10 @@ export component InspectorShell inherits Rectangle {
     in property <string> selected-overlay-font-size-label: "48px";
     in property <string> selected-overlay-duration-label: "3.0s";
     in property <string> selected-overlay-scale-label: "100%";
+    in property <float> selected-overlay-scale-value: 1.0;
+    in property <float> selected-overlay-x-norm: 0.5;
+    in property <float> selected-overlay-y-norm: 0.5;
+    in property <float> selected-overlay-rotation-deg: 0.0;
     in property <string> selected-overlay-pos-label: "50% · 50%";
 
     // Contextual Audio Clip Inspector bindings (RF08, RF10)
@@ -70,6 +77,9 @@ export component InspectorShell inherits Rectangle {
     callback set-clip-aspect-vertical(bool);
     callback adjust-clip-zoom(int);
     callback set-clip-zoom(float);
+    callback set-clip-pan(float, float);
+    callback set-clip-rotation(float);
+    callback reset-clip-transform();
     callback toggle-clip-muted();
     callback adjust-clip-volume(int);
     callback set-clip-volume(float);
@@ -80,6 +90,10 @@ export component InspectorShell inherits Rectangle {
     callback adjust-overlay-font-size(int);
     callback adjust-overlay-duration(int);
     callback adjust-overlay-scale(int);
+    callback set-overlay-scale(float);
+    callback set-overlay-position(float, float);
+    callback set-overlay-rotation(float);
+    callback reset-overlay-transform();
     callback delete-selected-overlay();
     callback begin-edit-gesture();
     callback end-edit-gesture();
@@ -217,6 +231,9 @@ export component InspectorShell inherits Rectangle {
                         speed-value: root.clip-speed-value;
                         zoom-label: root.clip-zoom-label;
                         zoom-value: root.clip-zoom-value;
+                        pan-x: root.clip-pan-x;
+                        pan-y: root.clip-pan-y;
+                        rotation-deg: root.clip-rotation-deg;
                         aspect-is-vertical: root.clip-aspect-vertical;
                         clip-muted: root.clip-muted;
                         volume-value: root.clip-volume-value;
@@ -229,6 +246,10 @@ export component InspectorShell inherits Rectangle {
                         selected-overlay-font-size-label: root.selected-overlay-font-size-label;
                         selected-overlay-duration-label: root.selected-overlay-duration-label;
                         selected-overlay-scale-label: root.selected-overlay-scale-label;
+                        selected-overlay-scale-value: root.selected-overlay-scale-value;
+                        selected-overlay-x-norm: root.selected-overlay-x-norm;
+                        selected-overlay-y-norm: root.selected-overlay-y-norm;
+                        selected-overlay-rotation-deg: root.selected-overlay-rotation-deg;
                         selected-overlay-pos-label: root.selected-overlay-pos-label;
 
                         has-selected-audio: root.has-selected-audio;
@@ -249,6 +270,9 @@ export component InspectorShell inherits Rectangle {
                         set-aspect-vertical(v) => { root.set-clip-aspect-vertical(v); }
                         adjust-zoom(d) => { root.adjust-clip-zoom(d); }
                         set-zoom(z) => { root.set-clip-zoom(z); }
+                        set-pan(px, py) => { root.set-clip-pan(px, py); }
+                        set-rotation(deg) => { root.set-clip-rotation(deg); }
+                        reset-clip-transform => { root.reset-clip-transform(); }
                         toggle-clip-muted => { root.toggle-clip-muted(); }
                         adjust-volume(d) => { root.adjust-clip-volume(d); }
                         set-volume(v) => { root.set-clip-volume(v); }
@@ -259,6 +283,10 @@ export component InspectorShell inherits Rectangle {
                         adjust-overlay-font-size(d) => { root.adjust-overlay-font-size(d); }
                         adjust-overlay-duration(d) => { root.adjust-overlay-duration(d); }
                         adjust-overlay-scale(d) => { root.adjust-overlay-scale(d); }
+                        set-overlay-scale(s) => { root.set-overlay-scale(s); }
+                        set-overlay-position(x, y) => { root.set-overlay-position(x, y); }
+                        set-overlay-rotation(deg) => { root.set-overlay-rotation(deg); }
+                        reset-overlay-transform => { root.reset-overlay-transform(); }
                         delete-selected-overlay => { root.delete-selected-overlay(); }
                         begin-edit-gesture => { root.begin-edit-gesture(); }
                         end-edit-gesture => { root.end-edit-gesture(); }

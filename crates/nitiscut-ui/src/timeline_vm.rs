@@ -72,6 +72,8 @@ pub struct ViewportOverlayDto {
     pub y_norm: f32,
     /// Relative scale factor.
     pub scale: f32,
+    /// Clockwise rotation in degrees (`-180.0..=180.0`).
+    pub rotation_deg: f32,
     /// Whether this overlay is currently selected.
     pub selected: bool,
     /// Whether this overlay's layer is visible.
@@ -85,6 +87,14 @@ pub struct ViewportOverlayDto {
 pub struct AudioClipDto {
     /// Zero-based index on the dedicated audio track.
     pub index: i32,
+    /// Source media path for waveform lookup.
+    pub source_path: std::path::PathBuf,
+    /// Trim start offset inside the source audio (ms).
+    pub source_start_ms: u64,
+    /// Active duration of this audio clip segment (ms).
+    pub duration_ms: u64,
+    /// Gain multiplier (`0.0..=2.0`) for visual waveform scaling.
+    pub volume: f32,
     /// Display filename/label.
     pub label: String,
     /// Formatted duration.
@@ -247,6 +257,7 @@ pub fn build_timeline_snapshot(session: &EditorSession) -> TimelineSnapshot {
                 x_norm: item.position.x_norm(),
                 y_norm: item.position.y_norm(),
                 scale: item.position.scale(),
+                rotation_deg: item.position.rotation_deg(),
                 selected: is_selected,
                 visible: layer.visible,
                 locked: layer.locked,
@@ -272,6 +283,10 @@ pub fn build_timeline_snapshot(session: &EditorSession) -> TimelineSnapshot {
 
             AudioClipDto {
                 index: idx as i32,
+                source_path: clip.source_path.clone(),
+                source_start_ms: clip.source_start_ms,
+                duration_ms: clip.duration_ms(),
+                volume: clip.volume.value(),
                 label,
                 duration_label: format_whole_seconds(clip.duration_ms()),
                 is_voiceover: clip.is_voiceover,

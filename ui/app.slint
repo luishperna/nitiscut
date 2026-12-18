@@ -99,6 +99,7 @@ export component MainWindow inherits Window {
     in-out property <float> clip-zoom-value: 1.0;
     in-out property <float> clip-pan-x: 0.0;
     in-out property <float> clip-pan-y: 0.0;
+    in-out property <float> clip-rotation-deg: 0.0;
     in-out property <bool> clip-aspect-vertical: false;
     in-out property <bool> clip-muted: false;
     in-out property <float> clip-volume-value: 1.0;
@@ -110,6 +111,10 @@ export component MainWindow inherits Window {
     in-out property <string> selected-overlay-font-size-label: "48px";
     in-out property <string> selected-overlay-duration-label: "3.0s";
     in-out property <string> selected-overlay-scale-label: "100%";
+    in-out property <float> selected-overlay-scale-value: 1.0;
+    in-out property <float> selected-overlay-x-norm: 0.5;
+    in-out property <float> selected-overlay-y-norm: 0.5;
+    in-out property <float> selected-overlay-rotation-deg: 0.0;
     in-out property <string> selected-overlay-pos-label: "50% · 50%";
     in-out property <bool> has-selected-audio: false;
     in-out property <string> selected-audio-label: "";
@@ -195,12 +200,17 @@ export component MainWindow inherits Window {
     callback overlay-trim-end(int, float);
     callback overlay-repositioned(int, float, float);
     callback overlay-scaled(int, float);
+    callback overlay-rotated(int, float);
     callback overlay-text-edited(int, string);
     callback clip-pan-adjusted(float, float);
     callback overlay-text-changed(string);
     callback adjust-overlay-font-size(int);
     callback adjust-overlay-duration(int);
     callback adjust-overlay-scale(int);
+    callback set-overlay-scale(float);
+    callback set-overlay-position(float, float);
+    callback set-overlay-rotation(float);
+    callback reset-overlay-transform();
     callback delete-selected-overlay();
     callback toggle-base-visible();
     callback toggle-base-locked();
@@ -222,6 +232,9 @@ export component MainWindow inherits Window {
     callback set-clip-aspect-vertical(bool);
     callback adjust-clip-zoom(int);
     callback set-clip-zoom(float);
+    callback set-clip-pan(float, float);
+    callback set-clip-rotation(float);
+    callback reset-clip-transform();
     callback toggle-clip-muted();
     callback adjust-clip-volume(int);
     callback set-clip-volume(float);
@@ -486,6 +499,7 @@ export component MainWindow inherits Window {
                             editor-zoom: root.clip-zoom-value;
                             editor-pan-x: root.clip-pan-x;
                             editor-pan-y: root.clip-pan-y;
+                            editor-rotation: root.clip-rotation-deg;
                             ctrl-held: root.ctrl-held;
                             editor-frame: root.editor-frame;
                             editor-clip-label: root.editor-clip-label;
@@ -514,9 +528,11 @@ export component MainWindow inherits Window {
                             clear-overlay-selection => { root.clear-selection(); }
                             clip-pan-adjusted(dx, dy) => { root.clip-pan-adjusted(dx, dy); }
                             clip-zoom-changed(z) => { root.set-clip-zoom(z); }
+                            clip-rotation-changed(deg) => { root.set-clip-rotation(deg); }
                             overlay-clicked(idx) => { root.overlay-clicked(idx); }
                             overlay-repositioned(idx, x, y) => { root.overlay-repositioned(idx, x, y); }
                             overlay-scaled(idx, s) => { root.overlay-scaled(idx, s); }
+                            overlay-rotated(idx, deg) => { root.overlay-rotated(idx, deg); }
                             overlay-text-edited(idx, t) => { root.overlay-text-edited(idx, t); }
                             begin-edit-gesture => { root.begin-edit-gesture(); }
                             end-edit-gesture => { root.end-edit-gesture(); }
@@ -566,7 +582,10 @@ export component MainWindow inherits Window {
                             has-clips: root.base-clips.length > 0 || root.audio-clips.length > 0;
                             is-recording: root.is-recording;
                             has-selection: root.selected-count > 0 || root.has-selected-overlay || root.has-selected-audio;
-                            is-batch: root.selected-count > 1;
+                            is-batch: root.base-clips.length > 0
+                                && root.selected-count == root.base-clips.length
+                                && !root.has-selected-overlay
+                                && !root.has-selected-audio;
                             can-merge: root.selected-count >= 2 && !root.is-recording && !root.is-merging;
                             can-undo: root.can-undo;
                             can-redo: root.can-redo;
@@ -660,6 +679,9 @@ export component MainWindow inherits Window {
                     clip-speed-value: root.clip-speed-value;
                     clip-zoom-label: root.clip-zoom-label;
                     clip-zoom-value: root.clip-zoom-value;
+                    clip-pan-x: root.clip-pan-x;
+                    clip-pan-y: root.clip-pan-y;
+                    clip-rotation-deg: root.clip-rotation-deg;
                     clip-aspect-vertical: root.clip-aspect-vertical;
                     clip-muted: root.clip-muted;
                     clip-volume-value: root.clip-volume-value;
@@ -672,6 +694,10 @@ export component MainWindow inherits Window {
                     selected-overlay-font-size-label: root.selected-overlay-font-size-label;
                     selected-overlay-duration-label: root.selected-overlay-duration-label;
                     selected-overlay-scale-label: root.selected-overlay-scale-label;
+                    selected-overlay-scale-value: root.selected-overlay-scale-value;
+                    selected-overlay-x-norm: root.selected-overlay-x-norm;
+                    selected-overlay-y-norm: root.selected-overlay-y-norm;
+                    selected-overlay-rotation-deg: root.selected-overlay-rotation-deg;
                     selected-overlay-pos-label: root.selected-overlay-pos-label;
 
                     has-selected-audio: root.has-selected-audio;
@@ -699,6 +725,9 @@ export component MainWindow inherits Window {
                     set-clip-aspect-vertical(v) => { root.set-clip-aspect-vertical(v); }
                     adjust-clip-zoom(d) => { root.adjust-clip-zoom(d); }
                     set-clip-zoom(z) => { root.set-clip-zoom(z); }
+                    set-clip-pan(px, py) => { root.set-clip-pan(px, py); }
+                    set-clip-rotation(deg) => { root.set-clip-rotation(deg); }
+                    reset-clip-transform => { root.reset-clip-transform(); }
                     toggle-clip-muted => { root.toggle-clip-muted(); }
                     adjust-clip-volume(d) => { root.adjust-clip-volume(d); }
                     set-clip-volume(v) => { root.set-clip-volume(v); }
@@ -709,6 +738,10 @@ export component MainWindow inherits Window {
                     adjust-overlay-font-size(d) => { root.adjust-overlay-font-size(d); }
                     adjust-overlay-duration(d) => { root.adjust-overlay-duration(d); }
                     adjust-overlay-scale(d) => { root.adjust-overlay-scale(d); }
+                    set-overlay-scale(s) => { root.set-overlay-scale(s); }
+                    set-overlay-position(x, y) => { root.set-overlay-position(x, y); }
+                    set-overlay-rotation(deg) => { root.set-overlay-rotation(deg); }
+                    reset-overlay-transform => { root.reset-overlay-transform(); }
                     delete-selected-overlay => { root.delete-selected-overlay(); }
                     begin-edit-gesture => { root.begin-edit-gesture(); }
                     end-edit-gesture => { root.end-edit-gesture(); }

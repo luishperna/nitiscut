@@ -10,6 +10,9 @@ export component ClipInspectorContent inherits VerticalLayout {
     in property <float> speed-value: 1.0;
     in property <string> zoom-label: "1.00x";
     in property <float> zoom-value: 1.0;
+    in property <float> pan-x: 0.0;
+    in property <float> pan-y: 0.0;
+    in property <float> rotation-deg: 0.0;
     in property <bool> aspect-is-vertical: false;
     in property <bool> clip-muted: false;
     in property <float> volume-value: 1.0;
@@ -23,6 +26,10 @@ export component ClipInspectorContent inherits VerticalLayout {
     in property <string> selected-overlay-font-size-label: "48px";
     in property <string> selected-overlay-duration-label: "3.0s";
     in property <string> selected-overlay-scale-label: "100%";
+    in property <float> selected-overlay-scale-value: 1.0;
+    in property <float> selected-overlay-x-norm: 0.5;
+    in property <float> selected-overlay-y-norm: 0.5;
+    in property <float> selected-overlay-rotation-deg: 0.0;
     in property <string> selected-overlay-pos-label: "50% · 50%";
 
     // Contextual Audio Clip Inspector (RF08, RF10)
@@ -45,6 +52,9 @@ export component ClipInspectorContent inherits VerticalLayout {
     callback set-aspect-vertical(bool);
     callback adjust-zoom(int);
     callback set-zoom(float);
+    callback set-pan(float, float);
+    callback set-rotation(float);
+    callback reset-clip-transform();
     callback toggle-clip-muted();
     callback adjust-volume(int);
     callback set-volume(float);
@@ -55,6 +65,10 @@ export component ClipInspectorContent inherits VerticalLayout {
     callback adjust-overlay-font-size(int);
     callback adjust-overlay-duration(int);
     callback adjust-overlay-scale(int);
+    callback set-overlay-scale(float);
+    callback set-overlay-position(float, float);
+    callback set-overlay-rotation(float);
+    callback reset-overlay-transform();
     callback delete-selected-overlay();
     callback begin-edit-gesture();
     callback end-edit-gesture();
@@ -661,11 +675,39 @@ export component ClipInspectorContent inherits VerticalLayout {
                 padding: Theme.spacing-md;
                 spacing: Theme.spacing-sm;
 
-                Text {
-                    text: "Tempo & Escala";
-                    color: Theme.ink;
-                    font-size: 12px;
-                    font-weight: 600;
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "Transformação & Tempo";
+                        color: Theme.ink;
+                        font-size: 12px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        height: 20px;
+                        border-radius: Theme.radius-sm;
+                        background: ov-rst-ta.has-hover ? Theme.surface-hover : Theme.surface;
+                        border-width: Theme.border-width;
+                        border-color: Theme.border-strong;
+
+                        HorizontalLayout {
+                            padding-left: 7px;
+                            padding-right: 7px;
+                            Text {
+                                text: "Resetar";
+                                color: Theme.ink-muted;
+                                font-size: 10px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        ov-rst-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.reset-overlay-transform(); }
+                        }
+                    }
                 }
 
                 HorizontalLayout {
@@ -710,10 +752,103 @@ export component ClipInspectorContent inherits VerticalLayout {
                     }
                 }
 
+                // Overlay Scale slider (5% .. 500%) + steppers
                 HorizontalLayout {
                     alignment: space-between;
                     Text {
                         text: "Escala";
+                        color: Theme.ink-muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        min-width: 52px;
+                        height: 22px;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.code-bg;
+                        border-width: Theme.border-width;
+                        border-color: Theme.border-subtle;
+                        Text { text: root.selected-overlay-scale-label; color: Theme.ink; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.spacing-xs;
+                    alignment: stretch;
+
+                    Rectangle {
+                        width: 24px;
+                        height: 24px;
+                        border-radius: Theme.radius-sm;
+                        background: sc-dec.has-hover ? Theme.surface-hover : Theme.surface-active;
+                        border-width: Theme.border-width;
+                        border-color: Theme.border-strong;
+                        Image { width: 12px; height: 12px; source: @image-url("../icons/minus.svg"); image-fit: contain; colorize: Theme.ink; }
+                        sc-dec := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-overlay-scale(-1); } }
+                    }
+
+                    ov-scale-track := Rectangle {
+                        horizontal-stretch: 1;
+                        height: 24px;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.code-bg;
+                        border-width: Theme.border-width;
+                        border-color: ov-scale-ta.has-hover || ov-scale-ta.pressed ? Theme.timeline-focus : Theme.border-subtle;
+                        clip: true;
+
+                        property <float> norm: Math.clamp((root.selected-overlay-scale-value - 0.05) / 4.95, 0.0, 1.0);
+
+                        Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            height: parent.height;
+                            width: parent.width * parent.norm;
+                            background: Theme.timeline-focus;
+                            opacity: 0.28;
+                        }
+
+                        Rectangle {
+                            x: Math.clamp(parent.width * parent.norm - 3px, 2px, parent.width - 8px);
+                            y: 4px;
+                            width: 6px;
+                            height: parent.height - 8px;
+                            border-radius: 3px;
+                            background: Theme.timeline-focus;
+                        }
+
+                        ov-scale-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            pointer-event(ev) => {
+                                if (ev.kind == PointerEventKind.down) { root.begin-edit-gesture(); }
+                                if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
+                                    if (ov-scale-track.width > 1px) {
+                                        root.set-overlay-scale(
+                                            Math.round((0.05 + Math.clamp(self.mouse-x / ov-scale-track.width, 0.0, 1.0) * 4.95) * 100.0) / 100.0
+                                        );
+                                    }
+                                }
+                                if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) { root.end-edit-gesture(); }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        width: 24px;
+                        height: 24px;
+                        border-radius: Theme.radius-sm;
+                        background: sc-inc.has-hover ? Theme.surface-hover : Theme.surface-active;
+                        border-width: Theme.border-width;
+                        border-color: Theme.border-strong;
+                        Image { width: 12px; height: 12px; source: @image-url("../icons/plus.svg"); image-fit: contain; colorize: Theme.ink; }
+                        sc-inc := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-overlay-scale(1); } }
+                    }
+                }
+
+                // Overlay Position X / Y steppers
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "Posição X";
                         color: Theme.ink-muted;
                         font-size: 11px;
                         vertical-alignment: center;
@@ -724,11 +859,11 @@ export component ClipInspectorContent inherits VerticalLayout {
                             width: 24px;
                             height: 24px;
                             border-radius: Theme.radius-sm;
-                            background: sc-dec.has-hover ? Theme.surface-hover : Theme.surface-active;
+                            background: ov-x-dec.has-hover ? Theme.surface-hover : Theme.surface-active;
                             border-width: Theme.border-width;
                             border-color: Theme.border-strong;
                             Image { width: 12px; height: 12px; source: @image-url("../icons/minus.svg"); image-fit: contain; colorize: Theme.ink; }
-                            sc-dec := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-overlay-scale(-1); } }
+                            ov-x-dec := TouchArea { mouse-cursor: pointer; clicked => { root.set-overlay-position(Math.clamp(root.selected-overlay-x-norm - 0.02, 0.0, 1.0), root.selected-overlay-y-norm); } }
                         }
                         Rectangle {
                             min-width: 56px;
@@ -737,17 +872,17 @@ export component ClipInspectorContent inherits VerticalLayout {
                             background: Theme.code-bg;
                             border-width: Theme.border-width;
                             border-color: Theme.border-subtle;
-                            Text { text: root.selected-overlay-scale-label; color: Theme.ink; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                            Text { text: Math.round(root.selected-overlay-x-norm * 100) + "%"; color: Theme.ink; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
                         }
                         Rectangle {
                             width: 24px;
                             height: 24px;
                             border-radius: Theme.radius-sm;
-                            background: sc-inc.has-hover ? Theme.surface-hover : Theme.surface-active;
+                            background: ov-x-inc.has-hover ? Theme.surface-hover : Theme.surface-active;
                             border-width: Theme.border-width;
                             border-color: Theme.border-strong;
                             Image { width: 12px; height: 12px; source: @image-url("../icons/plus.svg"); image-fit: contain; colorize: Theme.ink; }
-                            sc-inc := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-overlay-scale(1); } }
+                            ov-x-inc := TouchArea { mouse-cursor: pointer; clicked => { root.set-overlay-position(Math.clamp(root.selected-overlay-x-norm + 0.02, 0.0, 1.0), root.selected-overlay-y-norm); } }
                         }
                     }
                 }
@@ -755,16 +890,139 @@ export component ClipInspectorContent inherits VerticalLayout {
                 HorizontalLayout {
                     alignment: space-between;
                     Text {
-                        text: "Posição (arraste no vídeo)";
-                        color: Theme.ink-subtle;
-                        font-size: 10px;
+                        text: "Posição Y";
+                        color: Theme.ink-muted;
+                        font-size: 11px;
                         vertical-alignment: center;
                     }
-                    Text {
-                        text: root.selected-overlay-pos-label;
-                        color: Theme.ink-muted;
-                        font-size: 10px;
-                        vertical-alignment: center;
+                    HorizontalLayout {
+                        spacing: Theme.spacing-xs;
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: ov-y-dec.has-hover ? Theme.surface-hover : Theme.surface-active;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-strong;
+                            Image { width: 12px; height: 12px; source: @image-url("../icons/minus.svg"); image-fit: contain; colorize: Theme.ink; }
+                            ov-y-dec := TouchArea { mouse-cursor: pointer; clicked => { root.set-overlay-position(root.selected-overlay-x-norm, Math.clamp(root.selected-overlay-y-norm - 0.02, 0.0, 1.0)); } }
+                        }
+                        Rectangle {
+                            min-width: 56px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.code-bg;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-subtle;
+                            Text { text: Math.round(root.selected-overlay-y-norm * 100) + "%"; color: Theme.ink; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: ov-y-inc.has-hover ? Theme.surface-hover : Theme.surface-active;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-strong;
+                            Image { width: 12px; height: 12px; source: @image-url("../icons/plus.svg"); image-fit: contain; colorize: Theme.ink; }
+                            ov-y-inc := TouchArea { mouse-cursor: pointer; clicked => { root.set-overlay-position(root.selected-overlay-x-norm, Math.clamp(root.selected-overlay-y-norm + 0.02, 0.0, 1.0)); } }
+                        }
+                    }
+                }
+
+                // Overlay Rotation (-180° .. +180°, for Image & PiP overlays)
+                if root.selected-overlay-kind != 0 : VerticalLayout {
+                    spacing: Theme.spacing-xs;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text {
+                            text: "Rotação";
+                            color: Theme.ink-muted;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            min-width: 52px;
+                            height: 22px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.code-bg;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-subtle;
+                            Text { text: Math.round(root.selected-overlay-rotation-deg) + "°"; color: Theme.ink; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.spacing-xs;
+                        alignment: stretch;
+
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: ov-rot-dec.has-hover ? Theme.surface-hover : Theme.surface-active;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-strong;
+                            Image { width: 12px; height: 12px; source: @image-url("../icons/minus.svg"); image-fit: contain; colorize: Theme.ink; }
+                            ov-rot-dec := TouchArea { mouse-cursor: pointer; clicked => { root.set-overlay-rotation(root.selected-overlay-rotation-deg - 5.0); } }
+                        }
+
+                        ov-rot-track := Rectangle {
+                            horizontal-stretch: 1;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.code-bg;
+                            border-width: Theme.border-width;
+                            border-color: ov-rot-ta.has-hover || ov-rot-ta.pressed ? Theme.timeline-focus : Theme.border-subtle;
+                            clip: true;
+
+                            property <float> norm: Math.clamp((root.selected-overlay-rotation-deg + 180.0) / 360.0, 0.0, 1.0);
+
+                            Rectangle {
+                                x: 0px;
+                                y: 0px;
+                                height: parent.height;
+                                width: parent.width * parent.norm;
+                                background: Theme.timeline-focus;
+                                opacity: 0.28;
+                            }
+
+                            Rectangle {
+                                x: Math.clamp(parent.width * parent.norm - 3px, 2px, parent.width - 8px);
+                                y: 4px;
+                                width: 6px;
+                                height: parent.height - 8px;
+                                border-radius: 3px;
+                                background: Theme.timeline-focus;
+                            }
+
+                            ov-rot-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                double-clicked => { root.set-overlay-rotation(0.0); }
+                                pointer-event(ev) => {
+                                    if (ev.kind == PointerEventKind.down) { root.begin-edit-gesture(); }
+                                    if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
+                                        if (ov-rot-track.width > 1px) {
+                                            root.set-overlay-rotation(
+                                                Math.round(-180.0 + Math.clamp(self.mouse-x / ov-rot-track.width, 0.0, 1.0) * 360.0)
+                                            );
+                                        }
+                                    }
+                                    if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) { root.end-edit-gesture(); }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: ov-rot-inc.has-hover ? Theme.surface-hover : Theme.surface-active;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-strong;
+                            Image { width: 12px; height: 12px; source: @image-url("../icons/plus.svg"); image-fit: contain; colorize: Theme.ink; }
+                            ov-rot-inc := TouchArea { mouse-cursor: pointer; clicked => { root.set-overlay-rotation(root.selected-overlay-rotation-deg + 5.0); } }
+                        }
                     }
                 }
             }
@@ -985,21 +1243,38 @@ export component ClipInspectorContent inherits VerticalLayout {
                 padding: Theme.spacing-md;
                 spacing: Theme.spacing-sm;
 
-                Text {
-                    text: "Zoom & Enquadramento";
-                    color: Theme.ink;
-                    font-size: 12px;
-                    font-weight: 600;
-                }
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "Transformação";
+                        color: Theme.ink;
+                        font-size: 12px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        height: 20px;
+                        border-radius: Theme.radius-sm;
+                        background: clip-rst-ta.has-hover ? Theme.surface-hover : Theme.surface;
+                        border-width: Theme.border-width;
+                        border-color: Theme.border-strong;
 
-                SelectDropdown {
-                    options: [
-                        { label: "16:9", detail: "Horizontal" },
-                        { label: "9:16", detail: "Vertical" },
-                    ];
-                    selected-index: root.aspect-is-vertical ? 1 : 0;
-                    selected(idx) => {
-                        root.set-aspect-vertical(idx == 1);
+                        HorizontalLayout {
+                            padding-left: 7px;
+                            padding-right: 7px;
+                            Text {
+                                text: "Resetar";
+                                color: Theme.ink-muted;
+                                font-size: 10px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        clip-rst-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.reset-clip-transform(); }
+                        }
                     }
                 }
 
@@ -1022,7 +1297,7 @@ export component ClipInspectorContent inherits VerticalLayout {
                     }
                 }
 
-                // Interactive zoom slider (1.0x .. 4.0x) + fine step buttons
+                // Interactive zoom slider (0.05x .. 5.0x) + fine step buttons
                 HorizontalLayout {
                     spacing: Theme.spacing-xs;
                     alignment: stretch;
@@ -1047,7 +1322,7 @@ export component ClipInspectorContent inherits VerticalLayout {
                         border-color: zoom-slider-ta.has-hover || zoom-slider-ta.pressed ? Theme.timeline-focus : Theme.border-subtle;
                         clip: true;
 
-                        property <float> norm: Math.clamp((root.zoom-value - 1.0) / 3.0, 0.0, 1.0);
+                        property <float> norm: Math.clamp((root.zoom-value - 0.05) / 4.95, 0.0, 1.0);
 
                         Rectangle {
                             x: 0px;
@@ -1076,7 +1351,7 @@ export component ClipInspectorContent inherits VerticalLayout {
                                 if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
                                     if (zoom-track.width > 1px) {
                                         root.set-zoom(
-                                            Math.round((1.0 + Math.clamp(self.mouse-x / zoom-track.width, 0.0, 1.0) * 3.0) * 20.0) / 20.0
+                                            Math.round((0.05 + Math.clamp(self.mouse-x / zoom-track.width, 0.0, 1.0) * 4.95) * 100.0) / 100.0
                                         );
                                     }
                                 }
@@ -1096,6 +1371,184 @@ export component ClipInspectorContent inherits VerticalLayout {
                         border-color: Theme.border-strong;
                         Image { width: 12px; height: 12px; source: @image-url("../icons/plus.svg"); image-fit: contain; colorize: Theme.ink; }
                         z-inc := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-zoom(1); } }
+                    }
+                }
+
+                // Position X & Y steppers
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "Posição X";
+                        color: Theme.ink-muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.spacing-xs;
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: px-dec.has-hover ? Theme.surface-hover : Theme.surface-active;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-strong;
+                            Image { width: 12px; height: 12px; source: @image-url("../icons/minus.svg"); image-fit: contain; colorize: Theme.ink; }
+                            px-dec := TouchArea { mouse-cursor: pointer; clicked => { root.set-pan(Math.clamp(root.pan-x - 0.02, -1.0, 1.0), root.pan-y); } }
+                        }
+                        Rectangle {
+                            min-width: 56px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.code-bg;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-subtle;
+                            Text { text: Math.round(root.pan-x * 100) + "%"; color: Theme.ink; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: px-inc.has-hover ? Theme.surface-hover : Theme.surface-active;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-strong;
+                            Image { width: 12px; height: 12px; source: @image-url("../icons/plus.svg"); image-fit: contain; colorize: Theme.ink; }
+                            px-inc := TouchArea { mouse-cursor: pointer; clicked => { root.set-pan(Math.clamp(root.pan-x + 0.02, -1.0, 1.0), root.pan-y); } }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "Posição Y";
+                        color: Theme.ink-muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.spacing-xs;
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: py-dec.has-hover ? Theme.surface-hover : Theme.surface-active;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-strong;
+                            Image { width: 12px; height: 12px; source: @image-url("../icons/minus.svg"); image-fit: contain; colorize: Theme.ink; }
+                            py-dec := TouchArea { mouse-cursor: pointer; clicked => { root.set-pan(root.pan-x, Math.clamp(root.pan-y - 0.02, -1.0, 1.0)); } }
+                        }
+                        Rectangle {
+                            min-width: 56px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.code-bg;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-subtle;
+                            Text { text: Math.round(root.pan-y * 100) + "%"; color: Theme.ink; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: py-inc.has-hover ? Theme.surface-hover : Theme.surface-active;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-strong;
+                            Image { width: 12px; height: 12px; source: @image-url("../icons/plus.svg"); image-fit: contain; colorize: Theme.ink; }
+                            py-inc := TouchArea { mouse-cursor: pointer; clicked => { root.set-pan(root.pan-x, Math.clamp(root.pan-y + 0.02, -1.0, 1.0)); } }
+                        }
+                    }
+                }
+
+                // Clip Rotation (-180° .. +180°) slider + steppers (double-click track resets to 0°)
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: "Rotação";
+                        color: Theme.ink-muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        min-width: 52px;
+                        height: 22px;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.code-bg;
+                        border-width: Theme.border-width;
+                        border-color: Theme.border-subtle;
+                        Text { text: Math.round(root.rotation-deg) + "°"; color: Theme.ink; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.spacing-xs;
+                    alignment: stretch;
+
+                    Rectangle {
+                        width: 24px;
+                        height: 24px;
+                        border-radius: Theme.radius-sm;
+                        background: rot-dec.has-hover ? Theme.surface-hover : Theme.surface-active;
+                        border-width: Theme.border-width;
+                        border-color: Theme.border-strong;
+                        Image { width: 12px; height: 12px; source: @image-url("../icons/minus.svg"); image-fit: contain; colorize: Theme.ink; }
+                        rot-dec := TouchArea { mouse-cursor: pointer; clicked => { root.set-rotation(root.rotation-deg - 5.0); } }
+                    }
+
+                    rot-track := Rectangle {
+                        horizontal-stretch: 1;
+                        height: 24px;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.code-bg;
+                        border-width: Theme.border-width;
+                        border-color: rot-slider-ta.has-hover || rot-slider-ta.pressed ? Theme.timeline-focus : Theme.border-subtle;
+                        clip: true;
+
+                        property <float> norm: Math.clamp((root.rotation-deg + 180.0) / 360.0, 0.0, 1.0);
+
+                        Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            height: parent.height;
+                            width: parent.width * parent.norm;
+                            background: Theme.timeline-focus;
+                            opacity: 0.28;
+                        }
+
+                        Rectangle {
+                            x: Math.clamp(parent.width * parent.norm - 3px, 2px, parent.width - 8px);
+                            y: 4px;
+                            width: 6px;
+                            height: parent.height - 8px;
+                            border-radius: 3px;
+                            background: Theme.timeline-focus;
+                        }
+
+                        rot-slider-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            double-clicked => { root.set-rotation(0.0); }
+                            pointer-event(ev) => {
+                                if (ev.kind == PointerEventKind.down) { root.begin-edit-gesture(); }
+                                if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
+                                    if (rot-track.width > 1px) {
+                                        root.set-rotation(
+                                            Math.round(-180.0 + Math.clamp(self.mouse-x / rot-track.width, 0.0, 1.0) * 360.0)
+                                        );
+                                    }
+                                }
+                                if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) { root.end-edit-gesture(); }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        width: 24px;
+                        height: 24px;
+                        border-radius: Theme.radius-sm;
+                        background: rot-inc.has-hover ? Theme.surface-hover : Theme.surface-active;
+                        border-width: Theme.border-width;
+                        border-color: Theme.border-strong;
+                        Image { width: 12px; height: 12px; source: @image-url("../icons/plus.svg"); image-fit: contain; colorize: Theme.ink; }
+                        rot-inc := TouchArea { mouse-cursor: pointer; clicked => { root.set-rotation(root.rotation-deg + 5.0); } }
                     }
                 }
             }
