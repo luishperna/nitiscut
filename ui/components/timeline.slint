@@ -344,8 +344,30 @@ export component MagneticTimeline inherits Rectangle {
             return;
         }
         if (root.shift-held) {
+            if (dy != 0px && root.max-scroll-y > 0px) {
+                root.scroll-y = Math.clamp(root.scroll-y - dy, 0px, root.max-scroll-y);
+            }
+            return;
+        }
+        if (root.max-scroll-x > 0px) {
+            if (dx != 0px || dy != 0px) {
+                root.scroll-x = Math.clamp(root.scroll-x - dx - dy * 1.5, 0px, root.max-scroll-x);
+            }
+        }
+    }
+
+    function apply-vertical-wheel-scroll(dx: length, dy: length) {
+        if (root.ctrl-held) {
+            if (dy > 0px) {
+                root.apply-zoom-scale(root.px-per-sec-val * 1.25);
+            } else if (dy < 0px) {
+                root.apply-zoom-scale(root.px-per-sec-val / 1.25);
+            }
+            return;
+        }
+        if (root.shift-held) {
             if (root.max-scroll-x > 0px) {
-                root.scroll-x = Math.clamp(root.scroll-x - dx - dy, 0px, root.max-scroll-x);
+                root.scroll-x = Math.clamp(root.scroll-x - dx - dy * 1.5, 0px, root.max-scroll-x);
             }
             return;
         }
@@ -650,12 +672,20 @@ export component MagneticTimeline inherits Rectangle {
             clip: true;
 
             // Continuous left track-header rail background all the way to the bottom scrollbar
+            // Scrolling over the left track-header rail scrolls layers vertically
             Rectangle {
                 x: 0px;
                 y: 0px;
                 width: root.header-w;
                 height: parent.height;
                 background: Theme.surface;
+
+                TouchArea {
+                    scroll-event(ev) => {
+                        root.apply-vertical-wheel-scroll(ev.delta-x, ev.delta-y);
+                        return accept;
+                    }
+                }
 
                 Rectangle {
                     x: parent.width - Theme.border-width;
@@ -1764,34 +1794,75 @@ export component MagneticTimeline inherits Rectangle {
 
             // Vertical Scrollbar for Tracks Stack (shown automatically when multiple layers overflow height)
             if root.max-scroll-y > 0px : vscroll-track := Rectangle {
-                property <length> thumb-h: Math.max(24px, (parent.height - 8px) * (root.tracks-viewport-h / Math.max(root.tracks-viewport-h, root.tracks-content-h)));
+                property <length> thumb-h: Math.max(36px, (parent.height - 8px) * (root.tracks-viewport-h / Math.max(root.tracks-viewport-h, root.tracks-content-h)));
                 property <length> travel: Math.max(1px, (parent.height - 8px) - self.thumb-h);
                 property <length> thumb-y: 4px + self.travel * (root.effective-scroll-y / root.max-scroll-y);
+                property <length> grab-offset-y: 0px;
+                property <bool> dragging-thumb: false;
+                property <bool> hot: vscroll-touch.has-hover || vscroll-touch.pressed || self.dragging-thumb;
 
-                x: parent.width - 10px;
+                x: parent.width - root.scrollbar-h;
                 y: 0px;
-                width: 10px;
+                width: root.scrollbar-h;
                 height: parent.height;
                 background: Theme.code-bg;
 
+                // Subtle inward-expanding track backdrop on hover/drag (identical to horizontal scrollbar)
                 Rectangle {
-                    x: 3px;
-                    y: parent.thumb-y;
-                    width: 4px;
-                    height: parent.thumb-h;
-                    border-radius: 2px;
-                    background: vscroll-touch.pressed ? Theme.ink-muted : (vscroll-touch.has-hover ? Theme.border-strong : Theme.surface-active);
+                    x: parent.hot ? -6px : 0px;
+                    y: 0px;
+                    width: parent.hot ? parent.width + 6px : parent.width;
+                    height: parent.height;
+                    background: Theme.code-bg;
+                    border-width: parent.hot ? Theme.border-width : 0px;
+                    border-color: Theme.border-subtle;
+                    animate x, width { duration: 120ms; easing: ease-out; }
                 }
 
+                // Thumb smoothly expands from 4px to 10px on hover/drag (identical to horizontal scrollbar)
+                Rectangle {
+                    x: parent.hot ? -3px : 3px;
+                    y: parent.thumb-y;
+                    width: parent.hot ? 10px : 4px;
+                    height: parent.thumb-h;
+                    border-radius: parent.hot ? 5px : 2px;
+                    background: vscroll-touch.pressed || vscroll-track.dragging-thumb
+                        ? Theme.timeline-focus
+                        : (vscroll-touch.has-hover ? Theme.ink-muted : Theme.surface-active);
+                    animate x, width, border-radius, background { duration: 120ms; easing: ease-out; }
+                }
+
+                // Generous hit-box extending 6px inward (16px total, identical to horizontal scrollbar)
                 vscroll-touch := TouchArea {
+                    x: -6px;
+                    width: parent.width + 6px;
                     mouse-cursor: pointer;
+                    scroll-event(ev) => {
+                        root.apply-vertical-wheel-scroll(ev.delta-x, ev.delta-y);
+                        return accept;
+                    }
                     pointer-event(ev) => {
-                        if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
+                        if (ev.kind == PointerEventKind.down) {
+                            if (self.mouse-y >= vscroll-track.thumb-y && self.mouse-y <= vscroll-track.thumb-y + vscroll-track.thumb-h) {
+                                vscroll-track.grab-offset-y = self.mouse-y - vscroll-track.thumb-y;
+                                vscroll-track.dragging-thumb = true;
+                            } else {
+                                vscroll-track.grab-offset-y = vscroll-track.thumb-h / 2;
+                                vscroll-track.dragging-thumb = true;
+                                root.scroll-y = Math.clamp(
+                                    ((self.mouse-y - 4px - vscroll-track.grab-offset-y) / vscroll-track.travel) * root.max-scroll-y,
+                                    0px,
+                                    root.max-scroll-y
+                                );
+                            }
+                        } else if (ev.kind == PointerEventKind.move && self.pressed && vscroll-track.dragging-thumb) {
                             root.scroll-y = Math.clamp(
-                                ((self.mouse-y - 4px - vscroll-track.thumb-h / 2) / vscroll-track.travel) * root.max-scroll-y,
+                                ((self.mouse-y - 4px - vscroll-track.grab-offset-y) / vscroll-track.travel) * root.max-scroll-y,
                                 0px,
                                 root.max-scroll-y
                             );
+                        } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                            vscroll-track.dragging-thumb = false;
                         }
                     }
                 }
@@ -1826,13 +1897,14 @@ export component MagneticTimeline inherits Rectangle {
             hscroll-track := Rectangle {
                 property <length> thumb-w: root.max-scroll-x <= 0px
                     ? parent.width - root.header-w - 8px
-                    : Math.max(36px, (parent.width - root.header-w - 8px) * (root.lane-viewport-w / Math.max(root.lane-viewport-w, root.content-w)));
+                    : Math.max(48px, (parent.width - root.header-w - 8px) * (root.lane-viewport-w / Math.max(root.lane-viewport-w, root.content-w)));
                 property <length> track-travel: Math.max(0px, (parent.width - root.header-w - 8px) - self.thumb-w);
                 property <length> thumb-x: root.max-scroll-x <= 0px
                     ? 4px
                     : 4px + self.track-travel * (root.effective-scroll-x / root.max-scroll-x);
                 property <length> grab-offset-x: 0px;
                 property <bool> dragging-thumb: false;
+                property <bool> hot: root.max-scroll-x > 0px && (hscroll-touch.has-hover || hscroll-touch.pressed || self.dragging-thumb);
 
                 x: root.header-w;
                 y: 0px;
@@ -1840,18 +1912,37 @@ export component MagneticTimeline inherits Rectangle {
                 height: parent.height;
                 background: Theme.code-bg;
 
+                // Subtle upward-expanding track backdrop on hover/drag (zero permanent height cost)
                 Rectangle {
-                    x: parent.thumb-x;
-                    y: 3px;
-                    width: parent.thumb-w;
-                    height: 4px;
-                    border-radius: 2px;
-                    background: root.max-scroll-x <= 0px
-                        ? Theme.surface-elevated
-                        : (hscroll-touch.pressed ? Theme.ink-muted : (hscroll-touch.has-hover ? Theme.border-strong : Theme.surface-active));
+                    x: 0px;
+                    y: parent.hot ? -6px : 0px;
+                    width: parent.width;
+                    height: parent.hot ? parent.height + 6px : parent.height;
+                    background: Theme.code-bg;
+                    border-width: parent.hot ? Theme.border-width : 0px;
+                    border-color: Theme.border-subtle;
+                    animate y, height { duration: 120ms; easing: ease-out; }
                 }
 
+                // Thumb smoothly expands on hover/drag for comfortable grabbing
+                Rectangle {
+                    x: parent.thumb-x;
+                    y: parent.hot ? -3px : 3px;
+                    width: parent.thumb-w;
+                    height: parent.hot ? 10px : 4px;
+                    border-radius: parent.hot ? 5px : 2px;
+                    background: root.max-scroll-x <= 0px
+                        ? Theme.surface-elevated
+                        : (hscroll-touch.pressed || hscroll-track.dragging-thumb
+                            ? Theme.timeline-focus
+                            : (hscroll-touch.has-hover ? Theme.ink-muted : Theme.surface-active));
+                    animate y, height, border-radius, background { duration: 120ms; easing: ease-out; }
+                }
+
+                // Generous hit-box extending 6px upward into track padding
                 hscroll-touch := TouchArea {
+                    y: -6px;
+                    height: parent.height + 6px;
                     mouse-cursor: root.max-scroll-x > 0px ? pointer : default;
                     scroll-event(ev) => {
                         root.apply-wheel-scroll(ev.delta-x, ev.delta-y);
