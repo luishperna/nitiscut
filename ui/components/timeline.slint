@@ -178,6 +178,7 @@ export component MagneticTimeline inherits Rectangle {
     in property <float> timeline-duration-secs: 10.0;
     in property <bool> is-playing: false;
     in property <bool> ctrl-held: false;
+    in property <bool> shift-held: false;
     in property <bool> has-selected-overlay: false;
     in property <bool> has-selected-audio: false;
     in property <int> external-zoom-cmd: 0;
@@ -249,9 +250,9 @@ export component MagneticTimeline inherits Rectangle {
     property <length> tracks-viewport-h: Math.max(80px, root.height - 26px - Theme.border-width - root.scrollbar-h - Theme.border-width);
     property <length> tracks-content-h:
         Theme.spacing-xs * 2
-        + root.overlay-tracks.length * (32px + Theme.spacing-xs)
+        + root.overlay-tracks.length * (74px + Theme.spacing-xs)
         + 74px
-        + (root.audio-clips.length > 0 ? (54px + Theme.spacing-xs) : 0px);
+        + (root.audio-clips.length > 0 ? (74px + Theme.spacing-xs) : 0px);
     property <length> max-scroll-y: Math.max(0px, root.tracks-content-h - root.tracks-viewport-h);
     property <length> scroll-y: 0px;
     property <length> effective-scroll-y: Math.clamp(root.scroll-y, 0px, root.max-scroll-y);
@@ -261,7 +262,7 @@ export component MagneticTimeline inherits Rectangle {
     property <length> hover-x: 0px;
     property <int> hover-sec: Math.max(0, Math.floor((root.hover-x + root.effective-scroll-x) / root.px-per-sec));
 
-    property <length> base-clip-y: 27px + Theme.spacing-xs + root.overlay-tracks.length * (32px + Theme.spacing-xs) + 3px - root.effective-scroll-y;
+    property <length> base-clip-y: 27px + Theme.spacing-xs + root.overlay-tracks.length * (74px + Theme.spacing-xs) + 3px - root.effective-scroll-y;
     property <length> base-clip-h: 68px;
 
     // Auto-scroll timeline horizontally to keep the playhead visible during playback
@@ -342,8 +343,17 @@ export component MagneticTimeline inherits Rectangle {
             }
             return;
         }
-        if (root.max-scroll-x > 0px) {
-            root.scroll-x = Math.clamp(root.scroll-x - dx - dy, 0px, root.max-scroll-x);
+        if (root.shift-held) {
+            if (root.max-scroll-x > 0px) {
+                root.scroll-x = Math.clamp(root.scroll-x - dx - dy, 0px, root.max-scroll-x);
+            }
+            return;
+        }
+        if (dy != 0px && root.max-scroll-y > 0px) {
+            root.scroll-y = Math.clamp(root.scroll-y - dy, 0px, root.max-scroll-y);
+        }
+        if (dx != 0px && root.max-scroll-x > 0px) {
+            root.scroll-x = Math.clamp(root.scroll-x - dx, 0px, root.max-scroll-x);
         }
     }
 
@@ -709,7 +719,7 @@ export component MagneticTimeline inherits Rectangle {
 
                 // 1. TOP: Upper Overlay Layers (highest Z-order at the top, RF06 & RF07)
                 for ov in root.overlay-tracks : Rectangle {
-                    height: 32px;
+                    height: 74px;
                     background: Theme.code-bg;
 
                     HorizontalLayout {
@@ -800,72 +810,93 @@ export component MagneticTimeline inherits Rectangle {
                                     property <length> grab-offset-x: 0px;
 
                                     x: root.content-w * ov.start-fraction;
-                                    y: 2px;
+                                    y: 3px;
                                     width: Math.max(24px, root.content-w * ov.width-fraction);
-                                    height: parent.height - 4px;
+                                    height: parent.height - 6px;
                                     border-radius: Theme.radius-sm;
                                     opacity: ov.visible ? 1.0 : 0.35;
-                                    background: ov.selected ? Theme.surface-active : (ov-touch.has-hover && !ov.locked ? Theme.surface-hover : Theme.timeline-overlay);
+                                    background: Theme.timeline-overlay;
                                     border-width: ov.selected ? 2px : Theme.border-width;
                                     border-color: ov.selected ? Theme.timeline-focus : (ov.locked ? Theme.standby : Theme.border-strong);
                                     clip: true;
 
-                                    HorizontalLayout {
-                                        padding-left: ov.has-thumbnail ? 3px : 6px;
-                                        padding-right: 6px;
-                                        padding-top: 2px;
-                                        padding-bottom: 2px;
-                                        spacing: 6px;
-                                        alignment: start;
+                                    VerticalLayout {
+                                        spacing: 0px;
 
-                                        // Visual thumbnail preview for Image & PiP Video overlays
-                                        if ov.has-thumbnail : Rectangle {
-                                            width: Math.min(34px, Math.max(18px, ov-block.width - 6px));
-                                            height: parent.height - 4px;
-                                            border-radius: 2px;
-                                            background: Theme.canvas;
+                                        // Top title strip (matching Take clip visual standard)
+                                        Rectangle {
+                                            height: 18px;
+                                            background: ov.selected ? Theme.timeline-focus : Theme.surface-active;
+
+                                            HorizontalLayout {
+                                                padding-left: 8px;
+                                                padding-right: 8px;
+                                                spacing: 5px;
+                                                alignment: start;
+
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    Image {
+                                                        width: 10px;
+                                                        height: 10px;
+                                                        source: ov.kind == 0
+                                                            ? @image-url("../icons/type.svg")
+                                                            : (ov.kind == 1
+                                                                ? @image-url("../icons/image.svg")
+                                                                : @image-url("../icons/pip.svg"));
+                                                        image-fit: contain;
+                                                        colorize: ov.selected ? Theme.accent-ink : Theme.ink;
+                                                    }
+                                                }
+
+                                                Text {
+                                                    min-width: 0px;
+                                                    horizontal-stretch: 1;
+                                                    text: ov.item-label;
+                                                    color: ov.selected ? Theme.accent-ink : Theme.ink;
+                                                    font-size: 10px;
+                                                    font-weight: 700;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                }
+                                            }
+                                        }
+
+                                        // Main visual preview body (same height and style as Take filmstrip)
+                                        Rectangle {
+                                            vertical-stretch: 1;
+                                            background: Theme.timeline-overlay;
                                             clip: true;
 
-                                            Image {
+                                            if ov.has-thumbnail : Image {
                                                 width: 100%;
                                                 height: 100%;
                                                 source: ov.thumbnail;
                                                 image-fit: cover;
                                             }
-                                        }
 
-                                        // Type icon badge for Text overlays or while media thumbnail loads
-                                        if !ov.has-thumbnail : VerticalLayout {
-                                            alignment: center;
-                                            Rectangle {
+                                            if !ov.has-thumbnail && ov.kind == 0 : Text {
+                                                x: 8px;
+                                                width: parent.width - 16px;
+                                                height: parent.height;
+                                                text: ov.item-label;
+                                                color: Theme.ink;
+                                                font-size: 13px;
+                                                font-weight: 600;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+
+                                            if !ov.has-thumbnail && ov.kind != 0 : Image {
                                                 width: 18px;
                                                 height: 18px;
-                                                border-radius: 2px;
-                                                background: Theme.accent-soft;
-
-                                                Image {
-                                                    width: 11px;
-                                                    height: 11px;
-                                                    source: ov.kind == 0
-                                                        ? @image-url("../icons/type.svg")
-                                                        : (ov.kind == 1
-                                                            ? @image-url("../icons/image.svg")
-                                                            : @image-url("../icons/pip.svg"));
-                                                    image-fit: contain;
-                                                    colorize: Theme.ink;
-                                                }
+                                                source: ov.kind == 1
+                                                    ? @image-url("../icons/image.svg")
+                                                    : @image-url("../icons/pip.svg");
+                                                image-fit: contain;
+                                                colorize: Theme.ink-subtle;
                                             }
-                                        }
-
-                                        if !ov.has-thumbnail || ov-block.width > 52px : Text {
-                                            min-width: 0px;
-                                            horizontal-stretch: 1;
-                                            text: ov.item-label;
-                                            color: Theme.ink;
-                                            font-size: 10px;
-                                            font-weight: ov.selected ? 600 : 500;
-                                            vertical-alignment: center;
-                                            overflow: elide;
                                         }
                                     }
 
@@ -1428,7 +1459,7 @@ export component MagneticTimeline inherits Rectangle {
 
                 // 3. BOTTOM: Dedicated Audio / Voiceover Track (RF08, RF10)
                 if root.audio-clips.length > 0 : Rectangle {
-                    height: 54px;
+                    height: 74px;
                     background: Theme.code-bg;
 
                     HorizontalLayout {
@@ -1522,21 +1553,21 @@ export component MagneticTimeline inherits Rectangle {
                                     VerticalLayout {
                                         spacing: 0px;
 
-                                        // Slim top title strip (strictly aligned with NitisCut neutral theme)
+                                        // Top title strip (matching Take clip visual standard)
                                         Rectangle {
-                                            height: 15px;
-                                            background: audio.muted
-                                                ? Theme.rec-soft
-                                                : Theme.accent-soft;
+                                            height: 18px;
+                                            background: audio.selected
+                                                ? Theme.timeline-focus
+                                                : (audio.muted ? Theme.rec-soft : Theme.surface-active);
 
                                             HorizontalLayout {
-                                                padding-left: 6px;
-                                                padding-right: 6px;
-                                                spacing: Theme.spacing-xs;
+                                                padding-left: 8px;
+                                                padding-right: 8px;
+                                                spacing: 6px;
                                                 alignment: space-between;
 
                                                 HorizontalLayout {
-                                                    spacing: 4px;
+                                                    spacing: 5px;
                                                     alignment: start;
                                                     horizontal-stretch: 1;
 
@@ -1549,7 +1580,9 @@ export component MagneticTimeline inherits Rectangle {
                                                                 ? @image-url("../icons/mic.svg")
                                                                 : @image-url("../icons/music.svg");
                                                             image-fit: contain;
-                                                            colorize: audio.muted ? Theme.rec : Theme.ink;
+                                                            colorize: audio.selected
+                                                                ? Theme.accent-ink
+                                                                : (audio.muted ? Theme.rec : Theme.ink);
                                                         }
                                                     }
 
@@ -1557,29 +1590,31 @@ export component MagneticTimeline inherits Rectangle {
                                                         min-width: 0px;
                                                         horizontal-stretch: 1;
                                                         text: audio.label;
-                                                        color: audio.muted ? Theme.ink-muted : Theme.ink;
-                                                        font-size: 9px;
-                                                        font-weight: 600;
+                                                        color: audio.selected
+                                                            ? Theme.accent-ink
+                                                            : (audio.muted ? Theme.ink-muted : Theme.ink);
+                                                        font-size: 10px;
+                                                        font-weight: 700;
                                                         vertical-alignment: center;
                                                         overflow: elide;
                                                     }
                                                 }
 
                                                 HorizontalLayout {
-                                                    spacing: 4px;
+                                                    spacing: 6px;
                                                     alignment: end;
 
                                                     if audio.muted : Text {
                                                         text: "MUDO";
-                                                        color: Theme.rec;
-                                                        font-size: 8px;
+                                                        color: audio.selected ? Theme.accent-ink : Theme.rec;
+                                                        font-size: 9px;
                                                         font-weight: 700;
                                                         vertical-alignment: center;
                                                     }
 
                                                     Text {
                                                         text: audio.duration-label;
-                                                        color: Theme.ink-muted;
+                                                        color: audio.selected ? Theme.accent-ink : Theme.ink-muted;
                                                         font-size: 9px;
                                                         vertical-alignment: center;
                                                     }
