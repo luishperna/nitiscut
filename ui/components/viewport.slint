@@ -6,6 +6,7 @@
 
 import { Theme } from "../theme.slint";
 import { IconButton, TooltipState } from "icon_button.slint";
+import { ShortcutState } from "shortcuts.slint";
 
 component DashedVLine inherits Rectangle {
     width: 1.5px;
@@ -230,6 +231,13 @@ export component Viewport inherits Rectangle {
     in property <image> editor-frame;
     in property <string> editor-clip-label: "";
     in property <float> playhead-fraction: 0.0;
+    in property <float> timeline-duration-secs: 10.0;
+    in property <float> timeline-px-per-sec: 16.0;
+    in property <length> timeline-scroll-x: 0px;
+    in property <length> timeline-lane-w: 800px;
+    in property <float> timeline-content-end-frac: 1.0;
+    in property <float> timeline-sel-start-frac: 0.0;
+    in property <float> timeline-sel-width-frac: 0.0;
     in property <bool> has-selected-clip: false;
     in property <bool> has-selected-overlay: false;
     in property <[ViewportOverlayItem]> viewport-overlays;
@@ -270,6 +278,7 @@ export component Viewport inherits Rectangle {
     callback prev-take-clicked();
     callback next-take-clicked();
     callback seek-timecode(string);
+    callback seek-fraction(float);
     callback toggle-orientation-menu(length, length);
     callback toggle-preview-expanded();
     callback select-active-clip();
@@ -1497,6 +1506,94 @@ export component Viewport inherits Rectangle {
             min-width: 0px;
             background: Theme.code-bg;
 
+            // Left Side: Minimalist Timeline Overview Minimap (proportion, visible window, selection & playhead)
+            overview-bar := Rectangle {
+                property <length> content-w: Math.max(1px, root.timeline-duration-secs * root.timeline-px-per-sec * 1px);
+                property <float> end-frac: Math.max(0.0001, root.timeline-content-end-frac);
+                property <float> head-norm: Math.clamp(root.playhead-fraction / self.end-frac, 0.0, 1.0);
+                property <float> view-start-norm: Math.clamp((root.timeline-scroll-x / self.content-w) / self.end-frac, 0.0, 1.0);
+                property <float> view-width-norm: Math.clamp((root.timeline-lane-w / self.content-w) / self.end-frac, 0.02, Math.max(0.0, 1.0 - self.view-start-norm));
+                property <bool> is-zoomed: self.view-width-norm < 0.98;
+
+                x: 12px;
+                y: (parent.height - self.height) / 2;
+                width: Math.clamp((parent.width - 360px) / 2 - 20px, 0px, 210px);
+                height: 22px;
+                visible: root.has-playable-media && self.width >= 60px;
+                border-radius: Theme.radius-sm;
+                background: Theme.canvas;
+                border-width: Theme.border-width;
+                border-color: overview-touch.has-hover || overview-touch.pressed ? Theme.border-strong : Theme.border-subtle;
+                clip: true;
+
+                // Subtle 50% midpoint guide tick so the user immediately sees half-way progress
+                Rectangle {
+                    x: parent.width * 0.5 - 0.5px;
+                    y: 3px;
+                    width: 1px;
+                    height: parent.height - 6px;
+                    background: Theme.border-strong;
+                    opacity: 0.45;
+                }
+
+                // Visible timeline window indicator (shown subtly when timeline is zoomed in)
+                if overview-bar.is-zoomed : Rectangle {
+                    x: overview-bar.width * overview-bar.view-start-norm;
+                    y: 1px;
+                    width: Math.max(6px, overview-bar.width * overview-bar.view-width-norm);
+                    height: overview-bar.height - 2px;
+                    border-radius: 2px;
+                    background: Theme.surface-active;
+                    opacity: 0.85;
+                }
+
+                // Selected clip / overlay / audio span highlight
+                if root.timeline-sel-width-frac > 0.0005 : Rectangle {
+                    x: overview-bar.width * root.timeline-sel-start-frac;
+                    y: 1px;
+                    width: Math.max(3px, overview-bar.width * root.timeline-sel-width-frac);
+                    height: overview-bar.height - 2px;
+                    border-radius: 2px;
+                    background: Theme.timeline-focus;
+                    opacity: 0.28;
+                }
+
+                // Playhead needle indicator
+                Rectangle {
+                    x: Math.clamp(overview-bar.width * overview-bar.head-norm - 1px, 0px, Math.max(0px, overview-bar.width - 2px));
+                    y: 0px;
+                    width: 2px;
+                    height: overview-bar.height;
+                    border-radius: 1px;
+                    background: Theme.timeline-focus;
+                }
+
+                overview-touch := TouchArea {
+                    mouse-cursor: pointer;
+
+                    changed has-hover => {
+                        if (self.has-hover) {
+                            TooltipState.text = "Progresso: " + Math.round(overview-bar.head-norm * 100) + "% · Clique para navegar";
+                            TooltipState.anchor-x = overview-bar.absolute-position.x + overview-bar.width / 2;
+                            TooltipState.anchor-y = overview-bar.absolute-position.y - 8px;
+                            TooltipState.below = false;
+                            TooltipState.visible = true;
+                        } else {
+                            TooltipState.visible = false;
+                        }
+                    }
+
+                    pointer-event(ev) => {
+                        if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
+                            if (overview-bar.width > 1px) {
+                                root.seek-fraction(Math.clamp(self.mouse-x / overview-bar.width, 0.0, 1.0) * overview-bar.end-frac);
+                                TooltipState.text = "Progresso: " + Math.round(Math.clamp(self.mouse-x / overview-bar.width, 0.0, 1.0) * 100) + "%";
+                            }
+                        }
+                    }
+                }
+            }
+
             // Exact Center: Editable Timecode | |<  <|  ▶  |>  >| | Total Duration
             HorizontalLayout {
                 width: 100%;
@@ -1594,7 +1691,7 @@ export component Viewport inherits Rectangle {
                             width: 24px;
                             height: 24px;
                             enabled: root.has-playable-media;
-                            tooltip: "Take Anterior (Ctrl+←)";
+                            tooltip: "Take Anterior" + ShortcutState.suffix(ShortcutState.prev-take);
                             clicked => { root.prev-take-clicked(); }
                         }
                     }
@@ -1607,7 +1704,7 @@ export component Viewport inherits Rectangle {
                             width: 24px;
                             height: 24px;
                             enabled: root.has-playable-media;
-                            tooltip: "Voltar 1 Frame (←)";
+                            tooltip: "Voltar 1 Frame" + ShortcutState.suffix(ShortcutState.step-back);
                             clicked => { root.step-frame(-1); }
                         }
                     }
@@ -1635,12 +1732,12 @@ export component Viewport inherits Rectangle {
                                 mouse-cursor: parent.can-play ? pointer : default;
                                 changed has-hover => {
                                     if (self.has-hover) {
-                                        TooltipState.text = root.is-playing ? "Pausar (Espaço)" : "Reproduzir (Espaço)";
+                                        TooltipState.text = (root.is-playing ? "Pausar" : "Reproduzir") + ShortcutState.suffix(ShortcutState.play-pause);
                                         TooltipState.anchor-x = play-btn.absolute-position.x + play-btn.width / 2;
                                         TooltipState.anchor-y = play-btn.absolute-position.y - 8px;
                                         TooltipState.below = false;
                                         TooltipState.visible = true;
-                                    } else if (TooltipState.text == "Pausar (Espaço)" || TooltipState.text == "Reproduzir (Espaço)") {
+                                    } else {
                                         TooltipState.visible = false;
                                     }
                                 }
@@ -1662,7 +1759,7 @@ export component Viewport inherits Rectangle {
                             width: 24px;
                             height: 24px;
                             enabled: root.has-playable-media;
-                            tooltip: "Avançar 1 Frame (→)";
+                            tooltip: "Avançar 1 Frame" + ShortcutState.suffix(ShortcutState.step-forward);
                             clicked => { root.step-frame(1); }
                         }
                     }
@@ -1675,7 +1772,7 @@ export component Viewport inherits Rectangle {
                             width: 24px;
                             height: 24px;
                             enabled: root.has-playable-media;
-                            tooltip: "Próximo Take (Ctrl+→)";
+                            tooltip: "Próximo Take" + ShortcutState.suffix(ShortcutState.next-take);
                             clicked => { root.next-take-clicked(); }
                         }
                     }
@@ -1796,7 +1893,7 @@ export component Viewport inherits Rectangle {
                         width: 24px;
                         height: 24px;
                         active: root.preview-expanded;
-                        tooltip: root.preview-expanded ? "Sair da Tela Cheia (Esc)" : "Expandir Prévia (F)";
+                        tooltip: root.preview-expanded ? "Sair da Tela Cheia (Esc)" : ("Expandir Prévia" + ShortcutState.suffix(ShortcutState.toggle-fullscreen));
                         clicked => { root.toggle-preview-expanded(); }
                     }
                 }

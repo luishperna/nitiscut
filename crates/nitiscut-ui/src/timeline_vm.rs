@@ -134,6 +134,12 @@ pub struct TimelineSnapshot {
     pub audio_clips: Vec<AudioClipDto>,
     /// Normalized playhead position (`0.0..=1.0`).
     pub playhead_fraction: f32,
+    /// Ratio of actual media duration (`total_ms`) to ruler display duration (`display_ms`), `0.0..=1.0`.
+    pub content_end_fraction: f32,
+    /// Normalized start of the active selection relative to `total_ms` (`0.0..=1.0`).
+    pub selection_start_fraction: f32,
+    /// Normalized width of the active selection relative to `total_ms` (`0.0..=1.0`), `0.0` when nothing selected.
+    pub selection_width_fraction: f32,
     /// Formatted total duration timecode.
     pub total_duration_label: String,
     /// Display duration of the ruler (`0.0..=1.0`) in seconds, used for fixed-scale timeline layout.
@@ -303,6 +309,45 @@ pub fn build_timeline_snapshot(session: &EditorSession) -> TimelineSnapshot {
     } else {
         (playhead_ms as f64 / denom).clamp(0.0, 1.0) as f32
     };
+    let content_end_fraction = if total_ms == 0 {
+        1.0
+    } else {
+        (total_ms as f64 / denom).clamp(0.0001, 1.0) as f32
+    };
+
+    // Compute aggregate selection span normalized to actual media duration (`total_ms`)
+    // for the minimalist overview bar in the viewport player controls.
+    let mut sel_min = f32::INFINITY;
+    let mut sel_max = 0.0_f32;
+    let mut has_sel = false;
+    for c in &base_clips {
+        if c.selected {
+            has_sel = true;
+            sel_min = sel_min.min(c.start_fraction);
+            sel_max = sel_max.max(c.start_fraction + c.width_fraction);
+        }
+    }
+    for o in &overlay_tracks {
+        if o.selected {
+            has_sel = true;
+            sel_min = sel_min.min(o.start_fraction);
+            sel_max = sel_max.max(o.start_fraction + o.width_fraction);
+        }
+    }
+    for a in &audio_clips {
+        if a.selected {
+            has_sel = true;
+            sel_min = sel_min.min(a.start_fraction);
+            sel_max = sel_max.max(a.start_fraction + a.width_fraction);
+        }
+    }
+    let (selection_start_fraction, selection_width_fraction) = if has_sel && total_ms > 0 {
+        let start = (sel_min / content_end_fraction).clamp(0.0, 1.0);
+        let end = (sel_max / content_end_fraction).clamp(start, 1.0);
+        (start, (end - start).max(0.0))
+    } else {
+        (0.0, 0.0)
+    };
 
     // Build exact whole-second SMPTE timecode ticks for the top ruler (e.g. 00:00:00:00, 00:00:02:00, ...)
     let num_ticks = display_ms / tick_step_ms.max(1);
@@ -316,6 +361,9 @@ pub fn build_timeline_snapshot(session: &EditorSession) -> TimelineSnapshot {
         viewport_overlays,
         audio_clips,
         playhead_fraction,
+        content_end_fraction,
+        selection_start_fraction,
+        selection_width_fraction,
         total_duration_label: TimecodeMs::new(total_ms).format_smpte(30),
         display_duration_secs: (display_ms.max(1) as f64 / 1000.0) as f32,
         playhead_timecode: session.playhead().format_smpte(30),

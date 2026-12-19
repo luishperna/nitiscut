@@ -3,6 +3,7 @@
 
 import { Theme } from "../theme.slint";
 import { TooltipState } from "icon_button.slint";
+import { ShortcutState } from "shortcuts.slint";
 
 export struct TimelineClipItem {
     index: int,
@@ -183,6 +184,7 @@ export component MagneticTimeline inherits Rectangle {
     in property <bool> has-selected-audio: false;
     in property <int> external-zoom-cmd: 0;
     in property <int> external-zoom-seq: 0;
+    in property <int> reveal-playhead-seq: 0;
 
     changed external-zoom-seq => {
         if (root.external-zoom-cmd == 1) {
@@ -192,6 +194,25 @@ export component MagneticTimeline inherits Rectangle {
         } else if (root.external-zoom-cmd == 2) {
             root.zoom-fit();
         }
+    }
+
+    changed reveal-playhead-seq => {
+        root.pending-reveal-playhead = true;
+        root.try-reveal-playhead();
+    }
+
+    init => {
+        if (root.width > root.header-w) {
+            root.reported-lane-w = root.width - root.header-w;
+        }
+        root.try-reveal-playhead();
+    }
+
+    changed width => {
+        if (root.width > root.header-w) {
+            root.reported-lane-w = root.width - root.header-w;
+        }
+        root.try-reveal-playhead();
     }
 
     callback seek-fraction(float);
@@ -224,7 +245,7 @@ export component MagneticTimeline inherits Rectangle {
     property <length> scrollbar-h: 10px;
     in-out property <length> timeline-height: 224px;
     // Flexible fixed-scale zoom (0.05 px/s for 3h+ overview up to 240 px/s for frame-level cuts)
-    property <float> px-per-sec-val: 16.0;
+    in-out property <float> px-per-sec-val: 16.0;
     property <length> px-per-sec: root.px-per-sec-val * 1px;
     property <int> tick-step-secs:
         root.px-per-sec-val < 0.08 ? 1800
@@ -242,8 +263,11 @@ export component MagneticTimeline inherits Rectangle {
     property <length> lane-viewport-w: Math.max(1px, root.width - root.header-w);
     property <length> content-w: Math.max(1px, root.timeline-duration-secs * root.px-per-sec);
     property <length> max-scroll-x: Math.max(0px, root.content-w - root.lane-viewport-w);
-    property <length> scroll-x: 0px;
+    in-out property <length> scroll-x: 0px;
+    in-out property <bool> has-saved-scroll: false;
+    in-out property <length> reported-lane-w: 800px;
     property <length> effective-scroll-x: Math.clamp(root.scroll-x, 0px, root.max-scroll-x);
+    property <bool> pending-reveal-playhead: true;
     property <int> first-visible-tick: Math.floor(root.effective-scroll-x / root.tick-px);
 
     // Vertical track stack scrolling (prevents clipping when multiple overlay layers exist)
@@ -277,6 +301,28 @@ export component MagneticTimeline inherits Rectangle {
                 );
             }
         }
+    }
+
+    function try-reveal-playhead() {
+        if (!root.pending-reveal-playhead) {
+            return;
+        }
+        if (root.width <= root.header-w + 20px) {
+            return;
+        }
+        if (root.has-saved-scroll) {
+            root.scroll-x = Math.clamp(root.scroll-x, 0px, root.max-scroll-x);
+        } else if (root.max-scroll-x > 0px) {
+            root.scroll-x = Math.clamp(
+                root.content-w * root.playhead-fraction - root.lane-viewport-w * 0.5,
+                0px,
+                root.max-scroll-x
+            );
+        } else {
+            root.scroll-x = 0px;
+        }
+        root.has-saved-scroll = true;
+        root.pending-reveal-playhead = false;
     }
 
     pure function pad2(v: int) -> string {
@@ -523,12 +569,12 @@ export component MagneticTimeline inherits Rectangle {
                             mouse-cursor: pointer;
                             changed has-hover => {
                                 if (self.has-hover) {
-                                    TooltipState.text = "Ajustar à Tela (Ctrl+0)";
+                                    TooltipState.text = "Ajustar à Tela" + ShortcutState.suffix(ShortcutState.zoom-fit);
                                     TooltipState.anchor-x = parent.absolute-position.x + parent.width / 2;
                                     TooltipState.anchor-y = parent.absolute-position.y - 6px;
                                     TooltipState.below = false;
                                     TooltipState.visible = true;
-                                } else if (TooltipState.text == "Ajustar à Tela (Ctrl+0)") {
+                                } else {
                                     TooltipState.visible = false;
                                 }
                             }
@@ -2128,12 +2174,12 @@ export component MagneticTimeline inherits Rectangle {
                     mouse-cursor: pointer;
                     changed has-hover => {
                         if (self.has-hover) {
-                            TooltipState.text = "Dividir na Agulha (S)";
+                            TooltipState.text = "Dividir na Agulha" + ShortcutState.suffix(ShortcutState.split);
                             TooltipState.anchor-x = parent.absolute-position.x + parent.width / 2;
                             TooltipState.anchor-y = parent.absolute-position.y - 6px;
                             TooltipState.below = false;
                             TooltipState.visible = true;
-                        } else if (TooltipState.text == "Dividir na Agulha (S)") {
+                        } else {
                             TooltipState.visible = false;
                         }
                     }

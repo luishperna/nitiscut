@@ -3,6 +3,7 @@
 
 import { Theme } from "../theme.slint";
 import { IconButton } from "icon_button.slint";
+import { ShortcutState } from "shortcuts.slint";
 
 component ToolbarDivider inherits VerticalLayout {
     alignment: center;
@@ -60,7 +61,7 @@ export component EditToolbar inherits Rectangle {
                 alignment: center;
                 IconButton {
                     icon: @image-url("../icons/plus.svg");
-                    tooltip: "Importar Vídeos (Ctrl+I)";
+                    tooltip: "Importar Vídeos" + ShortcutState.suffix(ShortcutState.import-video);
                     clicked => { root.import-video-clicked(); }
                 }
             }
@@ -72,7 +73,7 @@ export component EditToolbar inherits Rectangle {
                 alignment: center;
                 IconButton {
                     icon: @image-url("../icons/scissors.svg");
-                    tooltip: "Dividir na Agulha (S)";
+                    tooltip: "Dividir na Agulha" + ShortcutState.suffix(ShortcutState.split);
                     enabled: (root.has-clips || root.has-selection) && !root.is-recording;
                     clicked => { root.split-clicked(); }
                 }
@@ -82,7 +83,7 @@ export component EditToolbar inherits Rectangle {
                 alignment: center;
                 IconButton {
                     icon: @image-url("../icons/merge.svg");
-                    tooltip: root.can-merge ? "Juntar Takes Selecionados (J)" : "Selecione 2 ou mais takes para juntar";
+                    tooltip: root.can-merge ? ("Juntar Takes Selecionados" + ShortcutState.suffix(ShortcutState.merge)) : "Selecione 2 ou mais takes para juntar";
                     enabled: root.can-merge;
                     clicked => { root.merge-clicked(); }
                 }
@@ -92,7 +93,7 @@ export component EditToolbar inherits Rectangle {
                 alignment: center;
                 IconButton {
                     icon: @image-url("../icons/trash.svg");
-                    tooltip: "Excluir Selecionado (Del)";
+                    tooltip: "Excluir Selecionado" + ShortcutState.suffix(ShortcutState.delete-item);
                     danger: true;
                     enabled: root.has-selection && !root.is-recording;
                     clicked => { root.delete-clicked(); }
@@ -103,7 +104,7 @@ export component EditToolbar inherits Rectangle {
                 alignment: center;
                 IconButton {
                     icon: @image-url("../icons/check-square.svg");
-                    tooltip: root.is-batch ? "Desmarcar Todos (Ctrl+A)" : "Selecionar Todos (Ctrl+A)";
+                    tooltip: root.is-batch ? ("Desmarcar Todos" + ShortcutState.suffix(ShortcutState.select-all)) : ("Selecionar Todos" + ShortcutState.suffix(ShortcutState.select-all));
                     active: root.is-batch;
                     enabled: root.has-clips && !root.is-recording;
                     clicked => { root.select-all-clicked(); }
@@ -114,7 +115,7 @@ export component EditToolbar inherits Rectangle {
                 alignment: center;
                 IconButton {
                     icon: @image-url("../icons/copy.svg");
-                    tooltip: "Copiar e Colar Selecionado (Ctrl+D)";
+                    tooltip: "Copiar e Colar Selecionado" + ShortcutState.suffix(ShortcutState.duplicate);
                     enabled: root.has-selection && !root.is-recording;
                     clicked => { root.duplicate-clicked(); }
                 }
@@ -140,7 +141,7 @@ export component EditToolbar inherits Rectangle {
                 alignment: center;
                 IconButton {
                     icon: @image-url("../icons/type.svg");
-                    tooltip: "Adicionar Texto (T)";
+                    tooltip: "Adicionar Texto" + ShortcutState.suffix(ShortcutState.add-text);
                     clicked => { root.add-text-overlay(); }
                 }
             }
@@ -149,7 +150,7 @@ export component EditToolbar inherits Rectangle {
                 alignment: center;
                 IconButton {
                     icon: @image-url("../icons/image.svg");
-                    tooltip: "Adicionar Imagem (I)";
+                    tooltip: "Adicionar Imagem" + ShortcutState.suffix(ShortcutState.add-image);
                     clicked => { root.add-image-overlay(); }
                 }
             }
@@ -158,7 +159,7 @@ export component EditToolbar inherits Rectangle {
                 alignment: center;
                 IconButton {
                     icon: @image-url("../icons/pip.svg");
-                    tooltip: "Adicionar Vídeo PiP (P)";
+                    tooltip: "Adicionar Vídeo PiP" + ShortcutState.suffix(ShortcutState.add-pip);
                     clicked => { root.add-pip-overlay(); }
                 }
             }
@@ -180,7 +181,7 @@ export component EditToolbar inherits Rectangle {
                 alignment: center;
                 IconButton {
                     icon: @image-url("../icons/mic.svg");
-                    tooltip: root.voiceover-active ? "Parar Narração (V)" : "Gravar Narração (V)";
+                    tooltip: root.voiceover-active ? ("Parar Narração" + ShortcutState.suffix(ShortcutState.voiceover)) : ("Gravar Narração" + ShortcutState.suffix(ShortcutState.voiceover));
                     rec-highlight: root.voiceover-active;
                     enabled: (root.has-clips && !root.is-recording) || root.voiceover-active;
                     clicked => { root.toggle-voiceover(); }
@@ -197,7 +198,7 @@ export component EditToolbar inherits Rectangle {
                 alignment: center;
                 IconButton {
                     icon: @image-url("../icons/undo.svg");
-                    tooltip: "Desfazer (Ctrl+Z)";
+                    tooltip: "Desfazer" + ShortcutState.suffix(ShortcutState.undo);
                     enabled: root.can-undo;
                     clicked => { root.undo-clicked(); }
                 }
@@ -207,7 +208,7 @@ export component EditToolbar inherits Rectangle {
                 alignment: center;
                 IconButton {
                     icon: @image-url("../icons/redo.svg");
-                    tooltip: "Refazer (Ctrl+Y)";
+                    tooltip: "Refazer" + ShortcutState.suffix(ShortcutState.redo);
                     enabled: root.can-redo;
                     clicked => { root.redo-clicked(); }
                 }

@@ -2,6 +2,7 @@
 // License: GPL-3.0-only
 
 import { Theme } from "../theme.slint";
+import { ShortcutState } from "shortcuts.slint";
 
 component SettingsNavItem inherits Rectangle {
     in property <image> icon;
@@ -48,38 +49,107 @@ component SettingsNavItem inherits Rectangle {
 }
 
 component ShortcutRow inherits HorizontalLayout {
+    in property <string> action-id;
     in property <string> action-label;
     in property <string> keys-label;
+    property <bool> is-capturing: ShortcutState.capturing-action == root.action-id && root.action-id != "";
+    property <bool> is-unbound: !root.is-capturing && root.keys-label == "";
+    callback start-capture(string);
+    callback cancel-capture();
 
     alignment: space-between;
-    height: 34px;
+    height: 36px;
 
     Text {
         text: root.action-label;
-        color: Theme.ink;
+        color: root.is-capturing ? Theme.timeline-focus : Theme.ink;
         font-size: 12px;
+        font-weight: root.is-capturing ? 600 : 400;
         vertical-alignment: center;
     }
 
-    VerticalLayout {
-        alignment: center;
-        Rectangle {
-            height: 24px;
-            border-radius: Theme.radius-sm;
-            background: Theme.code-bg;
-            border-width: Theme.border-width;
-            border-color: Theme.border-subtle;
+    HorizontalLayout {
+        spacing: 6px;
+        alignment: end;
 
-            HorizontalLayout {
-                padding-left: 9px;
-                padding-right: 9px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: 24px;
+                border-radius: Theme.radius-sm;
+                background: root.is-capturing
+                    ? Theme.surface-active
+                    : (root.is-unbound ? Theme.rec-soft : Theme.code-bg);
+                border-width: Theme.border-width;
+                border-color: root.is-capturing
+                    ? Theme.timeline-focus
+                    : (root.is-unbound ? Theme.rec : Theme.border-subtle);
 
-                Text {
-                    text: root.keys-label;
-                    color: Theme.ink;
-                    font-size: 11px;
-                    font-weight: 600;
-                    vertical-alignment: center;
+                HorizontalLayout {
+                    padding-left: 9px;
+                    padding-right: 9px;
+
+                    Text {
+                        text: root.is-capturing
+                            ? "Pressione uma tecla..."
+                            : (root.keys-label != "" ? root.keys-label : "Não definido");
+                        color: root.is-capturing
+                            ? Theme.timeline-focus
+                            : (root.is-unbound ? Theme.rec : Theme.ink);
+                        font-size: 11px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+
+                pill-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        if (root.is-capturing) {
+                            root.cancel-capture();
+                        } else {
+                            root.start-capture(root.action-id);
+                        }
+                    }
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 24px;
+                height: 24px;
+                border-radius: Theme.radius-sm;
+                background: edit-touch.has-hover
+                    ? Theme.surface-hover
+                    : (root.is-capturing ? Theme.surface-active : transparent);
+                border-width: Theme.border-width;
+                border-color: root.is-capturing
+                    ? Theme.timeline-focus
+                    : (edit-touch.has-hover ? Theme.border-strong : transparent);
+
+                Image {
+                    width: 12px;
+                    height: 12px;
+                    source: root.is-capturing
+                        ? @image-url("../icons/x.svg")
+                        : @image-url("../icons/pencil.svg");
+                    image-fit: contain;
+                    colorize: root.is-capturing
+                        ? Theme.timeline-focus
+                        : (edit-touch.has-hover ? Theme.ink : Theme.ink-muted);
+                }
+
+                edit-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        if (root.is-capturing) {
+                            root.cancel-capture();
+                        } else {
+                            root.start-capture(root.action-id);
+                        }
+                    }
                 }
             }
         }
@@ -148,6 +218,9 @@ export component SettingsModal inherits Rectangle {
     callback close-requested();
     callback open-projects-root();
     callback change-projects-root();
+    callback capture-started();
+    callback reset-shortcuts();
+    callback confirm-shortcut-conflict();
 
     visible: root.open;
     background: Theme.shadow;
@@ -251,7 +324,7 @@ export component SettingsModal inherits Rectangle {
                             icon: @image-url("../icons/sliders.svg");
                             label: "Geral";
                             active: root.active-section == 0;
-                            clicked => { root.active-section = 0; }
+                            clicked => { ShortcutState.capturing-action = ""; root.active-section = 0; }
                         }
 
                         SettingsNavItem {
@@ -265,7 +338,7 @@ export component SettingsModal inherits Rectangle {
                             icon: @image-url("../icons/sparkles.svg");
                             label: "Sobre";
                             active: root.active-section == 2;
-                            clicked => { root.active-section = 2; }
+                            clicked => { ShortcutState.capturing-action = ""; root.active-section = 2; }
                         }
                     }
                 }
@@ -442,9 +515,69 @@ export component SettingsModal inherits Rectangle {
                     if root.active-section == 1 : VerticalLayout {
                         padding-left: 28px;
                         padding-right: 20px;
-                        padding-top: 20px;
-                        padding-bottom: 20px;
+                        padding-top: 18px;
+                        padding-bottom: 18px;
                         spacing: 12px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: Theme.spacing-sm;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: ShortcutState.capturing-action != ""
+                                    ? "Pressione a tecla ou combinação desejada (Esc cancela)."
+                                    : "Clique no ícone de lápis para alterar qualquer atalho.";
+                                color: ShortcutState.capturing-action != "" ? Theme.timeline-focus : Theme.ink-subtle;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+
+                            Rectangle {
+                                height: 26px;
+                                border-radius: Theme.radius-sm;
+                                background: reset-t.has-hover ? Theme.surface-hover : Theme.surface;
+                                border-width: Theme.border-width;
+                                border-color: Theme.border-strong;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 6px;
+                                    alignment: center;
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Image {
+                                            width: 11px;
+                                            height: 11px;
+                                            source: @image-url("../icons/refresh-cw.svg");
+                                            image-fit: contain;
+                                            colorize: Theme.ink-muted;
+                                        }
+                                    }
+
+                                    Text {
+                                        text: "Restaurar padrões";
+                                        color: Theme.ink-muted;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                reset-t := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.reset-shortcuts(); }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: Theme.border-width;
+                            background: Theme.border-subtle;
+                        }
 
                         shortcuts-flick := Flickable {
                             vertical-stretch: 1;
@@ -453,7 +586,7 @@ export component SettingsModal inherits Rectangle {
 
                             shortcuts-col := VerticalLayout {
                                 width: shortcuts-flick.width - 8px;
-                                spacing: 4px;
+                                spacing: 2px;
 
                                 Text {
                                     text: "REPRODUÇÃO E NAVEGAÇÃO";
@@ -463,11 +596,69 @@ export component SettingsModal inherits Rectangle {
                                     letter-spacing: 0.8px;
                                 }
 
-                                ShortcutRow { action-label: "Reproduzir / Pausar"; keys-label: "Espaço"; }
-                                ShortcutRow { action-label: "Avançar / Voltar 1 quadro"; keys-label: "← / →"; }
-                                ShortcutRow { action-label: "Take anterior / próximo"; keys-label: "Ctrl + ← / →"; }
-                                ShortcutRow { action-label: "Expandir Prévia / Sair da Tela Cheia"; keys-label: "F / Esc"; }
-                                ShortcutRow { action-label: "Zoom da timeline / Ajustar"; keys-label: "Ctrl + Scroll / + / - / 0"; }
+                                ShortcutRow {
+                                    action-id: "play_pause";
+                                    action-label: "Reproduzir / Pausar";
+                                    keys-label: ShortcutState.play-pause.label;
+                                    start-capture(id) => { ShortcutState.capturing-action = id; root.capture-started(); }
+                                    cancel-capture => { ShortcutState.capturing-action = ""; }
+                                }
+                                ShortcutRow {
+                                    action-id: "step_back";
+                                    action-label: "Voltar 1 quadro";
+                                    keys-label: ShortcutState.step-back.label;
+                                    start-capture(id) => { ShortcutState.capturing-action = id; root.capture-started(); }
+                                    cancel-capture => { ShortcutState.capturing-action = ""; }
+                                }
+                                ShortcutRow {
+                                    action-id: "step_forward";
+                                    action-label: "Avançar 1 quadro";
+                                    keys-label: ShortcutState.step-forward.label;
+                                    start-capture(id) => { ShortcutState.capturing-action = id; root.capture-started(); }
+                                    cancel-capture => { ShortcutState.capturing-action = ""; }
+                                }
+                                ShortcutRow {
+                                    action-id: "prev_take";
+                                    action-label: "Take anterior";
+                                    keys-label: ShortcutState.prev-take.label;
+                                    start-capture(id) => { ShortcutState.capturing-action = id; root.capture-started(); }
+                                    cancel-capture => { ShortcutState.capturing-action = ""; }
+                                }
+                                ShortcutRow {
+                                    action-id: "next_take";
+                                    action-label: "Próximo take";
+                                    keys-label: ShortcutState.next-take.label;
+                                    start-capture(id) => { ShortcutState.capturing-action = id; root.capture-started(); }
+                                    cancel-capture => { ShortcutState.capturing-action = ""; }
+                                }
+                                ShortcutRow {
+                                    action-id: "toggle_fullscreen";
+                                    action-label: "Expandir prévia";
+                                    keys-label: ShortcutState.toggle-fullscreen.label;
+                                    start-capture(id) => { ShortcutState.capturing-action = id; root.capture-started(); }
+                                    cancel-capture => { ShortcutState.capturing-action = ""; }
+                                }
+                                ShortcutRow {
+                                    action-id: "zoom_in";
+                                    action-label: "Aumentar zoom da timeline";
+                                    keys-label: ShortcutState.zoom-in.label;
+                                    start-capture(id) => { ShortcutState.capturing-action = id; root.capture-started(); }
+                                    cancel-capture => { ShortcutState.capturing-action = ""; }
+                                }
+                                ShortcutRow {
+                                    action-id: "zoom_out";
+                                    action-label: "Reduzir zoom da timeline";
+                                    keys-label: ShortcutState.zoom-out.label;
+                                    start-capture(id) => { ShortcutState.capturing-action = id; root.capture-started(); }
+                                    cancel-capture => { ShortcutState.capturing-action = ""; }
+                                }
+                                ShortcutRow {
+                                    action-id: "zoom_fit";
+                                    action-label: "Ajustar timeline à tela";
+                                    keys-label: ShortcutState.zoom-fit.label;
+                                    start-capture(id) => { ShortcutState.capturing-action = id; root.capture-started(); }
+                                    cancel-capture => { ShortcutState.capturing-action = ""; }
+                                }
 
                                 Rectangle {
                                     height: 12px;
@@ -482,13 +673,69 @@ export component SettingsModal inherits Rectangle {
                                     letter-spacing: 0.8px;
                                 }
 
-                                ShortcutRow { action-label: "Dividir clipe na agulha"; keys-label: "S / Ctrl + B"; }
-                                ShortcutRow { action-label: "Juntar clipes selecionados"; keys-label: "J"; }
-                                ShortcutRow { action-label: "Copiar e colar (duplicar)"; keys-label: "Ctrl + D"; }
-                                ShortcutRow { action-label: "Excluir selecionado"; keys-label: "Delete"; }
-                                ShortcutRow { action-label: "Mutar / Desmutar clipe"; keys-label: "M"; }
-                                ShortcutRow { action-label: "Adicionar Texto / Imagem / PiP"; keys-label: "T / I / P"; }
-                                ShortcutRow { action-label: "Gravar / Parar narração"; keys-label: "V"; }
+                                ShortcutRow {
+                                    action-id: "split";
+                                    action-label: "Dividir clipe na agulha";
+                                    keys-label: ShortcutState.split.label;
+                                    start-capture(id) => { ShortcutState.capturing-action = id; root.capture-started(); }
+                                    cancel-capture => { ShortcutState.capturing-action = ""; }
+                                }
+                                ShortcutRow {
+                                    action-id: "merge";
+                                    action-label: "Juntar clipes selecionados";
+                                    keys-label: ShortcutState.merge.label;
+                                    start-capture(id) => { ShortcutState.capturing-action = id; root.capture-started(); }
+                                    cancel-capture => { ShortcutState.capturing-action = ""; }
+                                }
+                                ShortcutRow {
+                                    action-id: "duplicate";
+                                    action-label: "Copiar e colar (duplicar)";
+                                    keys-label: ShortcutState.duplicate.label;
+                                    start-capture(id) => { ShortcutState.capturing-action = id; root.capture-started(); }
+                                    cancel-capture => { ShortcutState.capturing-action = ""; }
+                                }
+                                ShortcutRow {
+                                    action-id: "delete";
+                                    action-label: "Excluir selecionado";
+                                    keys-label: ShortcutState.delete-item.label;
+                                    start-capture(id) => { ShortcutState.capturing-action = id; root.capture-started(); }
+                                    cancel-capture => { ShortcutState.capturing-action = ""; }
+                                }
+                                ShortcutRow {
+                                    action-id: "mute";
+                                    action-label: "Mutar / Desmutar clipe";
+                                    keys-label: ShortcutState.mute.label;
+                                    start-capture(id) => { ShortcutState.capturing-action = id; root.capture-started(); }
+                                    cancel-capture => { ShortcutState.capturing-action = ""; }
+                                }
+                                ShortcutRow {
+                                    action-id: "add_text";
+                                    action-label: "Adicionar Texto";
+                                    keys-label: ShortcutState.add-text.label;
+                                    start-capture(id) => { ShortcutState.capturing-action = id; root.capture-started(); }
+                                    cancel-capture => { ShortcutState.capturing-action = ""; }
+                                }
+                                ShortcutRow {
+                                    action-id: "add_image";
+                                    action-label: "Adicionar Imagem";
+                                    keys-label: ShortcutState.add-image.label;
+                                    start-capture(id) => { ShortcutState.capturing-action = id; root.capture-started(); }
+                                    cancel-capture => { ShortcutState.capturing-action = ""; }
+                                }
+                                ShortcutRow {
+                                    action-id: "add_pip";
+                                    action-label: "Adicionar Vídeo PiP";
+                                    keys-label: ShortcutState.add-pip.label;
+                                    start-capture(id) => { ShortcutState.capturing-action = id; root.capture-started(); }
+                                    cancel-capture => { ShortcutState.capturing-action = ""; }
+                                }
+                                ShortcutRow {
+                                    action-id: "voiceover";
+                                    action-label: "Gravar / Parar narração";
+                                    keys-label: ShortcutState.voiceover.label;
+                                    start-capture(id) => { ShortcutState.capturing-action = id; root.capture-started(); }
+                                    cancel-capture => { ShortcutState.capturing-action = ""; }
+                                }
 
                                 Rectangle {
                                     height: 12px;
@@ -503,9 +750,48 @@ export component SettingsModal inherits Rectangle {
                                     letter-spacing: 0.8px;
                                 }
 
-                                ShortcutRow { action-label: "Selecionar todos / vários takes"; keys-label: "Ctrl + A / Ctrl·Shift + Clique"; }
-                                ShortcutRow { action-label: "Importar vídeos / Exportar"; keys-label: "Ctrl + I / Ctrl + E"; }
-                                ShortcutRow { action-label: "Desfazer / Refazer"; keys-label: "Ctrl + Z / Ctrl + Y"; }
+                                ShortcutRow {
+                                    action-id: "save";
+                                    action-label: "Salvar projeto";
+                                    keys-label: ShortcutState.save.label;
+                                    start-capture(id) => { ShortcutState.capturing-action = id; root.capture-started(); }
+                                    cancel-capture => { ShortcutState.capturing-action = ""; }
+                                }
+                                ShortcutRow {
+                                    action-id: "select_all";
+                                    action-label: "Selecionar todos os clipes";
+                                    keys-label: ShortcutState.select-all.label;
+                                    start-capture(id) => { ShortcutState.capturing-action = id; root.capture-started(); }
+                                    cancel-capture => { ShortcutState.capturing-action = ""; }
+                                }
+                                ShortcutRow {
+                                    action-id: "import_video";
+                                    action-label: "Importar vídeos";
+                                    keys-label: ShortcutState.import-video.label;
+                                    start-capture(id) => { ShortcutState.capturing-action = id; root.capture-started(); }
+                                    cancel-capture => { ShortcutState.capturing-action = ""; }
+                                }
+                                ShortcutRow {
+                                    action-id: "export";
+                                    action-label: "Exportar vídeo completo";
+                                    keys-label: ShortcutState.export-video.label;
+                                    start-capture(id) => { ShortcutState.capturing-action = id; root.capture-started(); }
+                                    cancel-capture => { ShortcutState.capturing-action = ""; }
+                                }
+                                ShortcutRow {
+                                    action-id: "undo";
+                                    action-label: "Desfazer";
+                                    keys-label: ShortcutState.undo.label;
+                                    start-capture(id) => { ShortcutState.capturing-action = id; root.capture-started(); }
+                                    cancel-capture => { ShortcutState.capturing-action = ""; }
+                                }
+                                ShortcutRow {
+                                    action-id: "redo";
+                                    action-label: "Refazer";
+                                    keys-label: ShortcutState.redo.label;
+                                    start-capture(id) => { ShortcutState.capturing-action = id; root.capture-started(); }
+                                    cancel-capture => { ShortcutState.capturing-action = ""; }
+                                }
                             }
                         }
                     }
@@ -557,6 +843,110 @@ export component SettingsModal inherits Rectangle {
                             label: "Pipeline de mídia";
                             description: "Compatível com arquivos MP4 padrão sem conversão proprietária.";
                             value-label: "FFmpeg · H.264 / HEVC";
+                        }
+                    }
+                }
+            }
+        }
+        // Confirmation Card when a newly chosen shortcut conflicts with another action
+        if ShortcutState.conflict-open : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: Theme.shadow;
+
+            TouchArea {
+                clicked => { ShortcutState.conflict-open = false; }
+                scroll-event(ev) => { return accept; }
+            }
+
+            Rectangle {
+                width: Math.min(400px, parent.width - 48px);
+                height: conflict-card-col.preferred-height;
+                border-radius: Theme.radius-md;
+                background: Theme.surface-elevated;
+                border-width: Theme.border-width;
+                border-color: Theme.border-strong;
+
+                TouchArea {
+                    scroll-event(ev) => { return accept; }
+                }
+
+                conflict-card-col := VerticalLayout {
+                    padding: 20px;
+                    spacing: 14px;
+
+                    VerticalLayout {
+                        spacing: 6px;
+
+                        Text {
+                            text: "Atalho já em uso";
+                            color: Theme.ink;
+                            font-size: 14px;
+                            font-weight: 700;
+                        }
+
+                        Text {
+                            text: "A tecla \"" + ShortcutState.conflict-key-label + "\" já está atribuída a \"" + ShortcutState.conflict-displaced-name + "\".\n\nSe continuar, \"" + ShortcutState.conflict-displaced-name + "\" ficará sem atalho definido.";
+                            color: Theme.ink-muted;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 8px;
+
+                        Rectangle {
+                            height: 30px;
+                            border-radius: Theme.radius-sm;
+                            background: cancel-conf-t.has-hover ? Theme.surface-hover : Theme.surface;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-strong;
+
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                alignment: center;
+
+                                Text {
+                                    text: "Cancelar";
+                                    color: Theme.ink;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            cancel-conf-t := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { ShortcutState.conflict-open = false; }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 30px;
+                            border-radius: Theme.radius-sm;
+                            background: confirm-conf-t.has-hover ? Theme.accent-hover : Theme.accent;
+
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                alignment: center;
+
+                                Text {
+                                    text: "Substituir";
+                                    color: Theme.accent-ink;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            confirm-conf-t := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.confirm-shortcut-conflict(); }
+                            }
                         }
                     }
                 }

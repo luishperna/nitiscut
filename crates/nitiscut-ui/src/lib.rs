@@ -221,8 +221,8 @@ mod generated {
 }
 
 pub use generated::{
-    AudioClipItem, CameraProfileItem, MainWindow, OverlayTrackItem, ProjectCardItem, Theme,
-    TimelineClipItem, ViewportOverlayItem,
+    AudioClipItem, CameraProfileItem, MainWindow, OverlayTrackItem, ProjectCardItem,
+    ShortcutBinding, ShortcutState, Theme, TimelineClipItem, ViewportOverlayItem,
 };
 
 /// Errors emitted by the Slint presentation layer.
@@ -406,6 +406,9 @@ pub fn apply_timeline_snapshot(window: &MainWindow, snap: &TimelineSnapshot) {
     window.set_base_track_locked(snap.base_track_locked);
     window.set_audio_track_locked(snap.audio_track_locked);
     window.set_playhead_fraction(snap.playhead_fraction);
+    window.set_timeline_content_end_frac(snap.content_end_fraction);
+    window.set_timeline_sel_start_frac(snap.selection_start_fraction);
+    window.set_timeline_sel_width_frac(snap.selection_width_fraction);
     window.set_total_duration_label(SharedString::from(snap.total_duration_label.as_str()));
     window.set_timeline_duration_secs(snap.display_duration_secs);
     window.set_timecode(SharedString::from(snap.playhead_timecode.as_str()));

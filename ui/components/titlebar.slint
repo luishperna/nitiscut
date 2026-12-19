@@ -3,6 +3,7 @@
 
 import { Theme } from "../theme.slint";
 import { IconButton, TooltipState } from "icon_button.slint";
+import { ShortcutState } from "shortcuts.slint";
 
 component ModeTab inherits Rectangle {
     in property <string> label;
@@ -351,8 +352,8 @@ export component TitleBar inherits Rectangle {
                     property <string> tooltip-label: root.save-status == 2
                         ? "Salvando..."
                         : (root.save-status == 1
-                            ? "Alterações não salvas · Salvar (Ctrl+S)"
-                            : "Tudo salvo (Ctrl+S)");
+                            ? ("Alterações não salvas · Salvar" + ShortcutState.suffix(ShortcutState.save))
+                            : ("Tudo salvo" + ShortcutState.suffix(ShortcutState.save)));
                     width: 26px;
                     height: 26px;
                     border-radius: Theme.radius-sm;
@@ -473,7 +474,7 @@ export component TitleBar inherits Rectangle {
                                     ? "Pare a gravação antes de exportar"
                                     : (!root.has-clips
                                         ? "Adicione ou grave um vídeo para exportar"
-                                        : "Exportar Vídeo Completo (Ctrl+E)");
+                                        : ("Exportar Vídeo Completo" + ShortcutState.suffix(ShortcutState.export-video)));
                                 TooltipState.anchor-x = export-btn.absolute-position.x + export-btn.width / 2;
                                 TooltipState.anchor-y = export-btn.absolute-position.y + export-btn.height + 8px;
                                 TooltipState.below = true;

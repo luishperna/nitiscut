@@ -12,6 +12,7 @@ import { VoiceoverOverlay } from "components/voiceover_overlay.slint";
 import { ExportModal } from "components/export_modal.slint";
 import { SettingsModal } from "components/settings_modal.slint";
 import { TooltipOverlay } from "components/icon_button.slint";
+import { ShortcutState, ShortcutBinding } from "components/shortcuts.slint";
 import {
     MagneticTimeline,
     TimelineClipItem,
@@ -19,7 +20,7 @@ import {
     AudioClipItem,
 } from "components/timeline.slint";
 
-export { Theme, ProjectCardItem, CameraProfileItem, TimelineClipItem, OverlayTrackItem, ViewportOverlayItem, AudioClipItem }
+export { Theme, ProjectCardItem, CameraProfileItem, TimelineClipItem, OverlayTrackItem, ViewportOverlayItem, AudioClipItem, ShortcutState, ShortcutBinding }
 
 export component MainWindow inherits Window {
     title: "NitisCut";
@@ -103,6 +104,14 @@ export component MainWindow inherits Window {
     in-out property <float> timeline-duration-secs: 10.0;
     in-out property <int> timeline-zoom-cmd: 0; // +1 zoom in, -1 zoom out, 2 fit
     in-out property <int> timeline-zoom-seq: 0;
+    in-out property <int> timeline-reveal-seq: 0;
+    in-out property <float> timeline-px-per-sec: 16.0;
+    in-out property <length> timeline-scroll-x: 0px;
+    in-out property <bool> timeline-has-saved-scroll: false;
+    in-out property <length> timeline-lane-w: 800px;
+    in-out property <float> timeline-content-end-frac: 1.0;
+    in-out property <float> timeline-sel-start-frac: 0.0;
+    in-out property <float> timeline-sel-width-frac: 0.0;
     in-out property <int> selected-count: 0;
     in-out property <string> clip-speed-label: "1.0x";
     in-out property <float> clip-speed-value: 1.0;
@@ -174,6 +183,9 @@ export component MainWindow inherits Window {
     callback open-active-project-folder();
     callback open-projects-root-folder();
     callback change-projects-root-folder();
+    callback rebind-shortcut(string, string, bool, bool, bool);
+    callback confirm-rebind-shortcut(string, string, bool, bool, bool);
+    callback reset-shortcuts();
     callback project-search-changed(string);
     callback project-sort-changed(int);
     callback refresh-projects();
@@ -286,12 +298,38 @@ export component MainWindow inherits Window {
         key-pressed(event) => {
             root.ctrl-held = event.modifiers.control || event.text == Key.Control;
             root.shift-held = event.modifiers.shift || event.text == Key.Shift;
+
+            // Interactive shortcut capture inside Settings -> Atalhos
+            if (root.settings-modal-open && ShortcutState.capturing-action != "") {
+                if (event.text == Key.Escape) {
+                    ShortcutState.capturing-action = "";
+                    return accept;
+                }
+                if (ShortcutState.is-modifier-only(event.text)) {
+                    return accept;
+                }
+                root.rebind-shortcut(
+                    ShortcutState.capturing-action,
+                    ShortcutState.normalize-key(event.text),
+                    event.modifiers.control,
+                    event.modifiers.shift,
+                    event.modifiers.alt,
+                );
+                ShortcutState.capturing-action = "";
+                return accept;
+            }
+
             if (event.text == Key.Escape) {
                 if (root.export-modal-open && !root.is-exporting) {
                     root.export-modal-open = false;
                     return accept;
                 }
                 if (root.settings-modal-open) {
+                    if (ShortcutState.conflict-open) {
+                        ShortcutState.conflict-open = false;
+                        return accept;
+                    }
+                    ShortcutState.capturing-action = "";
                     root.settings-modal-open = false;
                     return accept;
                 }
@@ -308,90 +346,88 @@ export component MainWindow inherits Window {
                     return accept;
                 }
             }
+
             if (root.active-mode != 0 && !root.export-modal-open && !root.settings-modal-open) {
-                if (event.modifiers.control && (event.text == "s" || event.text == "S")) {
+                if (ShortcutState.matches(ShortcutState.save, ShortcutState.normalize-key(event.text), event.modifiers.control, event.modifiers.shift, event.modifiers.alt)) {
                     root.request-save();
                     return accept;
                 }
             }
             if (root.active-mode == 2 && !root.export-modal-open && !root.settings-modal-open) {
-                if (event.modifiers.control && (event.text == "a" || event.text == "A")) {
+                if (ShortcutState.matches(ShortcutState.select-all, ShortcutState.normalize-key(event.text), event.modifiers.control, event.modifiers.shift, event.modifiers.alt)) {
                     if (root.base-clips.length > 0 && !root.is-recording) {
                         root.select-all-clips();
                     }
                     return accept;
                 }
-                if (event.modifiers.control && (event.text == "i" || event.text == "I")) {
+                if (ShortcutState.matches(ShortcutState.import-video, ShortcutState.normalize-key(event.text), event.modifiers.control, event.modifiers.shift, event.modifiers.alt)) {
                     root.import-video-clicked();
                     return accept;
                 }
-                if (event.modifiers.control && (event.text == "e" || event.text == "E")) {
+                if (ShortcutState.matches(ShortcutState.export-video, ShortcutState.normalize-key(event.text), event.modifiers.control, event.modifiers.shift, event.modifiers.alt)) {
                     if (root.base-clips.length > 0 && !root.is-recording) {
                         root.export-modal-open = true;
                         root.request-export();
                     }
                     return accept;
                 }
-                if (event.modifiers.control && event.modifiers.shift && (event.text == "z" || event.text == "Z")) {
+                if (ShortcutState.matches(ShortcutState.redo, ShortcutState.normalize-key(event.text), event.modifiers.control, event.modifiers.shift, event.modifiers.alt)
+                    || (event.modifiers.control && event.modifiers.shift && (event.text == "z" || event.text == "Z"))) {
                     root.redo-clicked();
                     return accept;
                 }
-                if (event.modifiers.control && (event.text == "y" || event.text == "Y")) {
-                    root.redo-clicked();
-                    return accept;
-                }
-                if (event.modifiers.control && (event.text == "d" || event.text == "D")) {
+                if (ShortcutState.matches(ShortcutState.duplicate, ShortcutState.normalize-key(event.text), event.modifiers.control, event.modifiers.shift, event.modifiers.alt)) {
                     if ((root.selected-count > 0 || root.has-selected-overlay || root.has-selected-audio) && !root.is-recording) {
                         root.duplicate-selected-clicked();
                     }
                     return accept;
                 }
-                if (event.modifiers.control && (event.text == "z" || event.text == "Z")) {
+                if (ShortcutState.matches(ShortcutState.undo, ShortcutState.normalize-key(event.text), event.modifiers.control, event.modifiers.shift, event.modifiers.alt)) {
                     root.undo-clicked();
                     return accept;
                 }
-                if ((event.modifiers.control && (event.text == "b" || event.text == "B"))
-                    || (!event.modifiers.control && !event.modifiers.alt && (event.text == "s" || event.text == "S"))) {
+                if (ShortcutState.matches(ShortcutState.split, ShortcutState.normalize-key(event.text), event.modifiers.control, event.modifiers.shift, event.modifiers.alt)) {
                     if ((root.base-clips.length > 0 || root.has-selected-audio || root.has-selected-overlay) && !root.is-recording) {
                         root.split-clicked();
                     }
                     return accept;
                 }
-                if (!event.modifiers.control && !event.modifiers.alt && (event.text == "j" || event.text == "J")) {
+                if (ShortcutState.matches(ShortcutState.merge, ShortcutState.normalize-key(event.text), event.modifiers.control, event.modifiers.shift, event.modifiers.alt)) {
                     if (root.selected-count >= 2 && !root.is-recording && !root.is-merging) {
                         root.merge-clicked();
                     }
                     return accept;
                 }
-                if (!event.modifiers.control && !event.modifiers.alt && (event.text == "t" || event.text == "T")) {
+                if (ShortcutState.matches(ShortcutState.add-text, ShortcutState.normalize-key(event.text), event.modifiers.control, event.modifiers.shift, event.modifiers.alt)) {
                     root.add-text-overlay();
                     return accept;
                 }
-                if (!event.modifiers.control && !event.modifiers.alt && (event.text == "i" || event.text == "I")) {
+                if (ShortcutState.matches(ShortcutState.add-image, ShortcutState.normalize-key(event.text), event.modifiers.control, event.modifiers.shift, event.modifiers.alt)) {
                     root.add-image-overlay();
                     return accept;
                 }
-                if (!event.modifiers.control && !event.modifiers.alt && (event.text == "p" || event.text == "P")) {
+                if (ShortcutState.matches(ShortcutState.add-pip, ShortcutState.normalize-key(event.text), event.modifiers.control, event.modifiers.shift, event.modifiers.alt)) {
                     root.add-pip-overlay();
                     return accept;
                 }
-                if (!event.modifiers.control && !event.modifiers.alt && (event.text == "v" || event.text == "V")) {
+                if (ShortcutState.matches(ShortcutState.voiceover, ShortcutState.normalize-key(event.text), event.modifiers.control, event.modifiers.shift, event.modifiers.alt)) {
                     if ((root.base-clips.length > 0 && !root.is-recording) || root.voiceover-phase != 0) {
                         root.toggle-voiceover();
                     }
                     return accept;
                 }
-                if (!event.modifiers.control && !event.modifiers.alt && (event.text == "f" || event.text == "F")) {
+                if (ShortcutState.matches(ShortcutState.toggle-fullscreen, ShortcutState.normalize-key(event.text), event.modifiers.control, event.modifiers.shift, event.modifiers.alt)) {
                     root.preview-expanded = !root.preview-expanded;
                     return accept;
                 }
-                if (!event.modifiers.control && !event.modifiers.alt && (event.text == "m" || event.text == "M")) {
+                if (ShortcutState.matches(ShortcutState.mute, ShortcutState.normalize-key(event.text), event.modifiers.control, event.modifiers.shift, event.modifiers.alt)) {
                     if (root.selected-count > 0 || root.has-selected-audio) {
                         root.toggle-clip-muted();
                     }
                     return accept;
                 }
-                if (event.text == Key.Delete || event.text == Key.Backspace) {
+                if (ShortcutState.matches(ShortcutState.delete-item, ShortcutState.normalize-key(event.text), event.modifiers.control, event.modifiers.shift, event.modifiers.alt)
+                    || (ShortcutState.delete-item.key == "delete" && !ShortcutState.delete-item.ctrl && !ShortcutState.delete-item.shift && !ShortcutState.delete-item.alt && event.text == Key.Backspace)) {
                     if (root.has-selected-overlay) {
                         root.delete-selected-overlay();
                     } else if (root.selected-count > 0 || root.has-selected-audio) {
@@ -399,24 +435,24 @@ export component MainWindow inherits Window {
                     }
                     return accept;
                 }
-                if ((event.text == " " || event.text == Key.Space) && !event.repeat) {
+                if (ShortcutState.matches(ShortcutState.play-pause, ShortcutState.normalize-key(event.text), event.modifiers.control, event.modifiers.shift, event.modifiers.alt) && !event.repeat) {
                     root.toggle-playback();
                     return accept;
                 }
-                if (event.text == Key.LeftArrow) {
-                    if (event.modifiers.control) {
-                        root.prev-take-clicked();
-                    } else {
-                        root.step-frame(-1);
-                    }
+                if (ShortcutState.matches(ShortcutState.prev-take, ShortcutState.normalize-key(event.text), event.modifiers.control, event.modifiers.shift, event.modifiers.alt)) {
+                    root.prev-take-clicked();
                     return accept;
                 }
-                if (event.text == Key.RightArrow) {
-                    if (event.modifiers.control) {
-                        root.next-take-clicked();
-                    } else {
-                        root.step-frame(1);
-                    }
+                if (ShortcutState.matches(ShortcutState.next-take, ShortcutState.normalize-key(event.text), event.modifiers.control, event.modifiers.shift, event.modifiers.alt)) {
+                    root.next-take-clicked();
+                    return accept;
+                }
+                if (ShortcutState.matches(ShortcutState.step-back, ShortcutState.normalize-key(event.text), event.modifiers.control, event.modifiers.shift, event.modifiers.alt)) {
+                    root.step-frame(-1);
+                    return accept;
+                }
+                if (ShortcutState.matches(ShortcutState.step-forward, ShortcutState.normalize-key(event.text), event.modifiers.control, event.modifiers.shift, event.modifiers.alt)) {
+                    root.step-frame(1);
                     return accept;
                 }
                 if (event.text == Key.Home) {
@@ -429,17 +465,17 @@ export component MainWindow inherits Window {
                     root.seek-fraction(1.0);
                     return accept;
                 }
-                if (event.modifiers.control && (event.text == "+" || event.text == "=")) {
+                if (ShortcutState.matches(ShortcutState.zoom-in, ShortcutState.normalize-key(event.text), event.modifiers.control, event.modifiers.shift, event.modifiers.alt)) {
                     root.timeline-zoom-cmd = 1;
                     root.timeline-zoom-seq += 1;
                     return accept;
                 }
-                if (event.modifiers.control && event.text == "-") {
+                if (ShortcutState.matches(ShortcutState.zoom-out, ShortcutState.normalize-key(event.text), event.modifiers.control, event.modifiers.shift, event.modifiers.alt)) {
                     root.timeline-zoom-cmd = -1;
                     root.timeline-zoom-seq += 1;
                     return accept;
                 }
-                if (event.modifiers.control && event.text == "0") {
+                if (ShortcutState.matches(ShortcutState.zoom-fit, ShortcutState.normalize-key(event.text), event.modifiers.control, event.modifiers.shift, event.modifiers.alt)) {
                     root.timeline-zoom-cmd = 2;
                     root.timeline-zoom-seq += 1;
                     return accept;
@@ -541,6 +577,13 @@ export component MainWindow inherits Window {
                             editor-frame: root.editor-frame;
                             editor-clip-label: root.editor-clip-label;
                             playhead-fraction: root.playhead-fraction;
+                            timeline-duration-secs: root.timeline-duration-secs;
+                            timeline-px-per-sec: root.timeline-px-per-sec;
+                            timeline-scroll-x: root.timeline-scroll-x;
+                            timeline-lane-w: root.timeline-lane-w;
+                            timeline-content-end-frac: root.timeline-content-end-frac;
+                            timeline-sel-start-frac: root.timeline-sel-start-frac;
+                            timeline-sel-width-frac: root.timeline-sel-width-frac;
                             has-selected-clip: root.selected-count > 0;
                             has-selected-overlay: root.has-selected-overlay;
                             viewport-overlays: root.viewport-overlays;
@@ -555,6 +598,7 @@ export component MainWindow inherits Window {
                             prev-take-clicked => { root.prev-take-clicked(); }
                             next-take-clicked => { root.next-take-clicked(); }
                             seek-timecode(tc) => { root.seek-timecode(tc); }
+                            seek-fraction(frac) => { key-scope.focus(); root.seek-fraction(frac); }
                             toggle-orientation-menu(rx, ty) => {
                                 root.orientation-menu-right-x = rx;
                                 root.orientation-menu-top-y = ty;
@@ -684,6 +728,11 @@ export component MainWindow inherits Window {
                                 has-selected-audio: root.has-selected-audio;
                                 external-zoom-cmd: root.timeline-zoom-cmd;
                                 external-zoom-seq: root.timeline-zoom-seq;
+                                reveal-playhead-seq: root.timeline-reveal-seq;
+                                px-per-sec-val <=> root.timeline-px-per-sec;
+                                scroll-x <=> root.timeline-scroll-x;
+                                has-saved-scroll <=> root.timeline-has-saved-scroll;
+                                reported-lane-w <=> root.timeline-lane-w;
 
                                 seek-fraction(frac) => { key-scope.focus(); root.seek-fraction(frac); }
                                 clip-clicked(idx) => { key-scope.focus(); root.clip-clicked(idx, root.ctrl-held, root.shift-held); }
@@ -861,9 +910,29 @@ export component MainWindow inherits Window {
             open: root.settings-modal-open;
             projects-root-label: root.projects-root-label;
 
-            close-requested => { root.settings-modal-open = false; }
+            close-requested => {
+                ShortcutState.capturing-action = "";
+                ShortcutState.conflict-open = false;
+                root.settings-modal-open = false;
+            }
             open-projects-root => { root.open-projects-root-folder(); }
             change-projects-root => { root.change-projects-root-folder(); }
+            capture-started => { key-scope.focus(); }
+            reset-shortcuts => {
+                ShortcutState.capturing-action = "";
+                ShortcutState.conflict-open = false;
+                root.reset-shortcuts();
+            }
+            confirm-shortcut-conflict => {
+                ShortcutState.conflict-open = false;
+                root.confirm-rebind-shortcut(
+                    ShortcutState.conflict-target-action,
+                    ShortcutState.conflict-pending-key,
+                    ShortcutState.conflict-pending-ctrl,
+                    ShortcutState.conflict-pending-shift,
+                    ShortcutState.conflict-pending-alt,
+                );
+            }
         }
 
         // Global Floating Tooltip Layer (always on top, never clipped)

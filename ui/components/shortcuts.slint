@@ -1,0 +1,134 @@
+// NitisCut Global Shortcut Registry (In-Memory O(1) Lookup & Dynamic Tooltips)
+// License: GPL-3.0-only
+
+export struct ShortcutBinding {
+    key: string,
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+    label: string,
+}
+
+export global ShortcutState {
+    // Reprodução e Navegação
+    in-out property <ShortcutBinding> play-pause: { key: "space", ctrl: false, shift: false, alt: false, label: "Espaço" };
+    in-out property <ShortcutBinding> step-back: { key: "left", ctrl: false, shift: false, alt: false, label: "←" };
+    in-out property <ShortcutBinding> step-forward: { key: "right", ctrl: false, shift: false, alt: false, label: "→" };
+    in-out property <ShortcutBinding> prev-take: { key: "left", ctrl: true, shift: false, alt: false, label: "Ctrl+←" };
+    in-out property <ShortcutBinding> next-take: { key: "right", ctrl: true, shift: false, alt: false, label: "Ctrl+→" };
+    in-out property <ShortcutBinding> toggle-fullscreen: { key: "f", ctrl: false, shift: false, alt: false, label: "F" };
+    in-out property <ShortcutBinding> zoom-in: { key: "=", ctrl: true, shift: false, alt: false, label: "Ctrl++" };
+    in-out property <ShortcutBinding> zoom-out: { key: "-", ctrl: true, shift: false, alt: false, label: "Ctrl+-" };
+    in-out property <ShortcutBinding> zoom-fit: { key: "0", ctrl: true, shift: false, alt: false, label: "Ctrl+0" };
+
+    // Edição e Camadas
+    in-out property <ShortcutBinding> split: { key: "s", ctrl: false, shift: false, alt: false, label: "S" };
+    in-out property <ShortcutBinding> merge: { key: "j", ctrl: false, shift: false, alt: false, label: "J" };
+    in-out property <ShortcutBinding> duplicate: { key: "d", ctrl: true, shift: false, alt: false, label: "Ctrl+D" };
+    in-out property <ShortcutBinding> delete-item: { key: "delete", ctrl: false, shift: false, alt: false, label: "Del" };
+    in-out property <ShortcutBinding> mute: { key: "m", ctrl: false, shift: false, alt: false, label: "M" };
+    in-out property <ShortcutBinding> add-text: { key: "t", ctrl: false, shift: false, alt: false, label: "T" };
+    in-out property <ShortcutBinding> add-image: { key: "i", ctrl: false, shift: false, alt: false, label: "I" };
+    in-out property <ShortcutBinding> add-pip: { key: "p", ctrl: false, shift: false, alt: false, label: "P" };
+    in-out property <ShortcutBinding> voiceover: { key: "v", ctrl: false, shift: false, alt: false, label: "V" };
+
+    // Projeto e Seleção
+    in-out property <ShortcutBinding> save: { key: "s", ctrl: true, shift: false, alt: false, label: "Ctrl+S" };
+    in-out property <ShortcutBinding> select-all: { key: "a", ctrl: true, shift: false, alt: false, label: "Ctrl+A" };
+    in-out property <ShortcutBinding> import-video: { key: "i", ctrl: true, shift: false, alt: false, label: "Ctrl+I" };
+    in-out property <ShortcutBinding> export-video: { key: "e", ctrl: true, shift: false, alt: false, label: "Ctrl+E" };
+    in-out property <ShortcutBinding> undo: { key: "z", ctrl: true, shift: false, alt: false, label: "Ctrl+Z" };
+    in-out property <ShortcutBinding> redo: { key: "y", ctrl: true, shift: false, alt: false, label: "Ctrl+Y" };
+
+    // Active rebind capture state (non-empty action id while listening for a new key)
+    in-out property <string> capturing-action: "";
+    // Pending conflict confirmation card state (shown before applying a conflicting rebind)
+    in-out property <bool> conflict-open: false;
+    in-out property <string> conflict-key-label: "";
+    in-out property <string> conflict-target-action: "";
+    in-out property <string> conflict-displaced-name: "";
+    in-out property <string> conflict-pending-key: "";
+    in-out property <bool> conflict-pending-ctrl: false;
+    in-out property <bool> conflict-pending-shift: false;
+    in-out property <bool> conflict-pending-alt: false;
+
+    public pure function is-modifier-only(text: string) -> bool {
+        text == ""
+            || text == Key.Control
+            || text == Key.ControlR
+            || text == Key.Shift
+            || text == Key.ShiftR
+            || text == Key.Alt
+            || text == Key.AltGr
+            || text == Key.Meta
+            || text == Key.MetaR
+    }
+
+    public pure function normalize-key(text: string) -> string {
+        text == " " || text == Key.Space ? "space"
+        : text == Key.LeftArrow ? "left"
+        : text == Key.RightArrow ? "right"
+        : text == Key.UpArrow ? "up"
+        : text == Key.DownArrow ? "down"
+        : text == Key.Delete ? "delete"
+        : text == Key.Backspace ? "backspace"
+        : text == Key.Return ? "enter"
+        : text == Key.Tab ? "tab"
+        : text == Key.Home ? "home"
+        : text == Key.End ? "end"
+        : text == Key.PageUp ? "pageup"
+        : text == Key.PageDown ? "pagedown"
+        : text == Key.F1 ? "f1"
+        : text == Key.F2 ? "f2"
+        : text == Key.F3 ? "f3"
+        : text == Key.F4 ? "f4"
+        : text == Key.F5 ? "f5"
+        : text == Key.F6 ? "f6"
+        : text == Key.F7 ? "f7"
+        : text == Key.F8 ? "f8"
+        : text == Key.F9 ? "f9"
+        : text == Key.F10 ? "f10"
+        : text == Key.F11 ? "f11"
+        : text == Key.F12 ? "f12"
+        : text == "A" || text == "a" ? "a"
+        : text == "B" || text == "b" ? "b"
+        : text == "C" || text == "c" ? "c"
+        : text == "D" || text == "d" ? "d"
+        : text == "E" || text == "e" ? "e"
+        : text == "F" || text == "f" ? "f"
+        : text == "G" || text == "g" ? "g"
+        : text == "H" || text == "h" ? "h"
+        : text == "I" || text == "i" ? "i"
+        : text == "J" || text == "j" ? "j"
+        : text == "K" || text == "k" ? "k"
+        : text == "L" || text == "l" ? "l"
+        : text == "M" || text == "m" ? "m"
+        : text == "N" || text == "n" ? "n"
+        : text == "O" || text == "o" ? "o"
+        : text == "P" || text == "p" ? "p"
+        : text == "Q" || text == "q" ? "q"
+        : text == "R" || text == "r" ? "r"
+        : text == "S" || text == "s" ? "s"
+        : text == "T" || text == "t" ? "t"
+        : text == "U" || text == "u" ? "u"
+        : text == "V" || text == "v" ? "v"
+        : text == "W" || text == "w" ? "w"
+        : text == "X" || text == "x" ? "x"
+        : text == "Y" || text == "y" ? "y"
+        : text == "Z" || text == "z" ? "z"
+        : text == "+" ? "="
+        : text
+    }
+
+    public pure function matches(b: ShortcutBinding, norm-key: string, ctrl: bool, shift: bool, alt: bool) -> bool {
+        b.key != ""
+            && b.key == norm-key
+            && b.ctrl == ctrl
+            && b.shift == shift
+            && b.alt == alt
+    }
+
+    public pure function suffix(b: ShortcutBinding) -> string {
+        b.label != "" ? (" (" + b.label + ")") : ""
+    }
+}
