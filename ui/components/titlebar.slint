@@ -130,12 +130,40 @@ export component TitleBar inherits Rectangle {
             spacing: Theme.spacing-sm;
             alignment: start;
 
-            if root.active-mode == 0 : Text {
-                text: "NitisCut";
-                color: Theme.ink;
-                font-size: 13px;
-                font-weight: 700;
-                vertical-alignment: center;
+            if root.active-mode == 0 : HorizontalLayout {
+                spacing: 7px;
+                alignment: start;
+
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        width: 19px;
+                        height: 19px;
+                        source: @image-url("../icons/logo.svg");
+                        image-fit: contain;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 0px;
+                    alignment: start;
+
+                    Text {
+                        text: "Nitis";
+                        color: Theme.ink;
+                        font-size: 13px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+
+                    Text {
+                        text: "Cut";
+                        color: Theme.timeline-focus;
+                        font-size: 13px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
             }
 
             if root.active-mode != 0 : VerticalLayout {
@@ -148,7 +176,7 @@ export component TitleBar inherits Rectangle {
                     HorizontalLayout {
                         padding-left: 7px;
                         padding-right: 9px;
-                        spacing: 5px;
+                        spacing: 6px;
                         alignment: center;
 
                         VerticalLayout {
@@ -162,12 +190,35 @@ export component TitleBar inherits Rectangle {
                             }
                         }
 
-                        Text {
-                            text: "NitisCut";
-                            color: back-touch.has-hover ? Theme.accent-hover : Theme.ink;
-                            font-size: 13px;
-                            font-weight: 700;
-                            vertical-alignment: center;
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                width: 17px;
+                                height: 17px;
+                                source: @image-url("../icons/logo.svg");
+                                image-fit: contain;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 0px;
+                            alignment: start;
+
+                            Text {
+                                text: "Nitis";
+                                color: back-touch.has-hover ? Theme.accent-hover : Theme.ink;
+                                font-size: 13px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                text: "Cut";
+                                color: Theme.timeline-focus;
+                                font-size: 13px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
                         }
                     }
 
