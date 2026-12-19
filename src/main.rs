@@ -8,6 +8,7 @@
 mod audio_player;
 mod media_cache;
 mod runtime;
+mod shortcuts;
 
 use anyhow::Context;
 use crossbeam_channel::bounded;
@@ -19,8 +20,11 @@ use nitiscut_ui::{
     wire_editor_and_export_controls, wire_record_controls, wire_window_controls, MainWindow,
 };
 use runtime::{
-    drain_backend_events, format_saved_timestamp, save_project_timeline, AppRuntime, BackendUiEvent,
+    capture_timeline_view_state, drain_backend_events, format_saved_timestamp,
+    load_saved_shortcuts, preserve_saved_view_state, save_project_timeline, save_shortcuts_async,
+    AppRuntime, BackendUiEvent,
 };
+use shortcuts::{SavedShortcut, ShortcutRegistry};
 use slint::{ComponentHandle, Timer, TimerMode};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -221,7 +225,11 @@ fn main() -> anyhow::Result<()> {
                 if let Some(ws) = project_for_mode.borrow().as_ref() {
                     let ed = session_for_mode.borrow();
                     let mut current_tl = ed.timeline().clone();
-                    current_tl.saved_playhead_ms = ed.playhead().as_u64();
+                    if let Some(win) = weak_mode.upgrade() {
+                        capture_timeline_view_state(&win, &ed, &mut current_tl);
+                    } else {
+                        current_tl.saved_playhead_ms = ed.playhead().as_u64();
+                    }
                     if saved_for_mode.borrow().as_ref() != Some(&current_tl) {
                         save_project_timeline(ws, &current_tl);
                         *saved_for_mode.borrow_mut() = Some(current_tl);
@@ -246,6 +254,66 @@ fn main() -> anyhow::Result<()> {
         });
     }
 
+    // Load custom keyboard shortcuts once into memory and wire instant rebind/reset callbacks
+    let shortcut_registry = Rc::new(RefCell::new(ShortcutRegistry::from_saved(
+        &load_saved_shortcuts(),
+    )));
+    shortcut_registry.borrow().apply_to_window(&window);
+    {
+        let reg_for_rebind = Rc::clone(&shortcut_registry);
+        let weak_rebind = window.as_weak();
+        window.on_rebind_shortcut(move |action_id, key, ctrl, shift, alt| {
+            let mut reg = reg_for_rebind.borrow_mut();
+            let binding = SavedShortcut::new(key.as_str(), ctrl, shift, alt);
+            if let Some(displaced_name) = reg.find_conflict(action_id.as_str(), &binding) {
+                if let Some(win) = weak_rebind.upgrade() {
+                    let s = win.global::<nitiscut_ui::ShortcutState>();
+                    s.set_conflict_key_label(slint::SharedString::from(binding.format_label()));
+                    s.set_conflict_target_action(action_id);
+                    s.set_conflict_displaced_name(slint::SharedString::from(displaced_name));
+                    s.set_conflict_pending_key(key);
+                    s.set_conflict_pending_ctrl(ctrl);
+                    s.set_conflict_pending_shift(shift);
+                    s.set_conflict_pending_alt(alt);
+                    s.set_conflict_open(true);
+                }
+                return;
+            }
+            if reg.rebind_force(action_id.as_str(), binding) {
+                if let Some(win) = weak_rebind.upgrade() {
+                    reg.apply_to_window(&win);
+                }
+                save_shortcuts_async(reg.as_map().clone());
+            }
+        });
+    }
+    {
+        let reg_for_confirm = Rc::clone(&shortcut_registry);
+        let weak_confirm = window.as_weak();
+        window.on_confirm_rebind_shortcut(move |action_id, key, ctrl, shift, alt| {
+            let mut reg = reg_for_confirm.borrow_mut();
+            let binding = SavedShortcut::new(key.as_str(), ctrl, shift, alt);
+            if reg.rebind_force(action_id.as_str(), binding) {
+                if let Some(win) = weak_confirm.upgrade() {
+                    reg.apply_to_window(&win);
+                }
+                save_shortcuts_async(reg.as_map().clone());
+            }
+        });
+    }
+    {
+        let reg_for_reset = Rc::clone(&shortcut_registry);
+        let weak_reset = window.as_weak();
+        window.on_reset_shortcuts(move || {
+            let mut reg = reg_for_reset.borrow_mut();
+            reg.reset_defaults();
+            if let Some(win) = weak_reset.upgrade() {
+                reg.apply_to_window(&win);
+            }
+            save_shortcuts_async(reg.as_map().clone());
+        });
+    }
+
     // Manual Save button & Ctrl+S shortcut
     {
         let session_for_save = Rc::clone(&editor_session);
@@ -259,7 +327,11 @@ fn main() -> anyhow::Result<()> {
             if let Some(ws) = project_for_save.borrow().as_ref() {
                 let ed = session_for_save.borrow();
                 let mut current_tl = ed.timeline().clone();
-                current_tl.saved_playhead_ms = ed.playhead().as_u64();
+                if let Some(win) = weak_save.upgrade() {
+                    capture_timeline_view_state(&win, &ed, &mut current_tl);
+                } else {
+                    current_tl.saved_playhead_ms = ed.playhead().as_u64();
+                }
                 save_project_timeline(ws, &current_tl);
                 *saved_for_save.borrow_mut() = Some(current_tl);
                 *observed_for_save.borrow_mut() = None;
@@ -309,11 +381,10 @@ fn main() -> anyhow::Result<()> {
                     let still_dirty = project_for_poll.borrow().is_some() && {
                         let ed = session_for_poll.borrow();
                         let mut current_tl = ed.timeline().clone();
-                        let prev_saved_playhead = saved_for_poll
-                            .borrow()
-                            .as_ref()
-                            .map_or(0, |t| t.saved_playhead_ms);
-                        current_tl.saved_playhead_ms = prev_saved_playhead;
+                        preserve_saved_view_state(
+                            saved_for_poll.borrow().as_ref(),
+                            &mut current_tl,
+                        );
                         saved_for_poll.borrow().as_ref() != Some(&current_tl)
                     };
                     win.set_project_save_status(if still_dirty { 1 } else { 0 });
@@ -327,11 +398,7 @@ fn main() -> anyhow::Result<()> {
                 if let Some(ws) = project_for_poll.borrow().as_ref() {
                     let ed = session_for_poll.borrow();
                     let mut current_tl = ed.timeline().clone();
-                    let prev_saved_playhead = saved_for_poll
-                        .borrow()
-                        .as_ref()
-                        .map_or(0, |t| t.saved_playhead_ms);
-                    current_tl.saved_playhead_ms = prev_saved_playhead;
+                    preserve_saved_view_state(saved_for_poll.borrow().as_ref(), &mut current_tl);
                     let edits_changed = saved_for_poll.borrow().as_ref() != Some(&current_tl);
 
                     if !edits_changed {
@@ -350,7 +417,7 @@ fn main() -> anyhow::Result<()> {
                         } else {
                             let steps = idle_for_poll.get().saturating_add(1);
                             if steps >= 17 {
-                                current_tl.saved_playhead_ms = ed.playhead().as_u64();
+                                capture_timeline_view_state(&win, &ed, &mut current_tl);
                                 save_project_timeline(ws, &current_tl);
                                 *saved_for_poll.borrow_mut() = Some(current_tl);
                                 *observed_for_poll.borrow_mut() = None;
@@ -372,11 +439,11 @@ fn main() -> anyhow::Result<()> {
 
     window.run().context("Slint event loop exited with error")?;
 
-    // Final flush of any unsaved edits or playhead position on exit
+    // Final flush of any unsaved edits or timeline view state on exit
     if let Some(ws) = active_project.borrow().as_ref() {
         let ed = editor_session.borrow();
         let mut current_tl = ed.timeline().clone();
-        current_tl.saved_playhead_ms = ed.playhead().as_u64();
+        capture_timeline_view_state(&window, &ed, &mut current_tl);
         if last_saved_timeline.borrow().as_ref() != Some(&current_tl) {
             save_project_timeline(ws, &current_tl);
         }

@@ -368,32 +368,84 @@ fn app_settings_path() -> PathBuf {
     PathBuf::from("nitiscut_settings.json")
 }
 
-fn load_projects_root() -> PathBuf {
+fn load_settings_json() -> serde_json::Map<String, serde_json::Value> {
     let settings_file = app_settings_path();
     if let Ok(raw) = std::fs::read_to_string(&settings_file) {
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
-            if let Some(dir_str) = val.get("projects_root").and_then(|v| v.as_str()) {
-                let trimmed = dir_str.trim();
-                if !trimmed.is_empty() {
-                    return PathBuf::from(trimmed);
-                }
+        if let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(&raw)
+        {
+            return map;
+        }
+    }
+    serde_json::Map::new()
+}
+
+fn write_settings_json(map: &serde_json::Map<String, serde_json::Value>) {
+    let settings_file = app_settings_path();
+    if let Some(parent) = settings_file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&serde_json::Value::Object(map.clone())) {
+        let tmp = settings_file.with_extension(format!("json.tmp.{}", std::process::id()));
+        if std::fs::write(&tmp, &text).is_ok() {
+            if std::fs::rename(&tmp, &settings_file).is_err() {
+                let _ = std::fs::write(&settings_file, &text);
+                let _ = std::fs::remove_file(&tmp);
             }
+        } else {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
+
+fn load_projects_root() -> PathBuf {
+    let map = load_settings_json();
+    if let Some(dir_str) = map.get("projects_root").and_then(|v| v.as_str()) {
+        let trimmed = dir_str.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
         }
     }
     default_projects_root()
 }
 
 fn save_projects_root(dir: &Path) {
-    let settings_file = app_settings_path();
-    if let Some(parent) = settings_file.parent() {
-        let _ = std::fs::create_dir_all(parent);
+    let mut map = load_settings_json();
+    map.insert(
+        "projects_root".to_owned(),
+        serde_json::Value::String(dir.to_string_lossy().into_owned()),
+    );
+    write_settings_json(&map);
+}
+
+/// Loads persisted custom keyboard shortcuts once at startup from `settings.json`.
+pub fn load_saved_shortcuts() -> std::collections::BTreeMap<String, crate::shortcuts::SavedShortcut>
+{
+    let map = load_settings_json();
+    let mut out = std::collections::BTreeMap::new();
+    if let Some(obj) = map.get("shortcuts").and_then(|v| v.as_object()) {
+        for (action_id, val) in obj {
+            if let Some(binding) = crate::shortcuts::SavedShortcut::from_json(val) {
+                out.insert(action_id.clone(), binding);
+            }
+        }
     }
-    let payload = serde_json::json!({
-        "projects_root": dir.to_string_lossy(),
+    out
+}
+
+/// Persists updated keyboard shortcuts to `settings.json` on a background thread
+/// so the UI never blocks and no repeated reads happen during editing.
+pub fn save_shortcuts_async(
+    shortcuts: std::collections::BTreeMap<String, crate::shortcuts::SavedShortcut>,
+) {
+    std::thread::spawn(move || {
+        let mut map = load_settings_json();
+        let mut obj = serde_json::Map::new();
+        for (action_id, binding) in shortcuts {
+            obj.insert(action_id, binding.to_json());
+        }
+        map.insert("shortcuts".to_owned(), serde_json::Value::Object(obj));
+        write_settings_json(&map);
     });
-    if let Ok(text) = serde_json::to_string_pretty(&payload) {
-        let _ = std::fs::write(&settings_file, text);
-    }
 }
 
 fn open_url_in_browser(url: &str) {
@@ -2428,6 +2480,38 @@ fn spawn_parallel_clip_filmstrips(
     }
 }
 
+/// Captures the current playhead, zoom level, and horizontal scroll position from the UI
+/// into `timeline` so reopening the project restores the exact editor view.
+pub fn capture_timeline_view_state(window: &MainWindow, ed: &EditorSession, tl: &mut Timeline) {
+    tl.saved_playhead_ms = ed.playhead().as_u64();
+    let zoom = window.get_timeline_px_per_sec();
+    tl.saved_timeline_zoom = if zoom.is_finite() {
+        Some(zoom.clamp(0.05, 240.0))
+    } else {
+        None
+    };
+    let scroll_x = window.get_timeline_scroll_x();
+    tl.saved_timeline_scroll_x = if scroll_x.is_finite() {
+        Some(scroll_x.max(0.0))
+    } else {
+        None
+    };
+}
+
+/// Copies persisted view-only fields (playhead, zoom, scroll) from the last saved timeline
+/// so dirty-checking only flags real timeline edits.
+pub fn preserve_saved_view_state(saved: Option<&Timeline>, tl: &mut Timeline) {
+    if let Some(prev) = saved {
+        tl.saved_playhead_ms = prev.saved_playhead_ms;
+        tl.saved_timeline_zoom = prev.saved_timeline_zoom;
+        tl.saved_timeline_scroll_x = prev.saved_timeline_scroll_x;
+    } else {
+        tl.saved_playhead_ms = 0;
+        tl.saved_timeline_zoom = None;
+        tl.saved_timeline_scroll_x = None;
+    }
+}
+
 /// Atomically saves a project's non-destructive timeline edits to `<project>/project.json`.
 pub fn save_project_timeline(project: &ProjectWorkspace, timeline: &Timeline) {
     let target = project.project_file_path();
@@ -3749,11 +3833,11 @@ pub fn drain_backend_events(
                 cached_strips,
                 target_mode,
             } => {
-                // Flush pending edits & playhead from any previously open project before switching
+                // Flush pending edits & view state from any previously open project before switching
                 if let Some(prev_ws) = active_project.borrow().as_ref() {
                     let prev_ed = session.borrow();
                     let mut prev_tl = prev_ed.timeline().clone();
-                    prev_tl.saved_playhead_ms = prev_ed.playhead().as_u64();
+                    capture_timeline_view_state(window, &prev_ed, &mut prev_tl);
                     if last_saved_timeline.borrow().as_ref() != Some(&prev_tl) {
                         save_project_timeline(prev_ws, &prev_tl);
                     }
@@ -3778,6 +3862,17 @@ pub fn drain_backend_events(
                     tl
                 };
                 let restored_playhead_ms = new_timeline.saved_playhead_ms;
+                let restored_zoom = new_timeline
+                    .saved_timeline_zoom
+                    .filter(|z| z.is_finite())
+                    .map_or(16.0, |z| z.clamp(0.05, 240.0));
+                let has_saved_scroll = new_timeline
+                    .saved_timeline_scroll_x
+                    .is_some_and(|x| x.is_finite());
+                let restored_scroll_x = new_timeline
+                    .saved_timeline_scroll_x
+                    .filter(|x| x.is_finite())
+                    .map_or(0.0, |x| x.max(0.0));
 
                 let mut ed = session.borrow_mut();
                 *ed = EditorSession::new(new_timeline);
@@ -3785,6 +3880,10 @@ pub fn drain_backend_events(
                     ed.seek(TimecodeMs::new(restored_playhead_ms));
                 }
                 sync_editor_ui(window, &ed, &export_vm);
+
+                window.set_timeline_px_per_sec(restored_zoom);
+                window.set_timeline_scroll_x(restored_scroll_x);
+                window.set_timeline_has_saved_scroll(has_saved_scroll);
 
                 let mut initial_saved_tl = ed.timeline().clone();
                 initial_saved_tl.saved_playhead_ms = ed.playhead().as_u64();
@@ -3809,6 +3908,7 @@ pub fn drain_backend_events(
                     project.default_export_path().to_string_lossy().as_ref(),
                 ));
                 window.set_active_mode(target_mode);
+                window.set_timeline_reveal_seq(window.get_timeline_reveal_seq().wrapping_add(1));
 
                 if target_mode == 2 && !ed.timeline().base_track.is_empty() {
                     let _ = export_tx.try_send(ExportCommand::SeekPreview {
@@ -3825,7 +3925,7 @@ pub fn drain_backend_events(
                 ed.rebase_media_paths(&old_root, &new_project.root_dir);
                 sync_editor_ui(window, &ed, &export_vm);
                 let mut tl = ed.timeline().clone();
-                tl.saved_playhead_ms = ed.playhead().as_u64();
+                capture_timeline_view_state(window, &ed, &mut tl);
                 save_project_timeline(&new_project, &tl);
                 window.set_project_last_saved_at(SharedString::from(format_saved_timestamp(
                     std::time::SystemTime::now(),
