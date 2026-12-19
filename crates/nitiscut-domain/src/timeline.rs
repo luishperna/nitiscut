@@ -1031,6 +1031,12 @@ pub struct Timeline {
     /// Last persisted playhead position in milliseconds (restored on project reopen).
     #[serde(default)]
     pub saved_playhead_ms: u64,
+    /// Last persisted timeline horizontal zoom scale in pixels per second (restored on reopen).
+    #[serde(default)]
+    pub saved_timeline_zoom: Option<f32>,
+    /// Last persisted timeline horizontal scroll offset in logical pixels (restored on reopen).
+    #[serde(default)]
+    pub saved_timeline_scroll_x: Option<f32>,
 }
 
 impl Timeline {
@@ -1042,6 +1048,8 @@ impl Timeline {
             overlay_layers: Vec::new(),
             audio_track: AudioTrack::new(),
             saved_playhead_ms: 0,
+            saved_timeline_zoom: None,
+            saved_timeline_scroll_x: None,
         }
     }
 
