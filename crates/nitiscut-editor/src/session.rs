@@ -433,22 +433,39 @@ impl EditorSession {
         Ok(())
     }
 
-    /// Splits the currently selected audio clip at the playhead position.
+    /// Splits the currently selected audio clip (or, if the playhead moved past it onto another
+    /// audio clip, the clip under the playhead) at the playhead position, selecting the left
+    /// (preceding) half so intro trims and two-point cuts can be deleted immediately.
     pub fn split_selected_audio_at_playhead(
         &mut self,
     ) -> Result<(AudioClipId, AudioClipId), EditorError> {
         if self.timeline.audio_track.locked {
             return Err(EditorError::TrackLocked);
         }
-        let Some(id) = self.selected_audio_clip else {
+        let Some(selected_id) = self.selected_audio_clip else {
             return Err(EditorError::NoClipsSelected);
         };
         let split_ms = self.playhead.as_u64();
+        let target_id = self
+            .timeline
+            .audio_track
+            .clips()
+            .iter()
+            .find(|c| c.id == selected_id && split_ms > c.start_ms && split_ms < c.end_ms())
+            .or_else(|| {
+                self.timeline
+                    .audio_track
+                    .clips()
+                    .iter()
+                    .find(|c| split_ms > c.start_ms && split_ms < c.end_ms())
+            })
+            .map_or(selected_id, |c| c.id);
+
         let mut candidate = self.timeline.clone();
-        let (left_id, right_id) = candidate.audio_track.split_clip(id, split_ms)?;
+        let (left_id, right_id) = candidate.audio_track.split_clip(target_id, split_ms)?;
         self.push_undo_snapshot();
         self.timeline = candidate;
-        self.selected_audio_clip = Some(right_id);
+        self.selected_audio_clip = Some(left_id);
         Ok((left_id, right_id))
     }
 
@@ -726,20 +743,37 @@ impl EditorSession {
         Ok(())
     }
 
-    /// Splits the currently selected overlay item at the playhead position,
-    /// placing the right-hand half on a new layer and selecting it.
+    /// Splits the currently selected overlay item (or, if the playhead moved past it onto another
+    /// unlocked overlay, the topmost unlocked overlay under the playhead) at the playhead position,
+    /// placing the right-hand half on a new layer and selecting the left (preceding) half so
+    /// intro trims and two-point cuts can be deleted immediately.
     pub fn split_selected_overlay_at_playhead(
         &mut self,
     ) -> Result<(OverlayId, OverlayId), EditorError> {
-        let Some(id) = self.selected_overlay else {
+        let Some(selected_id) = self.selected_overlay else {
             return Err(EditorError::NoClipsSelected);
         };
-        if self.timeline.is_overlay_locked(id) {
+        if self.timeline.is_overlay_locked(selected_id) {
             return Err(EditorError::TrackLocked);
         }
         let split_ms = self.playhead.as_u64();
-        let Some((layer_name, item)) = self.timeline.overlay_item(id) else {
-            return Err(EditorError::Domain(DomainError::OverlayNotFound(id)));
+        let target_id = match self.timeline.overlay_item(selected_id) {
+            Some((_, item)) if split_ms > item.start_ms && split_ms < item.end_ms() => selected_id,
+            _ => self
+                .timeline
+                .overlay_layers_bottom_to_top()
+                .iter()
+                .rev()
+                .filter(|layer| !layer.locked)
+                .flat_map(|layer| layer.items().iter())
+                .find(|item| split_ms > item.start_ms && split_ms < item.end_ms())
+                .map_or(selected_id, |item| item.id),
+        };
+        if self.timeline.is_overlay_locked(target_id) {
+            return Err(EditorError::TrackLocked);
+        }
+        let Some((layer_name, item)) = self.timeline.overlay_item(target_id) else {
+            return Err(EditorError::Domain(DomainError::OverlayNotFound(target_id)));
         };
         let layer_name_owned = layer_name.to_owned();
         let (left, right) = item.split_at(split_ms)?;
@@ -747,13 +781,13 @@ impl EditorSession {
         let right_id = right.id;
 
         self.push_undo_snapshot();
-        if let Some(existing) = self.timeline.overlay_item_mut(id) {
+        if let Some(existing) = self.timeline.overlay_item_mut(target_id) {
             *existing = left;
         }
         let _ = self
             .timeline
             .add_overlay_on_new_layer(format!("{layer_name_owned} (2)"), right);
-        self.selected_overlay = Some(right_id);
+        self.selected_overlay = Some(left_id);
         Ok((left_id, right_id))
     }
 
@@ -768,7 +802,9 @@ impl EditorSession {
         Ok(removed)
     }
 
-    /// Splits the clip under the current playhead without creating gaps (RF01, RF05).
+    /// Splits the clip under the current playhead without creating gaps (RF01, RF05),
+    /// selecting the left (preceding) clip so intro trims and two-point segment cuts can be
+    /// deleted immediately.
     pub fn split_at_playhead(&mut self) -> Result<DomainEvent, EditorError> {
         if self.timeline.base_track.locked {
             return Err(EditorError::NoClipsSelected);
@@ -780,7 +816,7 @@ impl EditorSession {
 
         self.push_undo_snapshot();
         self.timeline = candidate;
-        self.selection.select_single(right_id);
+        self.selection.select_single(left_id);
 
         tracing::debug!(?original_id, ?left_id, ?right_id, "split clip at playhead");
         Ok(DomainEvent::ClipSplit {

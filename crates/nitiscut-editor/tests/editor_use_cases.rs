@@ -22,11 +22,11 @@ fn split_and_magnetic_delete_with_undo_redo_rf01_rf05() {
     assert!(matches!(event, DomainEvent::ClipSplit { .. }));
     assert_eq!(editor.timeline().base_track.len(), 2);
 
-    // Delete right half (auto-selected after split)
+    // Delete left half (auto-selected after split)
     let del_event = editor.delete_selected_clips().unwrap();
     assert!(matches!(del_event, DomainEvent::ClipsDeleted { .. }));
     assert_eq!(editor.timeline().base_track.len(), 1);
-    assert_eq!(editor.timeline().total_duration_ms(), 4_000);
+    assert_eq!(editor.timeline().total_duration_ms(), 6_000);
 
     // Undo delete -> restores both clips (10s)
     editor.undo().unwrap();
@@ -303,14 +303,16 @@ fn select_split_mute_and_delete_audio_clip_with_undo() {
     assert_eq!(audio_clips[1].source_start_ms, 3_000);
     assert_eq!(audio_clips[1].duration_ms(), 5_000);
 
-    // Right half is selected -> mute & delete it
+    // Left half is selected -> mute & delete it
     editor.set_selected_audio_muted(true).unwrap();
     assert!(editor.selected_audio_clip().unwrap().muted);
+    assert_eq!(editor.selected_audio_clip().unwrap().id, left_id);
     editor.remove_selected_audio_clip().unwrap();
     assert_eq!(editor.timeline().audio_track.clips().len(), 1);
+    assert_eq!(editor.timeline().audio_track.clips()[0].id, right_id);
     assert!(editor.selected_audio_clip().is_none());
 
-    // Undo restores the deleted right half
+    // Undo restores the deleted left half
     editor.undo().unwrap();
     assert_eq!(editor.timeline().audio_track.clips().len(), 2);
 }
@@ -448,10 +450,91 @@ fn audio_move_trim_and_overlay_split_at_playhead_with_undo() {
     let (left_id, right_id) = editor.split_selected_overlay_at_playhead().unwrap();
     assert_ne!(left_id, right_id);
     assert_eq!(editor.timeline().overlay_layers_bottom_to_top().len(), 2);
-    assert_eq!(editor.selected_overlay().unwrap().1.start_ms, 3_000);
+    assert_eq!(editor.selected_overlay().unwrap().1.id, left_id);
+    assert_eq!(editor.selected_overlay().unwrap().1.start_ms, 1_000);
     assert_eq!(editor.selected_overlay().unwrap().1.duration_ms(), 2_000);
 
     // Undo restores single unsplit overlay
     editor.undo().unwrap();
     assert_eq!(editor.timeline().overlay_layers_bottom_to_top().len(), 1);
+}
+
+#[test]
+fn two_point_split_selects_middle_segment_for_video_audio_and_overlay() {
+    let mut editor = EditorSession::default();
+    editor.append_video_clip(make_clip(10_000));
+
+    // Video: split at 2s (selects [0..2s]), then at 6s (selects [2s..6s]) -> delete removes [2s..6s]
+    editor.seek(TimecodeMs::new(2_000));
+    let DomainEvent::ClipSplit { left_id: v1, .. } = editor.split_at_playhead().unwrap() else {
+        panic!("expected ClipSplit");
+    };
+    assert!(editor.selection().is_selected(v1));
+
+    editor.seek(TimecodeMs::new(6_000));
+    let DomainEvent::ClipSplit {
+        left_id: v_mid,
+        right_id: v_tail,
+        ..
+    } = editor.split_at_playhead().unwrap()
+    else {
+        panic!("expected ClipSplit");
+    };
+    assert!(editor.selection().is_selected(v_mid));
+    assert!(!editor.selection().is_selected(v_tail));
+
+    editor.delete_selected_clips().unwrap();
+    assert_eq!(editor.timeline().base_track.len(), 2);
+    assert_eq!(editor.timeline().total_duration_ms(), 6_000);
+    assert_eq!(editor.playhead().as_u64(), 2_000);
+
+    // Audio: split at 2s (selects [0..2s]), then at 6s without re-selecting (selects [2s..6s])
+    let audio = AudioClip::new(PathBuf::from("narration.wav"), 0, 10_000, true).unwrap();
+    editor.attach_audio_clip(audio);
+    editor.select_audio_clip_at(0).unwrap();
+
+    editor.seek(TimecodeMs::new(2_000));
+    let (a1, _) = editor.split_selected_audio_at_playhead().unwrap();
+    assert_eq!(editor.selected_audio_clip_id(), Some(a1));
+
+    editor.seek(TimecodeMs::new(6_000));
+    let (a_mid, _) = editor.split_selected_audio_at_playhead().unwrap();
+    assert_eq!(editor.selected_audio_clip_id(), Some(a_mid));
+    assert_eq!(editor.selected_audio_clip().unwrap().start_ms, 2_000);
+    assert_eq!(editor.selected_audio_clip().unwrap().duration_ms(), 4_000);
+
+    editor.remove_selected_audio_clip().unwrap();
+    assert_eq!(editor.timeline().audio_track.clips().len(), 2);
+    assert_eq!(editor.timeline().audio_track.clips()[0].start_ms, 0);
+    assert_eq!(editor.timeline().audio_track.clips()[1].start_ms, 6_000);
+
+    // Overlay: split at 2s (selects [0..2s]), then at 6s without re-selecting (selects [2s..6s])
+    let ov = OverlayItem::new(
+        0,
+        10_000,
+        OverlayPosition::centered(),
+        OverlayContent::Text {
+            text: "Legenda".to_owned(),
+            font_size_px: 36,
+        },
+    )
+    .unwrap();
+    let DomainEvent::OverlayAdded { overlay_id, .. } = editor.add_overlay_on_new_layer("Texto", ov)
+    else {
+        panic!("expected OverlayAdded");
+    };
+    editor.select_overlay(overlay_id).unwrap();
+
+    editor.seek(TimecodeMs::new(2_000));
+    let (o1, _) = editor.split_selected_overlay_at_playhead().unwrap();
+    assert_eq!(editor.selected_overlay_id(), Some(o1));
+
+    editor.seek(TimecodeMs::new(6_000));
+    let (o_mid, _) = editor.split_selected_overlay_at_playhead().unwrap();
+    assert_eq!(editor.selected_overlay_id(), Some(o_mid));
+    assert_eq!(editor.selected_overlay().unwrap().1.start_ms, 2_000);
+    assert_eq!(editor.selected_overlay().unwrap().1.duration_ms(), 4_000);
+
+    editor.remove_selected_overlay().unwrap();
+    assert_eq!(editor.timeline().overlay_layers_bottom_to_top().len(), 2);
 }
