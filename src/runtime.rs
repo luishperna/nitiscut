@@ -29,6 +29,7 @@ use nitiscut_ui::record_vm::{RecordCommand, RecordViewModel};
 use nitiscut_ui::{
     register_audio_waveform, register_clip_filmstrip, register_pip_frame, sync_editor_ui,
     update_pip_viewport_frame, CameraProfileItem, MainWindow, ProjectCardItem,
+    FILMSTRIP_ATLAS_COLS, FILMSTRIP_ATLAS_TILE_H,
 };
 use slint::{Image, Model, ModelRc, Rgb8Pixel, SharedPixelBuffer, SharedString, VecModel, Weak};
 use std::cell::RefCell;
@@ -49,9 +50,16 @@ const EDITOR_REELS_H: u32 = 540;
 const EDITOR_PLAYBACK_FPS: u64 = 24;
 const PIP_PREVIEW_W: u32 = 320;
 const PIP_PREVIEW_H: u32 = 180;
-const FILMSTRIP_TILE_W: u32 = 112;
-const FILMSTRIP_TILE_H: u32 = 64;
-const FILMSTRIP_TILES: u32 = 5;
+/// Default atlas tile width (16:9) when the source resolution cannot be probed.
+const FILMSTRIP_DEFAULT_TILE_W: u32 = 112;
+const FILMSTRIP_MIN_TILE_W: u32 = 24;
+const FILMSTRIP_MAX_TILE_W: u32 = 128;
+/// Max atlas rows (`FILMSTRIP_ATLAS_COLS * 6 = 72` frames per source video).
+const FILMSTRIP_MAX_ROWS: u32 = 6;
+/// Concurrent FFmpeg row decoders per atlas (each input uses `-threads 1` + keyframe-only decode).
+const FILMSTRIP_ROW_WORKERS: usize = 3;
+/// Disk cache kind for v2 filmstrip atlases (supersedes the legacy 5-frame `clip_strip`).
+const FILMSTRIP_CACHE_KIND: &str = "clip_atlas";
 const PROJECT_THUMB_W: u32 = 480;
 const PROJECT_THUMB_H: u32 = 270;
 const BG_MEDIA_WORKERS: usize = 4;
@@ -944,90 +952,456 @@ fn extract_video_preview_frame_at(
     ))
 }
 
-fn extract_clip_filmstrip(path: &Path, duration_ms: u64) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
-    let total_w = FILMSTRIP_TILE_W * FILMSTRIP_TILES;
-    let total_h = FILMSTRIP_TILE_H;
-    if let Some(cached) = load_cached_rgb_buffer(path, "clip_strip", total_w, total_h) {
-        return Some(cached);
+/// Grid layout `(tile_w, rows)` of a clip filmstrip atlas.
+///
+/// Tiles keep the video's real aspect ratio (no letterbox padding) and the frame count scales
+/// with duration (~1 frame/s for short takes, capped at `FILMSTRIP_MAX_ROWS` rows). The layout
+/// is deterministic per file so the persistent disk cache key stays stable between sessions.
+fn clip_filmstrip_layout(path: &Path, duration_ms: u64) -> (u32, u32) {
+    let tile_h = FILMSTRIP_ATLAS_TILE_H;
+    let tile_w = probe_mp4_metadata_fast(path)
+        .and_then(|m| m.resolution)
+        .filter(|&(w, h)| w > 0 && h > 0)
+        .map(|(w, h)| {
+            let raw = f64::from(tile_h) * f64::from(w) / f64::from(h);
+            (((raw / 2.0).round() as u32) * 2).clamp(FILMSTRIP_MIN_TILE_W, FILMSTRIP_MAX_TILE_W)
+        })
+        .unwrap_or(FILMSTRIP_DEFAULT_TILE_W);
+    let secs = duration_ms.div_ceil(1000).max(1);
+    let rows = secs
+        .div_ceil(u64::from(FILMSTRIP_ATLAS_COLS))
+        .clamp(1, u64::from(FILMSTRIP_MAX_ROWS)) as u32;
+    (tile_w, rows)
+}
+
+/// Loads a previously generated filmstrip atlas from the persistent disk cache.
+fn load_cached_clip_filmstrip(
+    path: &Path,
+    duration_ms: u64,
+) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
+    let (tile_w, rows) = clip_filmstrip_layout(path, duration_ms);
+    load_cached_rgb_buffer(
+        path,
+        FILMSTRIP_CACHE_KIND,
+        tile_w * FILMSTRIP_ATLAS_COLS,
+        rows * FILMSTRIP_ATLAS_TILE_H,
+    )
+}
+
+/// Fast keyframe-only single-tile decode used as fallback when multi-seek `hstack` fails.
+fn extract_fast_keyframe_tile(
+    path: &Path,
+    position_ms: u64,
+    w: u32,
+    h: u32,
+) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
+    let seek_secs = format!("{:.3}", position_ms as f64 / 1000.0);
+    let vf = format!(
+        "scale={w}:{h}:force_original_aspect_ratio=decrease:flags=fast_bilinear,\
+         pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black"
+    );
+    let out = ffmpeg_command()
+        .args([
+            "-v",
+            "error",
+            "-threads",
+            "1",
+            "-skip_frame",
+            "nokey",
+            "-noaccurate_seek",
+            "-ss",
+            &seek_secs,
+            "-i",
+        ])
+        .arg(path)
+        .args([
+            "-an",
+            "-sn",
+            "-dn",
+            "-frames:v",
+            "1",
+            "-vf",
+            &vf,
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "pipe:1",
+        ])
+        .output()
+        .ok()?;
+    let expected = (w as usize) * (h as usize) * 3;
+    if !out.status.success() || out.stdout.len() < expected {
+        return None;
+    }
+    Some(SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
+        &out.stdout[..expected],
+        w,
+        h,
+    ))
+}
+
+/// Decodes one atlas row (`timestamps.len()` frames side by side) with a single FFmpeg
+/// multi-seek + `hstack` process using single-threaded keyframe-only decoding.
+/// Returns tightly packed RGB24 rows of `tile_h` lines.
+fn extract_filmstrip_row(
+    path: &Path,
+    timestamps: &[u64],
+    tile_w: u32,
+    tile_h: u32,
+) -> Option<Vec<u8>> {
+    let n = timestamps.len();
+    if n == 0 {
+        return None;
+    }
+    let mut cmd = ffmpeg_command();
+    cmd.args(["-v", "error"]);
+    for ts_ms in timestamps {
+        let seek_secs = format!("{:.3}", *ts_ms as f64 / 1000.0);
+        cmd.args([
+            "-threads",
+            "1",
+            "-skip_frame",
+            "nokey",
+            "-noaccurate_seek",
+            "-ss",
+            &seek_secs,
+            "-i",
+        ])
+        .arg(path);
     }
 
-    let expected = (total_w as usize) * (total_h as usize) * 3;
+    let mut filter = String::new();
+    for i in 0..n {
+        filter.push_str(&format!(
+            "[{i}:v]trim=end_frame=1,setpts=PTS-STARTPTS,\
+             scale={tile_w}:{tile_h}:force_original_aspect_ratio=decrease:flags=fast_bilinear,\
+             pad={tile_w}:{tile_h}:(ow-iw)/2:(oh-ih)/2:black[v{i}];"
+        ));
+    }
+    for i in 0..n {
+        filter.push_str(&format!("[v{i}]"));
+    }
+    filter.push_str(&format!("hstack=inputs={n}[out]"));
+
+    let out = cmd
+        .args([
+            "-filter_complex",
+            &filter,
+            "-map",
+            "[out]",
+            "-an",
+            "-sn",
+            "-dn",
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "pipe:1",
+        ])
+        .output()
+        .ok()?;
+    let expected = (tile_w as usize) * n * (tile_h as usize) * 3;
+    if !out.status.success() || out.stdout.len() < expected {
+        tracing::debug!(
+            path = %path.display(),
+            stderr = %String::from_utf8_lossy(&out.stderr).trim(),
+            "filmstrip row extraction failed; falling back to per-frame decode"
+        );
+        return None;
+    }
+    let mut bytes = out.stdout;
+    bytes.truncate(expected);
+    Some(bytes)
+}
+
+/// Copies a `tile_w x tile_h` RGB24 tile into the atlas at grid cell `(col, row)`.
+fn blit_atlas_tile(
+    atlas: &mut [u8],
+    atlas_w: u32,
+    tile: &[u8],
+    tile_w: u32,
+    tile_h: u32,
+    col: u32,
+    row: u32,
+) {
+    let tile_row_bytes = (tile_w as usize) * 3;
+    let atlas_row_bytes = (atlas_w as usize) * 3;
+    for y in 0..(tile_h as usize) {
+        let src = y * tile_row_bytes;
+        let dst = ((row * tile_h) as usize + y) * atlas_row_bytes + (col as usize) * tile_row_bytes;
+        if src + tile_row_bytes <= tile.len() && dst + tile_row_bytes <= atlas.len() {
+            atlas[dst..dst + tile_row_bytes].copy_from_slice(&tile[src..src + tile_row_bytes]);
+        }
+    }
+}
+
+/// Copies tile `src_idx` from a horizontal `hstack` strip (`src_tiles * tile_w x tile_h`)
+/// into the atlas at grid cell `(dst_col, dst_row)`.
+#[allow(clippy::too_many_arguments)]
+fn blit_strip_tile(
+    atlas: &mut [u8],
+    atlas_w: u32,
+    strip: &[u8],
+    src_tiles: usize,
+    src_idx: usize,
+    tile_w: u32,
+    tile_h: u32,
+    dst_col: u32,
+    dst_row: u32,
+) {
+    let tile_row_bytes = (tile_w as usize) * 3;
+    let strip_row_bytes = src_tiles * tile_row_bytes;
+    let atlas_row_bytes = (atlas_w as usize) * 3;
+    for y in 0..(tile_h as usize) {
+        let src = y * strip_row_bytes + src_idx * tile_row_bytes;
+        let dst = ((dst_row * tile_h) as usize + y) * atlas_row_bytes
+            + (dst_col as usize) * tile_row_bytes;
+        if src + tile_row_bytes <= strip.len() && dst + tile_row_bytes <= atlas.len() {
+            atlas[dst..dst + tile_row_bytes].copy_from_slice(&strip[src..src + tile_row_bytes]);
+        }
+    }
+}
+
+/// Extracts a single `tile_w x tile_h` tile out of the atlas at `(col, row)`.
+fn read_atlas_tile(
+    atlas: &[u8],
+    atlas_w: u32,
+    tile_w: u32,
+    tile_h: u32,
+    col: u32,
+    row: u32,
+) -> Vec<u8> {
+    let tile_row_bytes = (tile_w as usize) * 3;
+    let atlas_row_bytes = (atlas_w as usize) * 3;
+    let mut tile = Vec::with_capacity(tile_row_bytes * tile_h as usize);
+    for y in 0..(tile_h as usize) {
+        let src = ((row * tile_h) as usize + y) * atlas_row_bytes + (col as usize) * tile_row_bytes;
+        if src + tile_row_bytes <= atlas.len() {
+            tile.extend_from_slice(&atlas[src..src + tile_row_bytes]);
+        }
+    }
+    tile
+}
+
+/// Generates (or loads from disk cache) the filmstrip atlas for a whole source video using a
+/// progressive two-pass pipeline:
+///
+/// 1. **Pass 1 (instant preview):** decodes 12 evenly spaced keyframes across the video in one
+///    lightweight FFmpeg call (`-threads 1 -skip_frame nokey`) and immediately notifies
+///    `on_preview` so the timeline populates within ~0.3–1s.
+/// 2. **Pass 2 (background refinement):** reuses all 12 Pass 1 tiles (zero wasted decodes) and
+///    decodes the remaining frames in parallel, saving the full atlas to disk cache.
+fn extract_clip_filmstrip_progressive(
+    path: &Path,
+    duration_ms: u64,
+    is_cancelled: &(impl Fn() -> bool + Sync),
+    mut on_preview: impl FnMut(SharedPixelBuffer<Rgb8Pixel>),
+) -> Option<SharedPixelBuffer<Rgb8Pixel>> {
+    let (tile_w, rows) = clip_filmstrip_layout(path, duration_ms);
+    let tile_h = FILMSTRIP_ATLAS_TILE_H;
+    let cols = FILMSTRIP_ATLAS_COLS;
+    let total_w = tile_w * cols;
+    let total_h = tile_h * rows;
+    if let Some(cached) = load_cached_rgb_buffer(path, FILMSTRIP_CACHE_KIND, total_w, total_h) {
+        return Some(cached);
+    }
+    if is_cancelled() {
+        return None;
+    }
+
+    let count = cols * rows;
+    let row_bytes = (total_w as usize) * (tile_h as usize) * 3;
+    let mut atlas = vec![0_u8; row_bytes * rows as usize];
+
+    // Very short clips (or single-keyframe streams): decode one frame and repeat it.
+    if duration_ms < 800 {
+        let first = extract_fast_keyframe_tile(path, 0, tile_w, tile_h)
+            .or_else(|| extract_video_preview_frame_at(path, 0, tile_w, tile_h))?;
+        for idx in 0..count {
+            blit_atlas_tile(
+                &mut atlas,
+                total_w,
+                first.as_bytes(),
+                tile_w,
+                tile_h,
+                idx % cols,
+                idx / cols,
+            );
+        }
+        let buf = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(&atlas, total_w, total_h);
+        save_cached_rgb_buffer(path, FILMSTRIP_CACHE_KIND, &buf);
+        return Some(buf);
+    }
+
     let max_seek_ms = duration_ms.saturating_sub(200);
+    let timestamps: Vec<u64> = (0..u64::from(count))
+        .map(|k| ((2 * k + 1) * duration_ms / (2 * u64::from(count))).min(max_seek_ms))
+        .collect();
 
-    // Single-process FFmpeg multi-seek + hstack: 5x faster than spawning 5 separate ffmpeg processes
-    if duration_ms >= 800 {
-        let mut cmd = ffmpeg_command();
-        cmd.args(["-v", "error"]);
-        for i in 0..FILMSTRIP_TILES {
-            let ts_ms = ((duration_ms.saturating_mul(u64::from(i))) / u64::from(FILMSTRIP_TILES))
-                .min(max_seek_ms);
-            let seek_secs = format!("{:.3}", ts_ms as f64 / 1000.0);
-            cmd.args(["-noaccurate_seek", "-ss", &seek_secs, "-i"])
-                .arg(path);
+    let mut any_ok = false;
+    let mut filled = vec![false; count as usize];
+
+    // Pass 1: decode 12 evenly spaced frames across the whole video in a single fast call.
+    // For multi-row videos this gives an instant 1-row timeline preview; every decoded tile is
+    // placed directly into its final slot in `atlas` so Pass 2 never decodes it twice.
+    let pass1_indices: Vec<u32> = if rows == 1 {
+        (0..cols).collect()
+    } else {
+        (0..cols).map(|c| c * rows + rows / 2).collect()
+    };
+    let pass1_ts: Vec<u64> = pass1_indices
+        .iter()
+        .map(|&idx| timestamps[idx as usize])
+        .collect();
+
+    if let Some(strip) = extract_filmstrip_row(path, &pass1_ts, tile_w, tile_h) {
+        if rows > 1 && !is_cancelled() {
+            let preview_buf =
+                SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(&strip, total_w, tile_h);
+            on_preview(preview_buf);
+        }
+        for (j, &idx) in pass1_indices.iter().enumerate() {
+            blit_strip_tile(
+                &mut atlas,
+                total_w,
+                &strip,
+                cols as usize,
+                j,
+                tile_w,
+                tile_h,
+                idx % cols,
+                idx / cols,
+            );
+            filled[idx as usize] = true;
+        }
+        any_ok = true;
+    }
+
+    if is_cancelled() {
+        return None;
+    }
+
+    // Pass 2: decode all remaining frames in parallel batches of `cols`.
+    if rows > 1 {
+        let remaining: Vec<u32> = (0..count).filter(|&idx| !filled[idx as usize]).collect();
+        let batches: Vec<&[u32]> = remaining.chunks(cols as usize).collect();
+        let next_batch = std::sync::atomic::AtomicUsize::new(0);
+        let worker_count = batches.len().min(FILMSTRIP_ROW_WORKERS);
+
+        let decoded: Vec<(usize, Option<Vec<u8>>)> = thread::scope(|scope| {
+            let handles: Vec<_> = (0..worker_count)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut local = Vec::new();
+                        loop {
+                            if is_cancelled() {
+                                break;
+                            }
+                            let b_idx = next_batch.fetch_add(1, Ordering::Relaxed);
+                            if b_idx >= batches.len() {
+                                break;
+                            }
+                            let batch_ts: Vec<u64> = batches[b_idx]
+                                .iter()
+                                .map(|&idx| timestamps[idx as usize])
+                                .collect();
+                            local.push((
+                                b_idx,
+                                extract_filmstrip_row(path, &batch_ts, tile_w, tile_h),
+                            ));
+                        }
+                        local
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap_or_default())
+                .collect()
+        });
+
+        if is_cancelled() {
+            return None;
         }
 
-        let mut filter = String::new();
-        for i in 0..FILMSTRIP_TILES {
-            filter.push_str(&format!(
-                "[{i}:v]scale={FILMSTRIP_TILE_W}:{FILMSTRIP_TILE_H}:force_original_aspect_ratio=decrease,\
-                 pad={FILMSTRIP_TILE_W}:{FILMSTRIP_TILE_H}:(ow-iw)/2:(oh-ih)/2:black,\
-                 trim=end_frame=1,setpts=PTS-STARTPTS[v{i}];"
-            ));
-        }
-        for i in 0..FILMSTRIP_TILES {
-            filter.push_str(&format!("[v{i}]"));
-        }
-        filter.push_str(&format!("hstack=inputs={FILMSTRIP_TILES}[out]"));
-
-        if let Ok(out) = cmd
-            .args([
-                "-filter_complex",
-                &filter,
-                "-map",
-                "[out]",
-                "-an",
-                "-sn",
-                "-dn",
-                "-frames:v",
-                "1",
-                "-sws_flags",
-                "fast_bilinear",
-                "-f",
-                "rawvideo",
-                "-pix_fmt",
-                "rgb24",
-                "pipe:1",
-            ])
-            .output()
-        {
-            if out.status.success() && out.stdout.len() >= expected {
-                let buf = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
-                    &out.stdout[..expected],
-                    total_w,
-                    total_h,
-                );
-                save_cached_rgb_buffer(path, "clip_strip", &buf);
-                return Some(buf);
+        for (b_idx, bytes) in decoded {
+            if let Some(strip) = bytes {
+                let batch = batches[b_idx];
+                for (j, &idx) in batch.iter().enumerate() {
+                    blit_strip_tile(
+                        &mut atlas,
+                        total_w,
+                        &strip,
+                        batch.len(),
+                        j,
+                        tile_w,
+                        tile_h,
+                        idx % cols,
+                        idx / cols,
+                    );
+                    filled[idx as usize] = true;
+                }
+                any_ok = true;
             }
         }
     }
 
-    // Fast fallback for very short clips (<800ms) or single-keyframe streams: 1 single ffmpeg call
-    let first = extract_video_preview_frame_at(path, 0, FILMSTRIP_TILE_W, FILMSTRIP_TILE_H)?;
-    let tile_row_bytes = (FILMSTRIP_TILE_W as usize) * 3;
-    let mut stitched = vec![0_u8; expected];
-    let src = first.as_bytes();
-    for tile_idx in 0..(FILMSTRIP_TILES as usize) {
-        for row in 0..(total_h as usize) {
-            let src_start = row * tile_row_bytes;
-            let dst_start = row * (total_w as usize) * 3 + tile_idx * tile_row_bytes;
-            stitched[dst_start..dst_start + tile_row_bytes]
-                .copy_from_slice(&src[src_start..src_start + tile_row_bytes]);
+    // Per-frame fast keyframe fallback for any batch whose multi-seek decode failed.
+    for idx in 0..count {
+        if filled[idx as usize] {
+            continue;
+        }
+        if is_cancelled() {
+            return None;
+        }
+        if let Some(tile) =
+            extract_fast_keyframe_tile(path, timestamps[idx as usize], tile_w, tile_h).or_else(
+                || extract_video_preview_frame_at(path, timestamps[idx as usize], tile_w, tile_h),
+            )
+        {
+            blit_atlas_tile(
+                &mut atlas,
+                total_w,
+                tile.as_bytes(),
+                tile_w,
+                tile_h,
+                idx % cols,
+                idx / cols,
+            );
+            filled[idx as usize] = true;
+            any_ok = true;
+        }
+    }
+    if !any_ok || is_cancelled() {
+        return None;
+    }
+
+    // Fill any still-missing cells forward then backward with the nearest decoded frame (never black).
+    let mut last_tile: Option<Vec<u8>> = None;
+    for idx in 0..count {
+        let (col, row) = (idx % cols, idx / cols);
+        if filled[idx as usize] {
+            last_tile = Some(read_atlas_tile(&atlas, total_w, tile_w, tile_h, col, row));
+        } else if let Some(ref tile) = last_tile {
+            blit_atlas_tile(&mut atlas, total_w, tile, tile_w, tile_h, col, row);
+            filled[idx as usize] = true;
+        }
+    }
+    let mut next_tile: Option<Vec<u8>> = None;
+    for idx in (0..count).rev() {
+        let (col, row) = (idx % cols, idx / cols);
+        if filled[idx as usize] {
+            next_tile = Some(read_atlas_tile(&atlas, total_w, tile_w, tile_h, col, row));
+        } else if let Some(ref tile) = next_tile {
+            blit_atlas_tile(&mut atlas, total_w, tile, tile_w, tile_h, col, row);
         }
     }
 
-    let buf = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(&stitched, total_w, total_h);
-    save_cached_rgb_buffer(path, "clip_strip", &buf);
+    let buf = SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(&atlas, total_w, total_h);
+    save_cached_rgb_buffer(path, FILMSTRIP_CACHE_KIND, &buf);
     Some(buf)
 }
 
@@ -1523,11 +1897,13 @@ fn run_editor_player(
                                 SharedPixelBuffer<Rgb8Pixel>,
                             )> = Vec::new();
                             for (ui_idx, pip_path, pip_src_ms) in desired_pips {
-                                if !active_pips.contains_key(&ui_idx) {
+                                if let std::collections::hash_map::Entry::Vacant(slot) =
+                                    active_pips.entry(ui_idx)
+                                {
                                     if let Some(stream) =
                                         ActivePipStream::spawn(ui_idx, pip_path.clone(), pip_src_ms)
                                     {
-                                        active_pips.insert(ui_idx, stream);
+                                        slot.insert(stream);
                                     }
                                 }
                                 if let Some(pip) = active_pips.get_mut(&ui_idx) {
@@ -1888,12 +2264,24 @@ fn finalize_take_into_project(
                 let dur = probe_video_duration_ms(&path)
                     .or_else(|| started.map(|t| (t.elapsed().as_millis() as u64).max(500)))
                     .unwrap_or(1_000);
-                let filmstrip = extract_clip_filmstrip(&path, dur);
                 let _ = ui_tx.try_send(BackendUiEvent::TakeRecorded {
-                    output_path: path,
+                    output_path: path.clone(),
                     duration_ms: dur,
-                    filmstrip,
+                    filmstrip: None,
                 });
+                let never_cancel = || false;
+                let tx_preview = ui_tx.clone();
+                let path_preview = path.clone();
+                if let Some(filmstrip) =
+                    extract_clip_filmstrip_progressive(&path, dur, &never_cancel, move |preview| {
+                        let _ = tx_preview.try_send(BackendUiEvent::ClipFilmstripReady {
+                            path: path_preview.clone(),
+                            filmstrip: preview,
+                        });
+                    })
+                {
+                    let _ = ui_tx.try_send(BackendUiEvent::ClipFilmstripReady { path, filmstrip });
+                }
             }
             Err(err) => {
                 let msg = err.to_string();
@@ -2424,6 +2812,32 @@ fn spawn_parallel_project_thumbnails(
     }
 }
 
+fn send_filmstrip_event(
+    ui_tx: &Sender<BackendUiEvent>,
+    path: PathBuf,
+    filmstrip: SharedPixelBuffer<Rgb8Pixel>,
+    stop: &AtomicBool,
+    current_gen: &AtomicU64,
+    gen_id: u64,
+) -> bool {
+    let mut event = Some(BackendUiEvent::ClipFilmstripReady { path, filmstrip });
+    while let Some(ev) = event.take() {
+        if stop.load(Ordering::Relaxed) || current_gen.load(Ordering::Acquire) != gen_id {
+            return false;
+        }
+        match ui_tx.send_timeout(ev, Duration::from_millis(200)) {
+            Ok(()) => return true,
+            Err(crossbeam_channel::SendTimeoutError::Timeout(unsent)) => {
+                event = Some(unsent);
+            }
+            Err(crossbeam_channel::SendTimeoutError::Disconnected(_)) => {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn spawn_parallel_clip_filmstrips(
     missing: Vec<(PathBuf, u64)>,
     gen_id: u64,
@@ -2453,27 +2867,28 @@ fn spawn_parallel_clip_filmstrips(
                     break;
                 };
 
-                if let Some(filmstrip) = extract_clip_filmstrip(&path, dur) {
-                    if stop.load(Ordering::Relaxed) || current_gen.load(Ordering::Acquire) != gen_id
-                    {
+                let is_cancelled = || {
+                    stop.load(Ordering::Relaxed) || current_gen.load(Ordering::Acquire) != gen_id
+                };
+                let preview_tx = ui_tx.clone();
+                let preview_path = path.clone();
+                let preview_stop = Arc::clone(&stop);
+                let preview_gen = Arc::clone(&current_gen);
+
+                if let Some(filmstrip) =
+                    extract_clip_filmstrip_progressive(&path, dur, &is_cancelled, move |preview| {
+                        let _ = send_filmstrip_event(
+                            &preview_tx,
+                            preview_path.clone(),
+                            preview,
+                            &preview_stop,
+                            &preview_gen,
+                            gen_id,
+                        );
+                    })
+                {
+                    if !send_filmstrip_event(&ui_tx, path, filmstrip, &stop, &current_gen, gen_id) {
                         break;
-                    }
-                    let mut event = Some(BackendUiEvent::ClipFilmstripReady { path, filmstrip });
-                    while let Some(ev) = event.take() {
-                        if stop.load(Ordering::Relaxed)
-                            || current_gen.load(Ordering::Acquire) != gen_id
-                        {
-                            break;
-                        }
-                        match ui_tx.send_timeout(ev, Duration::from_millis(200)) {
-                            Ok(()) => break,
-                            Err(crossbeam_channel::SendTimeoutError::Timeout(unsent)) => {
-                                event = Some(unsent);
-                            }
-                            Err(crossbeam_channel::SendTimeoutError::Disconnected(_)) => {
-                                return;
-                            }
-                        }
                     }
                 }
             });
@@ -2588,8 +3003,6 @@ fn load_project_and_notify(
     }
 
     let gen_id = project_load_gen.fetch_add(1, Ordering::AcqRel) + 1;
-    let total_w = FILMSTRIP_TILE_W * FILMSTRIP_TILES;
-    let total_h = FILMSTRIP_TILE_H;
 
     let mut takes: Vec<(PathBuf, u64, Option<SharedPixelBuffer<Rgb8Pixel>>)> = Vec::new();
     let mut cached_strips: Vec<(PathBuf, SharedPixelBuffer<Rgb8Pixel>)> = Vec::new();
@@ -2602,13 +3015,11 @@ fn load_project_and_notify(
             if !seen.insert(clip.source_path.clone()) {
                 continue;
             }
-            if let Some(strip) =
-                load_cached_rgb_buffer(&clip.source_path, "clip_strip", total_w, total_h)
-            {
+            let dur =
+                probe_video_duration_ms(&clip.source_path).unwrap_or(clip.source_duration_ms());
+            if let Some(strip) = load_cached_clip_filmstrip(&clip.source_path, dur) {
                 cached_strips.push((clip.source_path.clone(), strip));
             } else {
-                let dur =
-                    probe_video_duration_ms(&clip.source_path).unwrap_or(clip.source_duration_ms());
                 missing_filmstrips.push((clip.source_path.clone(), dur));
             }
         }
@@ -2620,7 +3031,7 @@ fn load_project_and_notify(
     } else {
         for p in list_project_takes(&project) {
             let dur = probe_video_duration_ms(&p).unwrap_or(5_000);
-            let cached_strip = load_cached_rgb_buffer(&p, "clip_strip", total_w, total_h);
+            let cached_strip = load_cached_clip_filmstrip(&p, dur);
             if cached_strip.is_none() {
                 missing_filmstrips.push((p.clone(), dur));
             }
@@ -3201,12 +3612,33 @@ fn run_project_export_and_voiceover_worker(
                                     if let Ok(crop) = CropFrame::new(1.0, 0.0, 0.0, first_aspect) {
                                         merged_clip.crop = crop;
                                     }
-                                    let filmstrip = extract_clip_filmstrip(&out_path, duration_ms);
                                     let _ = ui_tx_merge.send(BackendUiEvent::ClipsMerged {
                                         replaced_ids: clip_ids,
                                         merged_clip,
-                                        filmstrip,
+                                        filmstrip: None,
                                     });
+                                    let never_cancel = || false;
+                                    let tx_preview = ui_tx_merge.clone();
+                                    let path_preview = out_path.clone();
+                                    if let Some(filmstrip) = extract_clip_filmstrip_progressive(
+                                        &out_path,
+                                        duration_ms,
+                                        &never_cancel,
+                                        move |preview| {
+                                            let _ = tx_preview.send(
+                                                BackendUiEvent::ClipFilmstripReady {
+                                                    path: path_preview.clone(),
+                                                    filmstrip: preview,
+                                                },
+                                            );
+                                        },
+                                    ) {
+                                        let _ =
+                                            ui_tx_merge.send(BackendUiEvent::ClipFilmstripReady {
+                                                path: out_path,
+                                                filmstrip,
+                                            });
+                                    }
                                 } else {
                                     let _ = ui_tx_merge.send(BackendUiEvent::ClipsMergeFailed);
                                 }
@@ -3445,8 +3877,6 @@ fn run_project_export_and_voiceover_worker(
                         if paths.is_empty() {
                             return;
                         }
-                        let total_w = FILMSTRIP_TILE_W * FILMSTRIP_TILES;
-                        let total_h = FILMSTRIP_TILE_H;
                         let first_path = paths.first().cloned();
 
                         let mut clips: Vec<(PathBuf, u64, Option<SharedPixelBuffer<Rgb8Pixel>>)> =
@@ -3460,8 +3890,7 @@ fn run_project_export_and_voiceover_worker(
                                 return;
                             }
                             let duration_ms = probe_video_duration_ms(&path).unwrap_or(10_000);
-                            let cached_strip =
-                                load_cached_rgb_buffer(&path, "clip_strip", total_w, total_h);
+                            let cached_strip = load_cached_clip_filmstrip(&path, duration_ms);
                             if cached_strip.is_none() {
                                 missing_filmstrips.push((path.clone(), duration_ms));
                             }
@@ -3724,7 +4153,7 @@ pub fn drain_backend_events(
                 window.set_last_saved_is_ok(true);
 
                 if let Some(buf) = filmstrip {
-                    register_clip_filmstrip(output_path.clone(), Image::from_rgb8(buf));
+                    register_clip_filmstrip(output_path.clone(), buf);
                 }
 
                 // Append recorded take to project timeline WITHOUT forcing mode switch!
@@ -3762,7 +4191,7 @@ pub fn drain_backend_events(
                 let mut added_any = false;
                 for (output_path, duration_ms, filmstrip) in clips {
                     if let Some(buf) = filmstrip {
-                        register_clip_filmstrip(output_path.clone(), Image::from_rgb8(buf));
+                        register_clip_filmstrip(output_path.clone(), buf);
                     }
                     if let Ok(clip) = VideoClip::new(output_path, 0, duration_ms) {
                         ed.append_video_clip(clip);
@@ -3844,7 +4273,7 @@ pub fn drain_backend_events(
                 }
 
                 for (path, buf) in cached_strips {
-                    register_clip_filmstrip(path, Image::from_rgb8(buf));
+                    register_clip_filmstrip(path, buf);
                 }
 
                 let new_timeline = if let Some(restored) = saved_timeline {
@@ -3853,7 +4282,7 @@ pub fn drain_backend_events(
                     let mut tl = Timeline::new();
                     for (path, dur, strip) in takes {
                         if let Some(buf) = strip {
-                            register_clip_filmstrip(path.clone(), Image::from_rgb8(buf));
+                            register_clip_filmstrip(path.clone(), buf);
                         }
                         if let Ok(clip) = VideoClip::new(path, 0, dur) {
                             tl.base_track.append_clip(clip);
@@ -3999,7 +4428,7 @@ pub fn drain_backend_events(
             } => {
                 window.set_is_merging(false);
                 if let Some(buf) = filmstrip {
-                    register_clip_filmstrip(merged_clip.source_path.clone(), Image::from_rgb8(buf));
+                    register_clip_filmstrip(merged_clip.source_path.clone(), buf);
                 }
                 let mut ed = session.borrow_mut();
                 if ed
@@ -4017,7 +4446,7 @@ pub fn drain_backend_events(
                 window.set_is_merging(false);
             }
             BackendUiEvent::ClipFilmstripReady { path, filmstrip } => {
-                register_clip_filmstrip(path.clone(), Image::from_rgb8(filmstrip));
+                register_clip_filmstrip(path.clone(), filmstrip);
                 let ed = session.borrow();
                 if ed
                     .timeline()
