@@ -14,7 +14,7 @@ members = [
 version = "0.1.0-alpha"
 edition = "2021"
 license = "GPL-3.0-only"
-repository = "https://github.com/luishperna/nitis-cut"
+repository = "https://github.com/luishperna/nitiscut"
 authors = ["Luis Henrique Perna"]
 
 [workspace.lints.rust]
@@ -43,20 +43,25 @@ nitiscut-ui = { path = "crates/nitiscut-ui" }
 
 # Shared external dependencies
 anyhow = "1.0"
+base64 = "0.22"
 chrono = "0.4"
 cpal = "0.15"
 crossbeam-channel = "0.5"
+ed25519-dalek = { version = "2.1", default-features = false, features = ["std"] }
 image = { version = "0.25", default-features = false }
 nokhwa = { version = "0.10", features = ["input-native"] }
 rayon = "1.10"
 rfd = "0.15"
+semver = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+sha2 = "0.10"
 slint = { version = "1.9", features = ["unstable-winit-030"] }
 slint-build = "1.9"
 thiserror = "2.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ureq = { version = "2.12", default-features = false, features = ["tls", "gzip"] }
 uuid = { version = "1.11", features = ["v4", "serde"] }
 
 [package]
@@ -73,9 +78,11 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+base64.workspace = true
 chrono.workspace = true
 cpal.workspace = true
 crossbeam-channel.workspace = true
+ed25519-dalek.workspace = true
 nitiscut-capture.workspace = true
 nitiscut-domain.workspace = true
 nitiscut-editor.workspace = true
@@ -83,7 +90,13 @@ nitiscut-media-io.workspace = true
 nitiscut-motion.workspace = true
 nitiscut-ui.workspace = true
 rfd.workspace = true
+semver.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 slint.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+rand_core = { version = "0.6", features = ["getrandom"] }

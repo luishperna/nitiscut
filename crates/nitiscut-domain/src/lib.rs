@@ -9,6 +9,7 @@ pub mod media;
 pub mod ports;
 pub mod project;
 pub mod timeline;
+pub mod updater;
 pub mod value_objects;
 
 pub use error::DomainError;
@@ -22,6 +23,11 @@ pub use project::{sanitize_folder_name, ProjectSummary, ProjectWorkspace};
 pub use timeline::{
     AudioClip, AudioClipId, AudioTrack, ClipId, ClipPlacement, LayerId, MagneticTrack,
     OverlayContent, OverlayId, OverlayItem, OverlayLayer, OverlayPosition, Timeline, VideoClip,
+};
+pub use updater::{
+    evaluate_manifest, is_newer_version, normalize_sha256_hex, parse_semver,
+    validate_release_download_url, AppUpdater, DownloadProgress, ReleaseManifest,
+    UpdateCheckResult, UpdateInfo, OFFICIAL_GITHUB_REPO,
 };
 pub use value_objects::{
     AspectRatio, CaptureProfile, CropFrame, ExportPreset, MotionConfig, PlaybackSpeed, TimecodeMs,
