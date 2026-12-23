@@ -16,6 +16,8 @@ pub struct TimelineClipDto {
     pub in_ms: u64,
     /// Raw source segment duration (ms) for accurate waveform slicing.
     pub raw_duration_ms: u64,
+    /// Full source file duration (ms), used to map timeline tiles onto the filmstrip atlas.
+    pub source_total_ms: u64,
     /// Audio volume multiplier (`0.0..=2.0`).
     pub volume: f32,
     /// Display filename/label.
@@ -193,6 +195,9 @@ pub fn build_timeline_snapshot(session: &EditorSession) -> TimelineSnapshot {
                 source_path: clip.source_path.clone(),
                 in_ms: clip.in_ms(),
                 raw_duration_ms: clip.raw_duration_ms(),
+                source_total_ms: clip
+                    .source_duration_ms()
+                    .max(clip.in_ms().saturating_add(clip.raw_duration_ms())),
                 volume: clip.volume.value(),
                 label,
                 duration_label: format_whole_seconds(placement.duration_ms()),

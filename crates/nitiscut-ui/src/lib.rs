@@ -19,8 +19,8 @@ use nitiscut_editor::EditorSession;
 use record_vm::{RecordCommand, RecordViewModel};
 use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
 use slint::{
-    ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, Timer,
-    TimerMode, VecModel,
+    ComponentHandle, Image, Model, ModelRc, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer, SharedString,
+    Timer, TimerMode, VecModel,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -29,8 +29,27 @@ use std::rc::Rc;
 use std::time::Duration;
 use timeline_vm::{build_timeline_snapshot, TimelineSnapshot};
 
+/// Number of frame columns in a clip filmstrip atlas (shared with the atlas generator).
+pub const FILMSTRIP_ATLAS_COLS: u32 = 12;
+/// Pixel height of each frame tile in a clip filmstrip atlas (shared with the atlas generator).
+pub const FILMSTRIP_ATLAS_TILE_H: u32 = 64;
+
+/// A decoded grid of evenly spaced source frames (row-major, chronological) for one video file.
+///
+/// The whole atlas is uploaded once as a single texture; timeline tiles crop individual frames
+/// on the GPU via `source-clip-*`, so zooming/scrolling never re-decodes or copies pixels.
+#[derive(Clone)]
+struct ClipFilmstrip {
+    atlas: Image,
+    poster: Image,
+    tile_w: i32,
+    tile_h: i32,
+    cols: i32,
+    count: i32,
+}
+
 thread_local! {
-    static CLIP_FILMSTRIPS: RefCell<HashMap<PathBuf, Image>> = RefCell::new(HashMap::new());
+    static CLIP_FILMSTRIPS: RefCell<HashMap<PathBuf, ClipFilmstrip>> = RefCell::new(HashMap::new());
     static PIP_FRAMES: RefCell<HashMap<PathBuf, Image>> = RefCell::new(HashMap::new());
     static STATIC_OVERLAY_IMAGES: RefCell<HashMap<PathBuf, Image>> = RefCell::new(HashMap::new());
     static AUDIO_WAVEFORMS: RefCell<HashMap<PathBuf, (u64, Vec<f32>)>> = RefCell::new(HashMap::new());
@@ -127,10 +146,41 @@ fn render_audio_waveform_image(
     Some(Image::from_rgba8(buf))
 }
 
-/// Registers a decoded horizontal filmstrip thumbnail for a base video clip path.
-pub fn register_clip_filmstrip(path: PathBuf, image: Image) {
+/// Registers a decoded filmstrip atlas (`FILMSTRIP_ATLAS_COLS` columns of
+/// `FILMSTRIP_ATLAS_TILE_H`-pixel-high frames) for a base video clip path.
+pub fn register_clip_filmstrip(path: PathBuf, atlas: SharedPixelBuffer<Rgb8Pixel>) {
+    let w = atlas.width();
+    let h = atlas.height();
+    if w < FILMSTRIP_ATLAS_COLS || h == 0 {
+        return;
+    }
+    let tile_w = w / FILMSTRIP_ATLAS_COLS;
+    let rows = (h / FILMSTRIP_ATLAS_TILE_H).max(1);
+    let tile_h = h / rows;
+
+    // Copy the first frame as a standalone poster (PiP thumbnails, fallbacks).
+    let row_bytes = (w as usize) * 3;
+    let tile_bytes = (tile_w as usize) * 3;
+    let src = atlas.as_bytes();
+    let mut poster_px = Vec::with_capacity(tile_bytes * tile_h as usize);
+    for y in 0..(tile_h as usize) {
+        let start = y * row_bytes;
+        poster_px.extend_from_slice(&src[start..start + tile_bytes]);
+    }
+    let poster = Image::from_rgb8(SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
+        &poster_px, tile_w, tile_h,
+    ));
+
+    let entry = ClipFilmstrip {
+        atlas: Image::from_rgb8(atlas),
+        poster,
+        tile_w: tile_w as i32,
+        tile_h: tile_h as i32,
+        cols: FILMSTRIP_ATLAS_COLS as i32,
+        count: (FILMSTRIP_ATLAS_COLS * rows) as i32,
+    };
     CLIP_FILMSTRIPS.with(|cache| {
-        cache.borrow_mut().insert(path, image);
+        cache.borrow_mut().insert(path, entry);
     });
 }
 
@@ -243,9 +293,9 @@ pub fn apply_timeline_snapshot(window: &MainWindow, snap: &TimelineSnapshot) {
         .iter()
         .map(|c| {
             let thumb = CLIP_FILMSTRIPS.with(|cache| cache.borrow().get(&c.source_path).cloned());
-            let (has_thumbnail, thumbnail) = match thumb {
-                Some(img) => (true, img),
-                None => (false, Image::default()),
+            let (has_thumbnail, thumbnail, poster, tile_w, tile_h, cols, count) = match thumb {
+                Some(s) => (true, s.atlas, s.poster, s.tile_w, s.tile_h, s.cols, s.count),
+                None => (false, Image::default(), Image::default(), 1, 1, 1, 1),
             };
             let wf_opt = render_audio_waveform_image(
                 &c.source_path,
@@ -267,6 +317,14 @@ pub fn apply_timeline_snapshot(window: &MainWindow, snap: &TimelineSnapshot) {
                 width_fraction: c.width_fraction,
                 has_thumbnail,
                 thumbnail,
+                poster,
+                strip_tile_w: tile_w,
+                strip_tile_h: tile_h,
+                strip_cols: cols,
+                strip_count: count,
+                in_ms: c.in_ms as f32,
+                span_ms: c.raw_duration_ms as f32,
+                total_ms: c.source_total_ms.max(1) as f32,
                 has_waveform,
                 waveform: wf_opt.unwrap_or_default(),
             }
@@ -286,7 +344,8 @@ pub fn apply_timeline_snapshot(window: &MainWindow, snap: &TimelineSnapshot) {
                     let pip_img = PIP_FRAMES
                         .with(|cache| cache.borrow().get(path).cloned())
                         .or_else(|| {
-                            CLIP_FILMSTRIPS.with(|cache| cache.borrow().get(path).cloned())
+                            CLIP_FILMSTRIPS
+                                .with(|cache| cache.borrow().get(path).map(|s| s.poster.clone()))
                         });
                     match pip_img {
                         Some(img) => (true, img),

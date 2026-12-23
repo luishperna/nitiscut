@@ -17,8 +17,55 @@ export struct TimelineClipItem {
     width-fraction: float,
     has-thumbnail: bool,
     thumbnail: image,
+    poster: image,
+    strip-tile-w: int,
+    strip-tile-h: int,
+    strip-cols: int,
+    strip-count: int,
+    in-ms: float,
+    span-ms: float,
+    total-ms: float,
     has-waveform: bool,
     waveform: image,
+}
+
+// Virtualized filmstrip: fixed-size frame tiles laid side by side (never stretched).
+// Each tile crops the frame closest to its source timestamp from one shared atlas texture,
+// and only tiles intersecting [visible-from, visible-to] are instantiated, so cost stays
+// constant regardless of zoom level or clip length.
+component ClipFilmstrip inherits Rectangle {
+    in property <TimelineClipItem> item;
+    // Visible horizontal range in this element's local coordinates.
+    in property <length> visible-from: 0px;
+    in property <length> visible-to: 0px;
+
+    property <length> tile-w: Math.max(8px, self.height * root.item.strip-tile-w / Math.max(1, root.item.strip-tile-h));
+    property <int> total-tiles: Math.max(1, Math.ceil(self.width / self.tile-w));
+    property <int> first-tile: Math.clamp(Math.floor(root.visible-from / self.tile-w), 0, self.total-tiles);
+    property <int> last-tile: Math.clamp(Math.ceil(root.visible-to / self.tile-w), 0, self.total-tiles);
+    property <int> shown-tiles: Math.max(0, self.last-tile - self.first-tile);
+
+    clip: true;
+
+    for i in root.shown-tiles : Image {
+        property <int> tile-idx: root.first-tile + i;
+        property <float> frac: Math.clamp((self.tile-idx + 0.5) * root.tile-w / Math.max(1px, root.width), 0.0, 1.0);
+        property <float> src-ms: root.item.in-ms + self.frac * root.item.span-ms;
+        property <int> frame: Math.clamp(Math.floor(self.src-ms / Math.max(1.0, root.item.total-ms) * root.item.strip-count), 0, Math.max(0, root.item.strip-count - 1));
+        property <int> frame-row: Math.floor(self.frame / Math.max(1, root.item.strip-cols));
+        property <int> frame-col: self.frame - self.frame-row * root.item.strip-cols;
+
+        x: self.tile-idx * root.tile-w;
+        y: 0px;
+        width: root.tile-w;
+        height: root.height;
+        source: root.item.thumbnail;
+        source-clip-x: self.frame-col * root.item.strip-tile-w;
+        source-clip-y: self.frame-row * root.item.strip-tile-h;
+        source-clip-width: root.item.strip-tile-w;
+        source-clip-height: root.item.strip-tile-h;
+        image-fit: fill;
+    }
 }
 
 export struct OverlayTrackItem {
@@ -457,7 +504,7 @@ export component MagneticTimeline inherits Rectangle {
     property <string> drag-clip-speed: "1.0x";
     property <bool> drag-clip-muted: false;
     property <bool> drag-clip-has-thumb: false;
-    property <image> drag-clip-thumb;
+    property <TimelineClipItem> drag-clip;
 
     property <length> drop-slot-x:
         (root.drag-source-index < 0 || root.drag-target-index < 0 || root.drag-target-index >= root.base-clips.length)
@@ -1294,11 +1341,12 @@ export component MagneticTimeline inherits Rectangle {
                                         background: Theme.code-bg;
                                         clip: true;
 
-                                        if clip.has-thumbnail : Image {
+                                        if clip.has-thumbnail : ClipFilmstrip {
                                             width: 100%;
                                             height: 100%;
-                                            source: clip.thumbnail;
-                                            image-fit: cover;
+                                            item: clip;
+                                            visible-from: root.effective-scroll-x - clip-block.x;
+                                            visible-to: root.effective-scroll-x - clip-block.x + root.lane-viewport-w;
                                         }
 
                                         if !clip.has-thumbnail : Text {
@@ -1386,7 +1434,7 @@ export component MagneticTimeline inherits Rectangle {
                                             root.drag-clip-speed = clip.speed-label;
                                             root.drag-clip-muted = clip.muted;
                                             root.drag-clip-has-thumb = clip.has-thumbnail;
-                                            root.drag-clip-thumb = clip.thumbnail;
+                                            root.drag-clip = clip;
                                         } else if (ev.kind == PointerEventKind.move && self.pressed && root.drag-pending) {
                                             if (!root.drag-active) {
                                                 if (Math.abs(self.mouse-x - root.drag-grab-x) >= 4px || Math.abs(self.mouse-y - root.drag-grab-y) >= 4px) {
@@ -2291,11 +2339,12 @@ export component MagneticTimeline inherits Rectangle {
                     background: Theme.code-bg;
                     clip: true;
 
-                    if root.drag-clip-has-thumb : Image {
+                    if root.drag-clip-has-thumb : ClipFilmstrip {
                         width: 100%;
                         height: 100%;
-                        source: root.drag-clip-thumb;
-                        image-fit: cover;
+                        item: root.drag-clip;
+                        visible-from: -floating-clip.x;
+                        visible-to: root.width - floating-clip.x;
                     }
 
                     if !root.drag-clip-has-thumb : Text {
