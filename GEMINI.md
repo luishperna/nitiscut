@@ -1,6 +1,6 @@
 # GEMINI.md — Diretrizes de Engenharia & Regras do Projeto NitisCut
 
-> **Identidade do Projeto:** **NitisCut** (`luishperna/nitis-cut`)
+> **Identidade do Projeto:** **NitisCut** (`luishperna/nitiscut`)
 > **Binário Principal:** `nitis-cut`
 > **Licença:** `GPL-3.0-only` (obrigatória devido ao uso do Slint Open Source)
 > **Propósito:** Gravador inteligente desktop com auto-corte por detecção de movimento e editor de vídeo embutido simplificado, voltado a processos criativos (ex.: pintura de miniaturas em 4K) e publicação rápida para YouTube (16:9), Instagram Reels, TikTok e Kwai (9:16).

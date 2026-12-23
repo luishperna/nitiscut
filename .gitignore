@@ -16,5 +16,7 @@ Thumbs.db
 *.wav
 *.aac
 
-# Local environment overrides
+# Local environment overrides & signing keys
 .env
+*.key
+*.pem

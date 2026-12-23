@@ -1,6 +1,6 @@
 # ARCHITECTURE.md — Arquitetura de Software do NitisCut
 
-> **Projeto:** NitisCut (`luishperna/nitis-cut`)
+> **Projeto:** NitisCut (`luishperna/nitiscut`)
 > **Estilo Arquitetural:** Domain-Driven Design (DDD) + Arquitetura Hexagonal (Ports & Adapters) + Pipeline Multimídia Concorrente em Rust.
 
 ---

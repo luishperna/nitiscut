@@ -5,7 +5,7 @@
 [![License: GPL-3.0-only](https://img.shields.io/badge/License-GPL--3.0--only-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-Workspace-orange.svg)](Cargo.toml)
 
-**NitisCut** (`luishperna/nitis-cut`) is designed for creative workflows such as **4K miniature painting**, crafting, and tutorials — automatically recording only when motion happens on your workbench (with configurable pre-roll & post-roll) and letting you trim, stack layers, record live voiceover, and export directly to **YouTube (16:9 4K/1080p 30/60fps)** and **Instagram Reels / TikTok / Kwai (9:16 1080x1920 30/60fps)** in standard `.mp4` with **zero proprietary formats**.
+**NitisCut** (`luishperna/nitiscut`) is designed for creative workflows such as **4K miniature painting**, crafting, and tutorials — automatically recording only when motion happens on your workbench (with configurable pre-roll & post-roll) and letting you trim, stack layers, record live voiceover, and export directly to **YouTube (16:9 4K/1080p 30/60fps)** and **Instagram Reels / TikTok / Kwai (9:16 1080x1920 30/60fps)** in standard `.mp4` with **zero proprietary formats**.
 
 ---
 

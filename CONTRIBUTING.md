@@ -1,4 +1,4 @@
-# Contribuindo com o NitisCut (`luishperna/nitis-cut`)
+# Contribuindo com o NitisCut (`luishperna/nitiscut`)
 
 Obrigado pelo interesse em contribuir com o **NitisCut**! Este projeto é um software desktop open source em Rust sob licença **GPL-3.0-only**, desenhado com foco em arquitetura limpa (DDD), alta performance multimídia e experiência intuitiva para criadores.
 
@@ -19,7 +19,7 @@ Antes de abrir uma issue ou Pull Request, leia `GEMINI.md`, `ARCHITECTURE.md` e 
 
 ## 2. Fluxo de Trabalho (Fork, Branch e Pull Request)
 
-1. Faça um fork do repositório `luishperna/nitis-cut` e crie uma branch a partir da `main`:
+1. Faça um fork do repositório `luishperna/nitiscut` e crie uma branch a partir da `main`:
    ```bash
    git checkout -b feat/task-02-domain-core
    ```

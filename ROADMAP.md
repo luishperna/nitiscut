@@ -1,6 +1,6 @@
 # ROADMAP.md — Plano de Execução do MVP (Fase 1) & Evolução
 
-> **Projeto:** NitisCut (`luishperna/nitis-cut`)
+> **Projeto:** NitisCut (`luishperna/nitiscut`)
 > **Estratégia:** Execução Spec-Driven em tasks pequenas, atômicas e testáveis, desenhadas para permitir execução paralela segura entre agentes em crates independentes.
 > **Regra Obrigatória:** Ao concluir cada `TASK-XX`, produzir o **Resumo Técnico Didático** (conforme `GEMINI.md`).
 
@@ -238,6 +238,19 @@ Wave 8 (Qualidade MVP)  : TASK-14 (Testes de Integração, CI/Qualidade & README
 - **Objetivo:** Permitir segurar e arrastar takes para trocar sua ordem na trilha magnética (`RF01`), arrastar bordas esquerda/direita para encurtar/estender cortes dentro de `0..=source_duration_ms`, estender a agulha até a base da timeline com botão flutuante de corte (`scissors.svg`) acoplado, e exibir durações em segundos fechados (`4s`, `23s`).
 - **Crates afetadas:** `crates/nitiscut-domain`, `crates/nitiscut-editor`, `crates/nitiscut-ui`, `ui/components/timeline.slint`, `src/runtime.rs`.
 - **Critérios de Aceite:** Testes unitários cobrem trim de bordas, limites de duração original e reordenação magnética sem lacunas (`cargo test --workspace` 100% verde).
+
+---
+
+## EPIC 10 — Auto-Update Seguro & Pipeline de Release (GitHub Releases)
+
+### `TASK-21`: Auto-Update Seguro nas Configurações (GitHub Releases + Ed25519 + SHA-256 + Inno Setup)
+- **Objetivo:** Permitir verificar, baixar e instalar novas versões do NitisCut diretamente pela aba `Sobre` nas Configurações usando GitHub Releases gratuitos, com validação criptográfica de manifesto (`latest.json` + `latest.json.sig` via Ed25519), verificação SHA-256 do instalador, proteção contra downgrade (SemVer) e pipeline automatizado de release (`.github/workflows/release.yml`).
+- **Crates afetadas:** `crates/nitiscut-domain`, `ui/components/settings_modal.slint`, `ui/app.slint`, `src/updater.rs`, `src/main.rs`, `examples/release_signer.rs`, `packaging/windows/nitis-cut.iss`, `.github/workflows/release.yml`.
+- **Critérios de Aceite:**
+  - Domínio puro valida SemVer (bloqueia downgrade), URL HTTPS restrita ao repositório oficial e formato SHA-256 com testes unitários.
+  - Assinatura Ed25519 do manifesto e hash SHA-256 do instalador são verificados antes de executar qualquer binário.
+  - Instalação bloqueada se houver gravação ou exportação em andamento; progresso e erros exibidos na UI sem travar a thread Slint.
+  - Workflow `.github/workflows/release.yml` compila, gera instalador Inno Setup (`NitisCut-<ver>-windows-x64-setup.exe` + `NitisCut-Windows-Setup.exe`), assina `latest.json` e publica na GitHub Release.
 
 ---
 
