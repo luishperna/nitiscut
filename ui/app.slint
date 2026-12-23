@@ -162,6 +162,14 @@ export component MainWindow inherits Window {
     in-out property <float> export-progress: 0.0;
     in-out property <string> export-error: "";
 
+    // Self-Updater Properties (TASK-21)
+    in-out property <string> app-version: "0.1.0-alpha";
+    in-out property <int> update-status: 0;
+    in-out property <string> update-available-version: "";
+    in-out property <string> update-notes: "";
+    in-out property <float> update-progress: 0.0;
+    in-out property <string> update-message: "";
+
     // Window & Navigation Callbacks
     callback mode-changed(int);
     callback request-export();
@@ -281,6 +289,10 @@ export component MainWindow inherits Window {
     callback confirm-export();
     callback cancel-export();
     callback open-export-folder();
+
+    // Self-Updater Callbacks (TASK-21)
+    callback check-for-updates();
+    callback install-update();
 
     // Keyboard shortcuts in Edit mode (active-mode == 2) & global Escape
     key-scope := FocusScope {
@@ -909,6 +921,13 @@ export component MainWindow inherits Window {
             height: 100%;
             open: root.settings-modal-open;
             projects-root-label: root.projects-root-label;
+            app-version: root.app-version;
+            update-status: root.update-status;
+            update-available-version: root.update-available-version;
+            update-notes: root.update-notes;
+            update-progress: root.update-progress;
+            update-message: root.update-message;
+            update-blocked-by-activity: root.is-recording || root.is-exporting;
 
             close-requested => {
                 ShortcutState.capturing-action = "";
@@ -933,6 +952,8 @@ export component MainWindow inherits Window {
                     ShortcutState.conflict-pending-alt,
                 );
             }
+            check-for-updates => { root.check-for-updates(); }
+            install-update => { root.install-update(); }
         }
 
         // Global Floating Tooltip Layer (always on top, never clipped)

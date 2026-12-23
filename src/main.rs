@@ -9,10 +9,13 @@ mod audio_player;
 mod media_cache;
 mod runtime;
 mod shortcuts;
+mod updater;
 
 use anyhow::Context;
 use crossbeam_channel::bounded;
-use nitiscut_domain::{ProjectWorkspace, TimecodeMs, Timeline};
+use nitiscut_domain::{
+    AppUpdater, ProjectWorkspace, TimecodeMs, Timeline, UpdateCheckResult, UpdateInfo,
+};
 use nitiscut_editor::EditorSession;
 use nitiscut_ui::export_vm::ExportCommand;
 use nitiscut_ui::record_vm::RecordCommand;
@@ -28,8 +31,9 @@ use shortcuts::{SavedShortcut, ShortcutRegistry};
 use slint::{ComponentHandle, Timer, TimerMode};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tracing_subscriber::EnvFilter;
 
 fn init_tracing() {
@@ -163,7 +167,13 @@ fn main() -> anyhow::Result<()> {
     );
 
     let window = MainWindow::new().context("failed to instantiate Slint MainWindow")?;
+    window.set_app_version(slint::SharedString::from(env!("CARGO_PKG_VERSION")));
     wire_window_controls(&window);
+
+    // Best-effort cleanup of stale installer files from previous updates (TASK-21)
+    let _ = std::thread::Builder::new()
+        .name("nitiscut-update-cleanup".to_owned())
+        .spawn(updater::cleanup_stale_installers);
 
     let (backend_event_tx, backend_event_rx) = bounded::<BackendUiEvent>(128);
     let (app_runtime, record_cmd_tx, export_cmd_tx) =
@@ -344,6 +354,159 @@ fn main() -> anyhow::Result<()> {
                     ));
                 }
             }
+        });
+    }
+
+    // Self-updater controls inside Settings -> Sobre (TASK-21)
+    let pending_update: Arc<Mutex<Option<UpdateInfo>>> = Arc::new(Mutex::new(None));
+    let updater_busy = Arc::new(AtomicBool::new(false));
+    {
+        let pending_for_check = Arc::clone(&pending_update);
+        let busy_for_check = Arc::clone(&updater_busy);
+        let weak_check = window.as_weak();
+        window.on_check_for_updates(move || {
+            if busy_for_check.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            if let Some(win) = weak_check.upgrade() {
+                win.set_update_status(1);
+                win.set_update_message(slint::SharedString::new());
+            }
+            let pending = Arc::clone(&pending_for_check);
+            let busy = Arc::clone(&busy_for_check);
+            let weak = weak_check.clone();
+            let _ = std::thread::Builder::new()
+                .name("nitiscut-update-check".to_owned())
+                .spawn(move || {
+                    let result = updater::GitHubReleaseUpdater::default()
+                        .check_for_updates(env!("CARGO_PKG_VERSION"));
+                    busy.store(false, Ordering::Release);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(win) = weak.upgrade() else {
+                            return;
+                        };
+                        match result {
+                            Ok(UpdateCheckResult::UpToDate { current_version }) => {
+                                if let Ok(mut guard) = pending.lock() {
+                                    *guard = None;
+                                }
+                                win.set_update_status(2);
+                                win.set_update_message(slint::SharedString::from(format!(
+                                    "Você já está usando a versão mais recente (v{current_version})."
+                                )));
+                            }
+                            Ok(UpdateCheckResult::Available(info)) => {
+                                let ver = info.version.clone();
+                                let notes = info.notes.clone();
+                                if let Ok(mut guard) = pending.lock() {
+                                    *guard = Some(info);
+                                }
+                                win.set_update_available_version(slint::SharedString::from(ver));
+                                win.set_update_notes(slint::SharedString::from(notes));
+                                win.set_update_status(3);
+                                win.set_update_message(slint::SharedString::new());
+                            }
+                            Err(err) => {
+                                win.set_update_status(6);
+                                win.set_update_message(slint::SharedString::from(err.to_string()));
+                            }
+                        }
+                    });
+                });
+        });
+    }
+    {
+        let pending_for_install = Arc::clone(&pending_update);
+        let busy_for_install = Arc::clone(&updater_busy);
+        let weak_install = window.as_weak();
+        window.on_install_update(move || {
+            let Some(win) = weak_install.upgrade() else {
+                return;
+            };
+            if win.get_is_recording() || win.get_is_exporting() {
+                win.set_update_status(6);
+                win.set_update_message(slint::SharedString::from(
+                    "Finalize a gravação ou exportação antes de instalar a atualização.",
+                ));
+                return;
+            }
+            let info = pending_for_install
+                .lock()
+                .ok()
+                .and_then(|guard| guard.clone());
+            let Some(info) = info else {
+                return;
+            };
+            if busy_for_install.swap(true, Ordering::AcqRel) {
+                return;
+            }
+
+            win.set_update_status(4);
+            win.set_update_progress(0.0);
+            win.set_update_message(slint::SharedString::from(format!(
+                "Baixando NitisCut v{}...",
+                info.version
+            )));
+
+            let busy = Arc::clone(&busy_for_install);
+            let weak = weak_install.clone();
+            let _ = std::thread::Builder::new()
+                .name("nitiscut-update-download".to_owned())
+                .spawn(move || {
+                    let mut last_report = Instant::now();
+                    let mut on_progress = |progress: nitiscut_domain::DownloadProgress| {
+                        let frac = progress.fraction();
+                        if last_report.elapsed() >= Duration::from_millis(80) || frac >= 1.0 {
+                            last_report = Instant::now();
+                            let weak_p = weak.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(w) = weak_p.upgrade() {
+                                    w.set_update_progress(frac);
+                                }
+                            });
+                        }
+                    };
+
+                    let download_res = updater::GitHubReleaseUpdater::default()
+                        .download_and_verify(&info, &mut on_progress);
+
+                    match download_res {
+                        Ok(installer_path) => {
+                            let weak_launch = weak.clone();
+                            let busy_launch = Arc::clone(&busy);
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(w) = weak_launch.upgrade() {
+                                    w.set_update_progress(1.0);
+                                    w.set_update_status(5);
+                                }
+                                match updater::launch_installer(&installer_path) {
+                                    Ok(()) => {
+                                        let _ = slint::quit_event_loop();
+                                    }
+                                    Err(err) => {
+                                        busy_launch.store(false, Ordering::Release);
+                                        if let Some(w) = weak_launch.upgrade() {
+                                            w.set_update_status(6);
+                                            w.set_update_message(slint::SharedString::from(
+                                                err.to_string(),
+                                            ));
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                        Err(err) => {
+                            busy.store(false, Ordering::Release);
+                            let msg = err.to_string();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(w) = weak.upgrade() {
+                                    w.set_update_status(6);
+                                    w.set_update_message(slint::SharedString::from(msg));
+                                }
+                            });
+                        }
+                    }
+                });
         });
     }
 

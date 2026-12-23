@@ -212,6 +212,14 @@ component InfoRow inherits HorizontalLayout {
 export component SettingsModal inherits Rectangle {
     in property <bool> open: false;
     in property <string> projects-root-label: "";
+    in property <string> app-version: "0.1.0-alpha";
+    // 0 = Idle, 1 = Checking, 2 = UpToDate, 3 = Available, 4 = Downloading, 5 = Installing, 6 = Error
+    in property <int> update-status: 0;
+    in property <string> update-available-version: "";
+    in property <string> update-notes: "";
+    in property <float> update-progress: 0.0;
+    in property <string> update-message: "";
+    in property <bool> update-blocked-by-activity: false;
     // 0 = Geral, 1 = Atalhos, 2 = Sobre
     property <int> active-section: 0;
 
@@ -221,6 +229,8 @@ export component SettingsModal inherits Rectangle {
     callback capture-started();
     callback reset-shortcuts();
     callback confirm-shortcut-conflict();
+    callback check-for-updates();
+    callback install-update();
 
     visible: root.open;
     background: Theme.shadow;
@@ -797,52 +807,372 @@ export component SettingsModal inherits Rectangle {
                     }
 
                     // SECTION 2: SOBRE
-                    if root.active-section == 2 : VerticalLayout {
-                        padding-left: 28px;
-                        padding-right: 28px;
-                        padding-top: 26px;
-                        padding-bottom: 22px;
-                        spacing: 18px;
-                        alignment: start;
+                    if root.active-section == 2 : Flickable {
+                        content-width: self.width;
+                        content-height: about-col.preferred-height;
 
-                        VerticalLayout {
-                            spacing: 6px;
+                        about-col := VerticalLayout {
+                            width: parent.width;
+                            padding-left: 28px;
+                            padding-right: 28px;
+                            padding-top: 24px;
+                            padding-bottom: 24px;
+                            spacing: 18px;
+                            alignment: start;
 
-                            Text {
-                                text: "NitisCut";
-                                color: Theme.ink;
-                                font-size: 18px;
-                                font-weight: 700;
+                            VerticalLayout {
+                                spacing: 6px;
+
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    alignment: start;
+
+                                    Text {
+                                        text: "NitisCut";
+                                        color: Theme.ink;
+                                        font-size: 18px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            height: 22px;
+                                            border-radius: Theme.radius-sm;
+                                            background: Theme.code-bg;
+                                            border-width: Theme.border-width;
+                                            border-color: Theme.border-subtle;
+
+                                            HorizontalLayout {
+                                                padding-left: 8px;
+                                                padding-right: 8px;
+
+                                                Text {
+                                                    text: "v" + root.app-version;
+                                                    color: Theme.ink-muted;
+                                                    font-size: 11px;
+                                                    font-weight: 600;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    text: "Gravador inteligente com auto-corte por detecção de movimento e editor rápido de vídeo para processos criativos e publicação em 16:9 e 9:16.";
+                                    color: Theme.ink-muted;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                }
                             }
 
-                            Text {
-                                text: "Gravador inteligente com auto-corte por detecção de movimento e editor rápido de vídeo para processos criativos e publicação em 16:9 e 9:16.";
-                                color: Theme.ink-muted;
-                                font-size: 12px;
-                                wrap: word-wrap;
+                            Rectangle {
+                                height: Theme.border-width;
+                                background: Theme.border-subtle;
                             }
-                        }
 
-                        Rectangle {
-                            height: Theme.border-width;
-                            background: Theme.border-subtle;
-                        }
+                            // Atualizações (TASK-21)
+                            VerticalLayout {
+                                spacing: 12px;
 
-                        InfoRow {
-                            label: "Licença";
-                            description: "Software livre e de código aberto.";
-                            value-label: "GPL-3.0-only";
-                        }
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    spacing: Theme.spacing-md;
 
-                        Rectangle {
-                            height: Theme.border-width;
-                            background: Theme.border-subtle;
-                        }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 2px;
+                                        alignment: center;
 
-                        InfoRow {
-                            label: "Pipeline de mídia";
-                            description: "Compatível com arquivos MP4 padrão sem conversão proprietária.";
-                            value-label: "FFmpeg · H.264 / HEVC";
+                                        Text {
+                                            text: "Atualizações";
+                                            color: Theme.ink;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                        }
+
+                                        Text {
+                                            text: "Verifica novas versões oficiais assinadas via GitHub Releases.";
+                                            color: Theme.ink-subtle;
+                                            font-size: 11px;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+
+                                        if root.update-status == 0 || root.update-status == 2 || root.update-status == 6 : Rectangle {
+                                            height: 32px;
+                                            border-radius: Theme.radius-sm;
+                                            background: check-upd-t.has-hover ? Theme.surface-hover : Theme.surface;
+                                            border-width: Theme.border-width;
+                                            border-color: Theme.border-strong;
+
+                                            HorizontalLayout {
+                                                padding-left: 12px;
+                                                padding-right: 14px;
+                                                spacing: 6px;
+                                                alignment: center;
+
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    Image {
+                                                        width: 12px;
+                                                        height: 12px;
+                                                        source: @image-url("../icons/refresh-cw.svg");
+                                                        image-fit: contain;
+                                                        colorize: Theme.ink;
+                                                    }
+                                                }
+
+                                                Text {
+                                                    text: "Verificar atualizações";
+                                                    color: Theme.ink;
+                                                    font-size: 12px;
+                                                    font-weight: 600;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+
+                                            check-upd-t := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.check-for-updates(); }
+                                            }
+                                        }
+
+                                        if root.update-status == 1 || root.update-status == 5 : Rectangle {
+                                            height: 32px;
+                                            border-radius: Theme.radius-sm;
+                                            background: Theme.surface;
+                                            border-width: Theme.border-width;
+                                            border-color: Theme.border-subtle;
+
+                                            HorizontalLayout {
+                                                padding-left: 12px;
+                                                padding-right: 14px;
+                                                spacing: 8px;
+                                                alignment: center;
+
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    Image {
+                                                        width: 13px;
+                                                        height: 13px;
+                                                        source: @image-url("../icons/loader.svg");
+                                                        image-fit: contain;
+                                                        colorize: Theme.timeline-focus;
+                                                        transform-rotation: 360deg * (animation-tick() / 650ms);
+                                                    }
+                                                }
+
+                                                Text {
+                                                    text: root.update-status == 1 ? "Verificando..." : "Iniciando instalador...";
+                                                    color: Theme.ink-muted;
+                                                    font-size: 12px;
+                                                    font-weight: 600;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+
+                                        if root.update-status == 3 : install-upd-btn := Rectangle {
+                                            property <bool> can-install: !root.update-blocked-by-activity;
+                                            height: 32px;
+                                            border-radius: Theme.radius-sm;
+                                            background: !self.can-install
+                                                ? Theme.surface
+                                                : (install-upd-t.has-hover ? Theme.accent-hover : Theme.accent);
+                                            border-width: self.can-install ? 0px : Theme.border-width;
+                                            border-color: Theme.border-subtle;
+                                            opacity: self.can-install ? 1.0 : 0.55;
+
+                                            HorizontalLayout {
+                                                padding-left: 14px;
+                                                padding-right: 14px;
+                                                spacing: 6px;
+                                                alignment: center;
+
+                                                Text {
+                                                    text: "Baixar e Atualizar";
+                                                    color: install-upd-btn.can-install ? Theme.accent-ink : Theme.ink-muted;
+                                                    font-size: 12px;
+                                                    font-weight: 700;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+
+                                            install-upd-t := TouchArea {
+                                                mouse-cursor: install-upd-btn.can-install ? pointer : default;
+                                                clicked => {
+                                                    if (install-upd-btn.can-install) {
+                                                        root.install-update();
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Status: Up to date
+                                if root.update-status == 2 : Rectangle {
+                                    border-radius: Theme.radius-sm;
+                                    background: Theme.highlight-soft;
+                                    border-width: Theme.border-width;
+                                    border-color: Theme.highlight;
+
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 12px;
+                                        padding-top: 8px;
+                                        padding-bottom: 8px;
+                                        spacing: 8px;
+                                        alignment: start;
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Image {
+                                                width: 13px;
+                                                height: 13px;
+                                                source: @image-url("../icons/check.svg");
+                                                image-fit: contain;
+                                                colorize: Theme.highlight;
+                                            }
+                                        }
+
+                                        Text {
+                                            text: root.update-message != "" ? root.update-message : "Você já está usando a versão mais recente.";
+                                            color: Theme.highlight;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+
+                                // Status: Update available card
+                                if root.update-status == 3 : Rectangle {
+                                    border-radius: Theme.radius-sm;
+                                    background: Theme.surface;
+                                    border-width: Theme.border-width;
+                                    border-color: Theme.timeline-focus;
+
+                                    VerticalLayout {
+                                        padding: 12px;
+                                        spacing: 6px;
+
+                                        Text {
+                                            text: "Nova versão disponível: v" + root.update-available-version;
+                                            color: Theme.timeline-focus;
+                                            font-size: 12px;
+                                            font-weight: 700;
+                                        }
+
+                                        if root.update-notes != "" : Text {
+                                            text: root.update-notes;
+                                            color: Theme.ink-muted;
+                                            font-size: 11px;
+                                            wrap: word-wrap;
+                                        }
+
+                                        if root.update-blocked-by-activity : Text {
+                                            text: "Finalize a gravação ou exportação atual para iniciar a atualização.";
+                                            color: Theme.standby;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+
+                                // Status: Downloading progress bar
+                                if root.update-status == 4 : VerticalLayout {
+                                    spacing: 6px;
+
+                                    HorizontalLayout {
+                                        alignment: space-between;
+
+                                        Text {
+                                            text: root.update-message != "" ? root.update-message : "Baixando e verificando integridade...";
+                                            color: Theme.ink-muted;
+                                            font-size: 11px;
+                                        }
+
+                                        Text {
+                                            text: Math.round(root.update-progress * 100) + "%";
+                                            color: Theme.timeline-focus;
+                                            font-size: 11px;
+                                            font-weight: 700;
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        height: 6px;
+                                        border-radius: 3px;
+                                        background: Theme.code-bg;
+                                        border-width: Theme.border-width;
+                                        border-color: Theme.border-subtle;
+                                        clip: true;
+
+                                        Rectangle {
+                                            x: 0px;
+                                            y: 0px;
+                                            width: parent.width * Math.clamp(root.update-progress, 0.0, 1.0);
+                                            height: parent.height;
+                                            border-radius: 3px;
+                                            background: Theme.timeline-focus;
+                                        }
+                                    }
+                                }
+
+                                // Status: Error banner
+                                if root.update-status == 6 : Rectangle {
+                                    border-radius: Theme.radius-sm;
+                                    background: Theme.rec-soft;
+                                    border-width: Theme.border-width;
+                                    border-color: Theme.rec;
+
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 12px;
+                                        padding-top: 8px;
+                                        padding-bottom: 8px;
+
+                                        Text {
+                                            text: root.update-message != "" ? root.update-message : "Não foi possível verificar atualizações.";
+                                            color: Theme.rec;
+                                            font-size: 11px;
+                                            font-weight: 500;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                height: Theme.border-width;
+                                background: Theme.border-subtle;
+                            }
+
+                            InfoRow {
+                                label: "Licença";
+                                description: "Software livre e de código aberto.";
+                                value-label: "GPL-3.0-only";
+                            }
+
+                            Rectangle {
+                                height: Theme.border-width;
+                                background: Theme.border-subtle;
+                            }
+
+                            InfoRow {
+                                label: "Pipeline de mídia";
+                                description: "Compatível com arquivos MP4 padrão sem conversão proprietária.";
+                                value-label: "FFmpeg · H.264 / HEVC";
+                            }
                         }
                     }
                 }
