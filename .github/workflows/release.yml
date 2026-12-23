@@ -1,0 +1,100 @@
+name: Release Windows Installer
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release-windows:
+    name: Build, Sign & Publish Windows x64 Release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & target
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify Cargo.toml version matches git tag
+        shell: pwsh
+        run: |
+          $cargoToml = Get-Content Cargo.toml -Raw
+          if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
+            $cargoVer = $Matches[1]
+          } else {
+            throw "Could not read workspace version from Cargo.toml"
+          }
+          echo "APP_VERSION=$cargoVer" >> $env:GITHUB_ENV
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $tagVer = $env:GITHUB_REF_NAME.TrimStart('v', 'V')
+            if ($tagVer -ne $cargoVer) {
+              throw "Tag version ($tagVer) does not match Cargo.toml version ($cargoVer)."
+            }
+          }
+
+      - name: Download FFmpeg Windows x64 binaries
+        shell: pwsh
+        run: |
+          $ffmpegZip = "$env:RUNNER_TEMP\ffmpeg-release-essentials.zip"
+          $ffmpegExtract = "$env:RUNNER_TEMP\ffmpeg"
+          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile $ffmpegZip
+          Expand-Archive -Path $ffmpegZip -DestinationPath $ffmpegExtract -Force
+          $binDir = (Get-ChildItem -Path $ffmpegExtract -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1).DirectoryName
+          if (-not $binDir) { throw "ffmpeg.exe not found after extraction" }
+          echo "FFMPEG_BIN_DIR=$binDir" >> $env:GITHUB_ENV
+
+      - name: Build release binary & Inno Setup installer
+        shell: pwsh
+        env:
+          NITISCUT_UPDATE_PUBLIC_KEY: ${{ vars.NITISCUT_UPDATE_PUBLIC_KEY }}
+        run: |
+          .\packaging\windows\build-windows.ps1 -FfmpegDir "$env:FFMPEG_BIN_DIR"
+
+          $versioned = "dist\windows\NitisCut-$env:APP_VERSION-windows-x64-setup.exe"
+          $stableName = "dist\windows\NitisCut-Windows-Setup.exe"
+          if (-not (Test-Path $versioned)) {
+            throw "Expected installer not found: $versioned"
+          }
+          # Fixed-name copy for permanent landing page link:
+          # https://github.com/luishperna/nitiscut/releases/latest/download/NitisCut-Windows-Setup.exe
+          Copy-Item $versioned $stableName -Force
+
+      - name: Generate and sign latest.json manifest (Ed25519 + SHA-256)
+        shell: pwsh
+        env:
+          NITISCUT_UPDATE_PRIVATE_KEY: ${{ secrets.NITISCUT_UPDATE_PRIVATE_KEY }}
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "v$env:APP_VERSION" }
+          $installer = "dist\windows\NitisCut-$env:APP_VERSION-windows-x64-setup.exe"
+          $downloadUrl = "https://github.com/luishperna/nitiscut/releases/download/$tag/NitisCut-$env:APP_VERSION-windows-x64-setup.exe"
+
+          cargo run --example release_signer -- generate-manifest `
+            --version "$env:APP_VERSION" `
+            --installer "$installer" `
+            --url "$downloadUrl" `
+            --notes "Nova versão NitisCut v$env:APP_VERSION disponível." `
+            --out-manifest "dist\windows\latest.json" `
+            --out-sig "dist\windows\latest.json.sig"
+
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          files: |
+            dist/windows/NitisCut-${{ env.APP_VERSION }}-windows-x64-setup.exe
+            dist/windows/NitisCut-Windows-Setup.exe
+            dist/windows/latest.json
+            dist/windows/latest.json.sig

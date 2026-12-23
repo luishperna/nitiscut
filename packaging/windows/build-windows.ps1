@@ -7,7 +7,7 @@
     .\packaging\windows\build-windows.ps1
 
 .EXAMPLE
-    .\packaging\windows\build-windows.ps1 -FfmpegDir "C:\yt-dlp"
+    .\packaging\windows\build-windows.ps1 -FfmpegDir "C:\path\to\ffmpeg\bin"
 #>
 [CmdletBinding()]
 param(

@@ -19,8 +19,8 @@ AppName=NitisCut
 AppVersion={#MyAppVersion}
 AppVerName=NitisCut {#MyAppVersion}
 AppPublisher=Luis Henrique Perna
-AppPublisherURL=https://github.com/luishperna/nitis-cut
-AppSupportURL=https://github.com/luishperna/nitis-cut/issues
+AppPublisherURL=https://github.com/luishperna/nitiscut
+AppSupportURL=https://github.com/luishperna/nitiscut/issues
 DefaultDirName={autopf}\NitisCut
 DefaultGroupName=NitisCut
 AllowNoIcons=yes
@@ -37,6 +37,8 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 DisableProgramGroupPage=yes
+CloseApplications=yes
+RestartApplications=yes
 
 [Languages]
 Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
@@ -56,4 +58,4 @@ Name: "{autoprograms}\NitisCut"; Filename: "{app}\nitis-cut.exe"
 Name: "{autodesktop}\NitisCut"; Filename: "{app}\nitis-cut.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\nitis-cut.exe"; Description: "{cm:LaunchProgram,NitisCut}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\nitis-cut.exe"; Description: "{cm:LaunchProgram,NitisCut}"; Flags: nowait postinstall
