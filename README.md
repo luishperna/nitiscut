@@ -2,10 +2,20 @@
 
 > **Smart desktop video recorder with motion-triggered auto-cut and embedded magnetic editor**, built in Rust with Domain-Driven Design (DDD), GPU-accelerated Slint UI, and native FFmpeg hardware pipelines.
 
+[![CI](https://github.com/luishperna/nitiscut/actions/workflows/ci.yml/badge.svg)](https://github.com/luishperna/nitiscut/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/luishperna/nitiscut?include_prereleases&label=Release)](https://github.com/luishperna/nitiscut/releases/latest)
 [![License: GPL-3.0-only](https://img.shields.io/badge/License-GPL--3.0--only-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-Workspace-orange.svg)](Cargo.toml)
 
 **NitisCut** (`luishperna/nitiscut`) is designed for creative workflows such as **4K miniature painting**, crafting, and tutorials — automatically recording only when motion happens on your workbench (with configurable pre-roll & post-roll) and letting you trim, stack layers, record live voiceover, and export directly to **YouTube (16:9 4K/1080p 30/60fps)** and **Instagram Reels / TikTok / Kwai (9:16 1080x1920 30/60fps)** in standard `.mp4` with **zero proprietary formats**.
+
+---
+
+## Download
+
+- **Windows (x64 Installer — bundled with FFmpeg):** [**Download Latest (`NitisCut-Windows-Setup.exe`)**](https://github.com/luishperna/nitiscut/releases/latest/download/NitisCut-Windows-Setup.exe)
+- **All Releases & Checksums:** [GitHub Releases](https://github.com/luishperna/nitiscut/releases)
+- **In-App Updates:** Open **Settings → Sobre → Verificar atualizações** (verified via Ed25519 signature + SHA-256; see [SECURITY.md](SECURITY.md)).
 
 ---
 
