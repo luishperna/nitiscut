@@ -32,7 +32,7 @@ use std::time::Duration;
 /// Then paste the public key here (safe to commit in open source!) and save the private
 /// key as the `NITISCUT_UPDATE_PRIVATE_KEY` secret in GitHub Actions.
 /// Can also be overridden at compile time via the `NITISCUT_UPDATE_PUBLIC_KEY` env var.
-const EMBEDDED_UPDATE_PUBLIC_KEY_B64: &str = "";
+const EMBEDDED_UPDATE_PUBLIC_KEY_B64: &str = "CRvEtkJnMvJUtQHC5YhEDXSUCht5JhWYN+nNfFwSChM=";
 
 const MANIFEST_TIMEOUT: Duration = Duration::from_secs(15);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
