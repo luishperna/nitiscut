@@ -65,7 +65,7 @@ impl ActiveAudioPlayer {
         let supported = device.default_output_config().ok()?;
         let sample_format = supported.sample_format();
         let config: cpal::StreamConfig = supported.into();
-        let sample_rate = config.sample_rate.0;
+        let sample_rate = config.sample_rate;
         let channels = config.channels;
 
         let seek_secs = format!("{:.3}", source_ms as f64 / 1000.0);
@@ -137,7 +137,7 @@ impl ActiveAudioPlayer {
         let fade_samples = ((sample_rate as usize) * (channels as usize) / 200).max(64);
         let stream = build_stream(
             &device,
-            &config,
+            config,
             sample_format,
             rx,
             Arc::clone(&stop),
@@ -213,7 +213,7 @@ fn pull_sample(
 
 fn build_stream(
     device: &cpal::Device,
-    config: &cpal::StreamConfig,
+    config: cpal::StreamConfig,
     format: SampleFormat,
     rx: Receiver<Vec<f32>>,
     stop: Arc<AtomicBool>,

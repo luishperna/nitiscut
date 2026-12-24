@@ -152,7 +152,10 @@ impl VoiceoverRecorder for CpalVoiceoverRecorder {
                         .as_deref()
                         .and_then(|wanted| {
                             host.input_devices().ok().and_then(|mut devs| {
-                                devs.find(|d| d.name().ok().as_deref() == Some(wanted))
+                                devs.find(|d| {
+                                    d.description().ok().as_ref().map(|desc| desc.name())
+                                        == Some(wanted)
+                                })
                             })
                         })
                         .or_else(|| host.default_input_device())
@@ -165,7 +168,7 @@ impl VoiceoverRecorder for CpalVoiceoverRecorder {
                         DomainError::PortFailure(format!("failed to read mic config: {err}"))
                     })?;
 
-                    let sample_rate = config.sample_rate().0;
+                    let sample_rate = config.sample_rate();
                     let channels = config.channels();
                     let err_fn = |err| tracing::error!(error = %err, "voiceover cpal error");
 
@@ -174,7 +177,7 @@ impl VoiceoverRecorder for CpalVoiceoverRecorder {
                             let buf = Arc::clone(&samples_worker);
                             let lvl = Arc::clone(&level_bits);
                             device.build_input_stream(
-                                &config.into(),
+                                config.into(),
                                 move |data: &[f32], _| {
                                     lvl.store(compute_vo_vu(data).to_bits(), Ordering::Relaxed);
                                     if let Ok(mut guard) = buf.lock() {
@@ -189,7 +192,7 @@ impl VoiceoverRecorder for CpalVoiceoverRecorder {
                             let buf = Arc::clone(&samples_worker);
                             let lvl = Arc::clone(&level_bits);
                             device.build_input_stream(
-                                &config.into(),
+                                config.into(),
                                 move |data: &[i16], _| {
                                     let converted: Vec<f32> = data
                                         .iter()

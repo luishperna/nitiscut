@@ -23,7 +23,7 @@ pub fn list_audio_input_devices() -> Vec<String> {
         .input_devices()
         .ok()
         .map(|devs| {
-            devs.filter_map(|d| d.name().ok())
+            devs.filter_map(|d| d.description().ok().map(|desc| desc.name().to_owned()))
                 .filter(|n| !n.trim().is_empty())
                 .collect()
         })
@@ -129,7 +129,10 @@ impl AudioSource for CpalAudioSource {
                         .as_deref()
                         .and_then(|wanted| {
                             host.input_devices().ok().and_then(|mut devs| {
-                                devs.find(|d| d.name().ok().as_deref() == Some(wanted))
+                                devs.find(|d| {
+                                    d.description().ok().as_ref().map(|desc| desc.name())
+                                        == Some(wanted)
+                                })
                             })
                         })
                         .or_else(|| host.default_input_device())
@@ -143,7 +146,7 @@ impl AudioSource for CpalAudioSource {
                         ))
                     })?;
 
-                    let sample_rate = config.sample_rate().0;
+                    let sample_rate = config.sample_rate();
                     let channels = config.channels();
                     let started_at = Instant::now();
 
@@ -155,7 +158,7 @@ impl AudioSource for CpalAudioSource {
                     let level_i16 = Arc::clone(&level_bits);
                     let stream = match config.sample_format() {
                         SampleFormat::F32 => device.build_input_stream(
-                            &config.into(),
+                            config.into(),
                             move |data: &[f32], _| {
                                 if !enabled.load(Ordering::Relaxed) {
                                     level_f32.store(0.0_f32.to_bits(), Ordering::Relaxed);
@@ -179,7 +182,7 @@ impl AudioSource for CpalAudioSource {
                             None,
                         ),
                         SampleFormat::I16 => device.build_input_stream(
-                            &config.into(),
+                            config.into(),
                             move |data: &[i16], _| {
                                 if !enabled.load(Ordering::Relaxed) {
                                     level_i16.store(0.0_f32.to_bits(), Ordering::Relaxed);
