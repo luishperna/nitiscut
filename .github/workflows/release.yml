@@ -92,7 +92,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          # Keep false so /releases/latest/download/* resolves even for alpha/beta versions.
+          prerelease: false
           files: |
             dist/windows/NitisCut-${{ env.APP_VERSION }}-windows-x64-setup.exe
             dist/windows/NitisCut-Windows-Setup.exe
