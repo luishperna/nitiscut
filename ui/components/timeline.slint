@@ -340,13 +340,23 @@ export component MagneticTimeline inherits Rectangle {
     property <length> base-clip-y: 27px + Theme.spacing-xs + root.overlay-tracks.length * (74px + Theme.spacing-xs) + 3px - root.effective-scroll-y;
     property <length> base-clip-h: 68px;
 
-    // Auto-scroll timeline horizontally to keep the playhead visible during playback
+    // Auto-scroll timeline horizontally to keep the playhead visible during playback and external seeks
     changed playhead-fraction => {
-        if (root.is-playing && root.max-scroll-x > 0px) {
-            if (root.content-w * root.playhead-fraction > root.effective-scroll-x + root.lane-viewport-w - 36px
-                || root.content-w * root.playhead-fraction < root.effective-scroll-x) {
+        if (!root.scrub-active && root.max-scroll-x > 0px) {
+            if (root.is-playing) {
+                if (root.content-w * root.playhead-fraction > root.effective-scroll-x + root.lane-viewport-w - 36px
+                    || root.content-w * root.playhead-fraction < root.effective-scroll-x) {
+                    root.scroll-x = Math.clamp(
+                        root.content-w * root.playhead-fraction - root.lane-viewport-w * 0.2,
+                        0px,
+                        root.max-scroll-x
+                    );
+                }
+            } else if (!root.pending-reveal-playhead
+                && (root.content-w * root.playhead-fraction > root.effective-scroll-x + root.lane-viewport-w
+                    || root.content-w * root.playhead-fraction < root.effective-scroll-x)) {
                 root.scroll-x = Math.clamp(
-                    root.content-w * root.playhead-fraction - root.lane-viewport-w * 0.2,
+                    root.content-w * root.playhead-fraction - root.lane-viewport-w * 0.5,
                     0px,
                     root.max-scroll-x
                 );
@@ -481,10 +491,86 @@ export component MagneticTimeline inherits Rectangle {
         root.hover-active = true;
     }
 
+    // Interactive playhead scrub & edge auto-scroll state (only triggers when touching the very edge)
+    property <bool> scrub-active: false;
+    property <bool> scrub-moved: false;
+    property <length> scrub-view-x: 0px;
+    property <length> scrub-edge-zone: 4px;
+
     function seek-at-view-x(view-x: length) {
         if (root.content-w > 1px) {
             root.playhead-fraction = Math.clamp((view-x + root.effective-scroll-x) / root.content-w, 0.0, 1.0);
             root.seek-fraction(root.playhead-fraction);
+        }
+    }
+
+    function begin-scrub(view-x: length) {
+        root.scrub-active = true;
+        root.scrub-moved = false;
+        root.scrub-view-x = view-x;
+        root.seek-at-view-x(Math.clamp(view-x, 0px, root.lane-viewport-w));
+    }
+
+    function move-scrub(view-x: length) {
+        if (!root.scrub-active) {
+            return;
+        }
+        root.scrub-moved = true;
+        root.scrub-view-x = view-x;
+        root.seek-at-view-x(Math.clamp(view-x, 0px, root.lane-viewport-w));
+    }
+
+    function end-scrub() {
+        root.scrub-active = false;
+        root.scrub-moved = false;
+    }
+
+    function step-scrub-autoscroll() {
+        if (!root.scrub-active || !root.scrub-moved || root.max-scroll-x <= 0px) {
+            return;
+        }
+        if (root.scrub-view-x >= root.lane-viewport-w - root.scrub-edge-zone
+            && root.effective-scroll-x < root.max-scroll-x) {
+            root.scroll-x = Math.clamp(
+                root.effective-scroll-x
+                    + Math.clamp(
+                        4px + (root.scrub-view-x - (root.lane-viewport-w - root.scrub-edge-zone)) * 0.22,
+                        4px,
+                        32px
+                    ),
+                0px,
+                root.max-scroll-x
+            );
+            root.seek-at-view-x(Math.clamp(root.scrub-view-x, 0px, root.lane-viewport-w));
+            if (root.hover-active) {
+                root.hover-x = Math.clamp(root.scrub-view-x, 0px, root.lane-viewport-w);
+            }
+        } else if (root.scrub-view-x <= root.scrub-edge-zone
+            && root.effective-scroll-x > 0px) {
+            root.scroll-x = Math.clamp(
+                root.effective-scroll-x
+                    - Math.clamp(
+                        4px + (root.scrub-edge-zone - root.scrub-view-x) * 0.22,
+                        4px,
+                        32px
+                    ),
+                0px,
+                root.max-scroll-x
+            );
+            root.seek-at-view-x(Math.clamp(root.scrub-view-x, 0px, root.lane-viewport-w));
+            if (root.hover-active) {
+                root.hover-x = Math.clamp(root.scrub-view-x, 0px, root.lane-viewport-w);
+            }
+        }
+    }
+
+    scrub-scroll-timer := Timer {
+        interval: 16ms;
+        running: root.scrub-active && root.scrub-moved && root.max-scroll-x > 0px
+            && (root.scrub-view-x >= root.lane-viewport-w - root.scrub-edge-zone
+                || root.scrub-view-x <= root.scrub-edge-zone);
+        triggered => {
+            root.step-scrub-autoscroll();
         }
     }
 
@@ -748,11 +834,13 @@ export component MagneticTimeline inherits Rectangle {
                         if (ev.kind == PointerEventKind.move || ev.kind == PointerEventKind.down) {
                             root.update-hover(self.mouse-x);
                         }
-                        if (ev.kind == PointerEventKind.down) {
+                        if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
                             root.clear-selection();
-                        }
-                        if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
-                            root.seek-at-view-x(self.mouse-x);
+                            root.begin-scrub(self.mouse-x);
+                        } else if (ev.kind == PointerEventKind.move && self.pressed) {
+                            root.move-scrub(self.mouse-x);
+                        } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                            root.end-scrub();
                         }
                     }
                 }
@@ -828,11 +916,13 @@ export component MagneticTimeline inherits Rectangle {
                         if (ev.kind == PointerEventKind.move || ev.kind == PointerEventKind.down) {
                             root.update-hover(self.mouse-x);
                         }
-                        if (ev.kind == PointerEventKind.down) {
+                        if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
                             root.clear-selection();
-                        }
-                        if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
-                            root.seek-at-view-x(self.mouse-x);
+                            root.begin-scrub(self.mouse-x);
+                        } else if (ev.kind == PointerEventKind.move && self.pressed) {
+                            root.move-scrub(self.mouse-x);
+                        } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                            root.end-scrub();
                         }
                     }
                 }
@@ -923,8 +1013,12 @@ export component MagneticTimeline inherits Rectangle {
                                     if (ev.kind == PointerEventKind.move || ev.kind == PointerEventKind.down) {
                                         root.update-hover(self.mouse-x);
                                     }
-                                    if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
-                                        root.seek-at-view-x(self.mouse-x);
+                                    if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                        root.begin-scrub(self.mouse-x);
+                                    } else if (ev.kind == PointerEventKind.move && self.pressed) {
+                                        root.move-scrub(self.mouse-x);
+                                    } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                        root.end-scrub();
                                     }
                                 }
                             }
@@ -1228,8 +1322,12 @@ export component MagneticTimeline inherits Rectangle {
                                     if (ev.kind == PointerEventKind.move || ev.kind == PointerEventKind.down) {
                                         root.update-hover(self.mouse-x);
                                     }
-                                    if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
-                                        root.seek-at-view-x(self.mouse-x);
+                                    if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                        root.begin-scrub(self.mouse-x);
+                                    } else if (ev.kind == PointerEventKind.move && self.pressed) {
+                                        root.move-scrub(self.mouse-x);
+                                    } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                        root.end-scrub();
                                     }
                                 }
                             }
@@ -1688,8 +1786,12 @@ export component MagneticTimeline inherits Rectangle {
                                     if (ev.kind == PointerEventKind.move || ev.kind == PointerEventKind.down) {
                                         root.update-hover(self.mouse-x);
                                     }
-                                    if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
-                                        root.seek-at-view-x(self.mouse-x);
+                                    if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                        root.begin-scrub(self.mouse-x);
+                                    } else if (ev.kind == PointerEventKind.move && self.pressed) {
+                                        root.move-scrub(self.mouse-x);
+                                    } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                        root.end-scrub();
                                     }
                                 }
                             }
@@ -2209,7 +2311,7 @@ export component MagneticTimeline inherits Rectangle {
         height: parent.height - root.scrollbar-h - Theme.border-width;
         clip: true;
         background: transparent;
-        visible: self.raw-needle-x >= -1px && self.raw-needle-x <= root.lane-viewport-w + 1px;
+        visible: root.scrub-active || (self.raw-needle-x >= -1px && self.raw-needle-x <= root.lane-viewport-w + 1px);
 
         playhead-overlay := Rectangle {
             property <length> needle-x: parent.gutter-x + parent.raw-needle-x;
@@ -2267,8 +2369,12 @@ export component MagneticTimeline inherits Rectangle {
                 playhead-cap-touch := TouchArea {
                     mouse-cursor: col-resize;
                     pointer-event(ev) => {
-                        if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
-                            root.seek-at-view-x(playhead-cap.x - 12px + self.mouse-x);
+                        if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                            root.begin-scrub(playhead-cap.x - 12px + self.mouse-x);
+                        } else if (ev.kind == PointerEventKind.move && self.pressed) {
+                            root.move-scrub(playhead-cap.x - 12px + self.mouse-x);
+                        } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                            root.end-scrub();
                         }
                     }
                 }
