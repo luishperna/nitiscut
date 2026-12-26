@@ -254,6 +254,20 @@ Wave 8 (Qualidade MVP)  : TASK-14 (Testes de Integração, CI/Qualidade & README
 
 ---
 
+## EPIC 11 — Edição Automática Local (Auto-Timelapse)
+
+### `TASK-22`: Edição Automática Local (Auto-Timelapse com Seleção Estratificada `Início → Meio → Fim`)
+- **Objetivo:** Permitir que o usuário aplique auto-edição 100% local (sem IA) sobre os takes da timeline para gerar timelapses (ex.: pintura em `16x`), removendo automaticamente trechos sem movimentação ou com pouca mudança visual, respeitando velocidade e duração alvo com distribuição cronológica estratificada (`Início → Meio → Fim`), refletindo todos os cortes na timeline magnética (`RF01`) como uma única ação reversível via `Ctrl+Z`, com card flutuante de configuração e card de progresso (percentual + tempo estimado + cancelamento) na identidade visual `ui/theme.slint`.
+- **Crates afetadas:** `crates/nitiscut-domain`, `crates/nitiscut-motion`, `crates/nitiscut-media-io`, `crates/nitiscut-editor`, `crates/nitiscut-ui`, `ui/`, `src/runtime.rs`, `src/main.rs`.
+- **Critérios de Aceite:**
+  - Domínio puro define `AutoEditConfig`, `AutoEditMode::Timelapse`, `AutoEditSensitivity`, `AutoEditTargetDuration`, `MotionSample`, `AutoEditSegment`, `AutoEditProgress`, `AutoEditSummary` e o port `MediaMotionScanner`.
+  - Motor `nitiscut-motion` segmenta trechos ativos combinando movimento imediato + mudança real contra frame-âncora, funde pausas curtas, descarta ruídos e aplica seleção estratificada cronológica (`Início → Meio → Fim`) quando há duração alvo fixa, com testes unitários determinísticos.
+  - Scanner em `nitiscut-media-io` analisa `.mp4` em alta velocidade via FFmpeg (`-hwaccel auto`, `fps=2`, `160x90`, `gray`, pipe `rawvideo`) com reporte contínuo de progresso/ETA e suporte a cancelamento imediato.
+  - `nitiscut-editor` aplica os segmentos na `MagneticTrack` como 1 único snapshot de Undo/Redo.
+  - UI exibe ícone `sparkles.svg` na `EditToolbar`, card flutuante de configuração e card de progresso estilo tela de carregamento usando exclusivamente tokens de `ui/theme.slint`.
+
+---
+
 ## Matriz de Rastreabilidade (`RF01` – `RF10`)
 
 | Requisito | Descrição Resumida | Tasks Responsáveis |
