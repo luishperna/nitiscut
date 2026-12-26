@@ -2779,6 +2779,7 @@ pub fn wire_editor_and_export_controls(
                 win.set_export_completed(false);
                 win.set_export_error(SharedString::new());
                 win.set_export_progress(0.0);
+                win.set_export_eta_label(SharedString::from("Calculando tempo..."));
                 let raw = win.get_export_output_path().to_string();
                 let trimmed = raw.trim();
                 if trimmed.is_empty() {

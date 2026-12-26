@@ -18,6 +18,7 @@ export component ExportModal inherits Rectangle {
     in property <bool> is-exporting: false;
     in property <bool> export-completed: false;
     in property <float> export-progress: 0.0;
+    in property <string> export-eta-label: "Calculando tempo...";
     in property <string> export-error: "";
 
     callback close-requested();
@@ -408,7 +409,7 @@ export component ExportModal inherits Rectangle {
 
             // Progress / Completion feedback (Theme.highlight #10b981)
             if root.is-exporting || root.export-completed : VerticalLayout {
-                spacing: 4px;
+                spacing: 6px;
 
                 HorizontalLayout {
                     alignment: space-between;
@@ -417,11 +418,40 @@ export component ExportModal inherits Rectangle {
                         color: root.export-completed ? Theme.highlight : Theme.ink;
                         font-size: 11px;
                         font-weight: 600;
+                        vertical-alignment: center;
                     }
-                    Text {
-                        text: Math.round(root.export-progress * 100) + "%";
-                        color: root.export-completed ? Theme.highlight : Theme.ink-muted;
-                        font-size: 11px;
+
+                    HorizontalLayout {
+                        spacing: Theme.spacing-sm;
+                        alignment: end;
+
+                        if root.is-exporting && root.export-eta-label != "" : Rectangle {
+                            height: 20px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.code-bg;
+                            border-width: Theme.border-width;
+                            border-color: Theme.border-strong;
+
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                Text {
+                                    text: root.export-eta-label;
+                                    color: Theme.timeline-focus;
+                                    font-size: 10px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: Math.round(root.export-progress * 100) + "%";
+                            color: root.export-completed ? Theme.highlight : Theme.ink-muted;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
                     }
                 }
 

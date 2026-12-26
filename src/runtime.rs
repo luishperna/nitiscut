@@ -4422,7 +4422,9 @@ fn run_project_export_and_voiceover_worker(
                     .name("nitiscut-export-render".to_owned())
                     .spawn(move || {
                         let weak_prog = weak_ui.clone();
+                        let started_at = Instant::now();
                         let last_reported = std::cell::Cell::new(-1_i32);
+                        let last_eta_secs = std::cell::Cell::new(u64::MAX);
                         let combined_cancel = AtomicBool::new(false);
 
                         tracing::info!(
@@ -4448,12 +4450,28 @@ fn run_project_export_and_voiceover_worker(
                                     return;
                                 }
                                 let pct = (frac * 100.0).round() as i32;
-                                if pct != last_reported.get() {
+                                let elapsed_secs = started_at.elapsed().as_secs_f64();
+                                let rem_secs = if frac >= 0.03 && elapsed_secs >= 1.0 {
+                                    let est_total = elapsed_secs / f64::from(frac);
+                                    (est_total - elapsed_secs).max(1.0).round() as u64
+                                } else {
+                                    u64::MAX
+                                };
+                                if pct != last_reported.get() || rem_secs != last_eta_secs.get() {
                                     last_reported.set(pct);
+                                    last_eta_secs.set(rem_secs);
+                                    let eta_label = if frac >= 0.99 {
+                                        "Finalizando...".to_owned()
+                                    } else if rem_secs != u64::MAX {
+                                        format_eta_remaining(rem_secs)
+                                    } else {
+                                        "Calculando tempo...".to_owned()
+                                    };
                                     let w = weak_prog.clone();
                                     let _ = slint::invoke_from_event_loop(move || {
                                         if let Some(win) = w.upgrade() {
                                             win.set_export_progress(frac);
+                                            win.set_export_eta_label(SharedString::from(eta_label));
                                         }
                                     });
                                 }
@@ -4472,6 +4490,7 @@ fn run_project_export_and_voiceover_worker(
                                             final_output_str,
                                         ));
                                         win.set_export_progress(1.0);
+                                        win.set_export_eta_label(SharedString::new());
                                         win.set_export_completed(true);
                                         win.set_export_error(SharedString::new());
                                         win.set_status_kind(2);
@@ -4479,6 +4498,9 @@ fn run_project_export_and_voiceover_worker(
                                     }
                                     Err(err) => {
                                         win.set_export_progress(0.0);
+                                        win.set_export_eta_label(SharedString::from(
+                                            "Calculando tempo...",
+                                        ));
                                         win.set_export_completed(false);
                                         if was_cancelled {
                                             tracing::info!("ffmpeg export cancelled by user");

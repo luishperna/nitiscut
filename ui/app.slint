@@ -177,6 +177,7 @@ export component MainWindow inherits Window {
     in-out property <bool> is-exporting: false;
     in-out property <bool> export-completed: false;
     in-out property <float> export-progress: 0.0;
+    in-out property <string> export-eta-label: "Calculando tempo...";
     in-out property <string> export-error: "";
 
     // Self-Updater Properties (TASK-21)
@@ -948,6 +949,7 @@ export component MainWindow inherits Window {
             is-exporting: root.is-exporting;
             export-completed: root.export-completed;
             export-progress: root.export-progress;
+            export-eta-label: root.export-eta-label;
             export-error: root.export-error;
 
             close-requested => { root.export-modal-open = false; }
