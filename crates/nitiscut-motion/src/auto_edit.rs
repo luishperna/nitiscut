@@ -170,27 +170,36 @@ fn extract_active_segments(
         return Vec::new();
     }
 
-    let sample_step_ms = if samples.len() >= 2 {
+    let fallback_step_ms = if samples.len() >= 2 {
         samples[1]
             .timestamp_ms
             .saturating_sub(samples[0].timestamp_ms)
-            .max(100)
+            .clamp(100, 6_000)
     } else {
         500
     };
 
-    // 1. Collect raw contiguous active runs.
+    // 1. Collect raw contiguous active runs, adapting each sample's span to variable
+    //    intervals (e.g. keyframe-based scans where GOP spacing varies slightly).
     let mut raw_runs: Vec<(u64, u64)> = Vec::new();
     let mut run_start: Option<u64> = None;
     let mut run_end: u64 = clip.in_ms;
 
-    for sample in samples {
+    for (idx, sample) in samples.iter().enumerate() {
+        let step_ms = samples
+            .get(idx + 1)
+            .map(|next| {
+                next.timestamp_ms
+                    .saturating_sub(sample.timestamp_ms)
+                    .clamp(100, 6_000)
+            })
+            .unwrap_or(fallback_step_ms);
         let active = sample.combined_score() >= threshold;
         if active {
             if run_start.is_none() {
                 run_start = Some(sample.timestamp_ms);
             }
-            run_end = sample.timestamp_ms.saturating_add(sample_step_ms);
+            run_end = sample.timestamp_ms.saturating_add(step_ms);
         } else if let Some(start) = run_start.take() {
             raw_runs.push((start, run_end));
         }
