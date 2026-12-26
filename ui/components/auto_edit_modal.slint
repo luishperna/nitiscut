@@ -13,6 +13,8 @@ export component AutoEditModal inherits Rectangle {
     in property <string> stage-label: "Analisando...";
     in property <string> summary-label: "";
     in property <string> error-message: "";
+    in property <int> selected-count: 0;
+    in property <int> total-clips-count: 0;
 
     // User configuration state
     in-out property <int> mode-index: 0; // 0=Timelapse, 1=Speed Drawing
@@ -24,6 +26,18 @@ export component AutoEditModal inherits Rectangle {
     callback close-requested();
     callback start-auto-edit(int, float, int, int, bool);
     callback cancel-auto-edit();
+
+    pure function scope-label() -> string {
+        if (root.total-clips-count > 0 && root.selected-count >= root.total-clips-count) {
+            return root.total-clips-count == 1
+                ? "Vídeo completo"
+                : "Vídeo completo (" + root.total-clips-count + " takes)";
+        }
+        if (root.selected-count == 1) {
+            return "1 take selecionado";
+        }
+        return root.selected-count + " takes selecionados";
+    }
 
     pure function format-speed(v: float) -> string {
         return (Math.round(v * 10.0) / 10.0) + "x";
@@ -121,20 +135,11 @@ export component AutoEditModal inherits Rectangle {
 
                         VerticalLayout {
                             alignment: center;
-                            Rectangle {
-                                width: 26px;
-                                height: 26px;
-                                border-radius: Theme.radius-sm;
-                                background: Theme.code-bg;
-                                border-width: Theme.border-width;
-                                border-color: Theme.border-strong;
-
-                                Image {
-                                    source: @image-url("../icons/sparkles.svg");
-                                    width: 14px;
-                                    height: 14px;
-                                    colorize: Theme.timeline-focus;
-                                }
+                            Image {
+                                source: @image-url("../icons/sparkles.svg");
+                                width: 16px;
+                                height: 16px;
+                                colorize: Theme.ink;
                             }
                         }
 
@@ -166,6 +171,37 @@ export component AutoEditModal inherits Rectangle {
                                 mouse-cursor: pointer;
                                 clicked => { root.close-requested(); }
                             }
+                        }
+                    }
+                }
+
+                // Target scope indicator (full video vs N selected takes)
+                Rectangle {
+                    height: 30px;
+                    border-radius: Theme.radius-sm;
+                    background: Theme.code-bg;
+                    border-width: Theme.border-width;
+                    border-color: Theme.border-subtle;
+
+                    HorizontalLayout {
+                        padding-left: Theme.spacing-md;
+                        padding-right: Theme.spacing-md;
+                        alignment: space-between;
+
+                        Text {
+                            text: "Aplicar em";
+                            color: Theme.ink-muted;
+                            font-size: 11px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            text: root.scope-label();
+                            color: Theme.timeline-focus;
+                            font-size: 11px;
+                            font-weight: 700;
+                            vertical-alignment: center;
                         }
                     }
                 }
@@ -748,29 +784,29 @@ export component AutoEditModal inherits Rectangle {
 
                     VerticalLayout {
                         alignment: center;
-                        Rectangle {
-                            width: 26px;
-                            height: 26px;
-                            border-radius: Theme.radius-sm;
-                            background: Theme.code-bg;
-                            border-width: Theme.border-width;
-                            border-color: Theme.timeline-focus;
-
-                            Image {
-                                source: @image-url("../icons/sparkles.svg");
-                                width: 14px;
-                                height: 14px;
-                                colorize: Theme.timeline-focus;
-                            }
+                        Image {
+                            source: @image-url("../icons/sparkles.svg");
+                            width: 16px;
+                            height: 16px;
+                            colorize: Theme.ink;
                         }
                     }
 
-                    Text {
-                        text: root.mode-index == 1 ? "Editando Speed Drawing..." : "Editando Timelapse...";
-                        color: Theme.ink;
-                        font-size: 14px;
-                        font-weight: 700;
-                        vertical-alignment: center;
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        Text {
+                            text: root.mode-index == 1 ? "Editando Speed Drawing..." : "Editando Timelapse...";
+                            color: Theme.ink;
+                            font-size: 14px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: root.scope-label();
+                            color: Theme.timeline-focus;
+                            font-size: 11px;
+                            font-weight: 600;
+                        }
                     }
                 }
 
@@ -885,20 +921,11 @@ export component AutoEditModal inherits Rectangle {
 
                     VerticalLayout {
                         alignment: center;
-                        Rectangle {
-                            width: 26px;
-                            height: 26px;
-                            border-radius: Theme.radius-sm;
-                            background: Theme.highlight-soft;
-                            border-width: Theme.border-width;
-                            border-color: Theme.highlight;
-
-                            Image {
-                                source: @image-url("../icons/sparkles.svg");
-                                width: 14px;
-                                height: 14px;
-                                colorize: Theme.highlight;
-                            }
+                        Image {
+                            source: @image-url("../icons/sparkles.svg");
+                            width: 16px;
+                            height: 16px;
+                            colorize: Theme.highlight;
                         }
                     }
 

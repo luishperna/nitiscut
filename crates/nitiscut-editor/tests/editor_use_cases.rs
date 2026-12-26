@@ -544,9 +544,12 @@ fn apply_auto_edit_plan_updates_magnetic_track_with_single_undo() {
     use nitiscut_domain::{AutoEditMode, AutoEditPlan, AutoEditSegment};
 
     let mut editor = EditorSession::default();
-    editor.append_video_clip(make_clip(120_000));
-    let windows = editor.snapshot_source_windows();
+    let clip_id = editor.append_video_clip(make_clip(120_000));
+    editor.select_clip(clip_id).unwrap();
+    let (target_ids, windows, orig_ms) = editor.snapshot_selected_source_windows();
+    assert_eq!(target_ids, vec![clip_id]);
     assert_eq!(windows.len(), 1);
+    assert_eq!(orig_ms, 120_000);
 
     let speed = PlaybackSpeed::new(16.0).unwrap();
     let plan = AutoEditPlan {
@@ -567,11 +570,13 @@ fn apply_auto_edit_plan_updates_magnetic_track_with_single_undo() {
         ],
         applied_speed: speed,
         mute_audio: true,
-        original_duration_ms: 120_000,
+        original_duration_ms: orig_ms,
         resulting_duration_ms: 4_000,
     };
 
-    let summary = editor.apply_auto_edit_plan(&windows, &plan).unwrap();
+    let summary = editor
+        .apply_auto_edit_plan(&target_ids, &windows, &plan)
+        .unwrap();
     assert_eq!(summary.segment_count, 2);
     assert_eq!(summary.resulting_duration_ms, 4_000);
     assert_eq!(editor.timeline().base_track.len(), 2);
@@ -586,4 +591,81 @@ fn apply_auto_edit_plan_updates_magnetic_track_with_single_undo() {
     assert_eq!(editor.timeline().base_track.len(), 1);
     assert_eq!(editor.timeline().total_duration_ms(), 120_000);
     assert!(!editor.timeline().base_track.clips()[0].muted);
+}
+
+#[test]
+fn apply_auto_edit_plan_affects_only_selected_clips_preserving_unselected_in_place() {
+    use nitiscut_domain::{AutoEditMode, AutoEditPlan, AutoEditSegment};
+
+    let mut editor = EditorSession::default();
+    let id_a = editor.append_video_clip(make_clip(30_000));
+    let id_b = editor.append_video_clip(make_clip(60_000));
+    let id_c = editor.append_video_clip(make_clip(40_000));
+
+    // Non-contiguous selection: select first and third takes only (leave middle untouched)
+    editor.select_clip(id_a).unwrap();
+    editor.toggle_clip_selection(id_c).unwrap();
+
+    let (target_ids, windows, orig_ms) = editor.snapshot_selected_source_windows();
+    assert_eq!(target_ids, vec![id_a, id_c]);
+    assert_eq!(windows.len(), 2);
+    assert_eq!(orig_ms, 70_000);
+
+    let speed = PlaybackSpeed::new(4.0).unwrap();
+    let plan = AutoEditPlan {
+        mode: AutoEditMode::SpeedDrawing,
+        segments: vec![
+            AutoEditSegment {
+                source_clip_index: 0,
+                in_ms: 2_000,
+                out_ms: 18_000,
+                activity_score: 0.2,
+            },
+            AutoEditSegment {
+                source_clip_index: 1,
+                in_ms: 5_000,
+                out_ms: 25_000,
+                activity_score: 0.25,
+            },
+            AutoEditSegment {
+                source_clip_index: 1,
+                in_ms: 28_000,
+                out_ms: 36_000,
+                activity_score: 0.3,
+            },
+        ],
+        applied_speed: speed,
+        mute_audio: true,
+        original_duration_ms: orig_ms,
+        resulting_duration_ms: 11_000,
+    };
+
+    let summary = editor
+        .apply_auto_edit_plan(&target_ids, &windows, &plan)
+        .unwrap();
+    assert_eq!(summary.original_duration_ms, 70_000);
+    assert_eq!(summary.resulting_duration_ms, 11_000);
+    assert_eq!(summary.segment_count, 3);
+
+    // Track should be: [A_seg0 (4s), B_untouched (60s), C_seg0 (5s), C_seg1 (2s)]
+    let clips = editor.timeline().base_track.clips();
+    assert_eq!(clips.len(), 4);
+    assert_eq!(clips[0].effective_duration_ms(), 4_000);
+    assert!(clips[0].muted);
+    assert_eq!(clips[1].id, id_b);
+    assert_eq!(clips[1].effective_duration_ms(), 60_000);
+    assert!(!clips[1].muted);
+    assert_eq!(clips[2].effective_duration_ms(), 5_000);
+    assert!(clips[2].muted);
+    assert_eq!(clips[3].effective_duration_ms(), 2_000);
+    assert!(clips[3].muted);
+    assert_eq!(editor.timeline().total_duration_ms(), 71_000);
+
+    // Single Undo restores all 3 original clips untouched
+    editor.undo().unwrap();
+    assert_eq!(editor.timeline().base_track.len(), 3);
+    assert_eq!(editor.timeline().base_track.clips()[0].id, id_a);
+    assert_eq!(editor.timeline().base_track.clips()[1].id, id_b);
+    assert_eq!(editor.timeline().base_track.clips()[2].id, id_c);
+    assert_eq!(editor.timeline().total_duration_ms(), 130_000);
 }

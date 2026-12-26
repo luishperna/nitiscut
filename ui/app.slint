@@ -707,6 +707,7 @@ export component MainWindow inherits Window {
                                     && !root.has-selected-overlay
                                     && !root.has-selected-audio;
                                 can-merge: root.selected-count >= 2 && !root.is-recording && !root.is-merging;
+                                can-auto-edit: root.selected-count > 0 && !root.is-recording;
                                 can-undo: root.can-undo;
                                 can-redo: root.can-redo;
                                 voiceover-active: root.voiceover-phase != 0;
@@ -715,7 +716,7 @@ export component MainWindow inherits Window {
 
                                 import-video-clicked => { root.import-video-clicked(); }
                                 auto-edit-clicked => {
-                                    if (root.base-clips.length > 0 && !root.is-recording && !root.is-auto-editing) {
+                                    if (root.selected-count > 0 && !root.is-recording && !root.is-auto-editing) {
                                         root.auto-edit-completed = false;
                                         root.auto-edit-error = "";
                                         root.auto-edit-modal-open = true;
@@ -952,6 +953,8 @@ export component MainWindow inherits Window {
             stage-label: root.auto-edit-stage-label;
             summary-label: root.auto-edit-summary-label;
             error-message: root.auto-edit-error;
+            selected-count: root.selected-count;
+            total-clips-count: root.base-clips.length;
 
             close-requested => {
                 root.auto-edit-modal-open = false;

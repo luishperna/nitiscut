@@ -20,6 +20,7 @@ export component EditToolbar inherits Rectangle {
     in property <bool> has-selection: false;
     in property <bool> is-batch: false;
     in property <bool> can-merge: false;
+    in property <bool> can-auto-edit: false;
     in property <bool> can-undo: false;
     in property <bool> can-redo: false;
     in property <bool> voiceover-active: false;
@@ -72,9 +73,11 @@ export component EditToolbar inherits Rectangle {
                 alignment: center;
                 IconButton {
                     icon: @image-url("../icons/sparkles.svg");
-                    tooltip: "Edição Automática (Timelapse / Speed Drawing)";
+                    tooltip: root.can-auto-edit
+                        ? "Edição Automática nos takes selecionados (Timelapse / Speed Drawing)"
+                        : "Selecione 1 ou mais takes para usar a Edição Automática";
                     active: root.auto-edit-active;
-                    enabled: root.has-clips && !root.is-recording;
+                    enabled: root.can-auto-edit;
                     clicked => { root.auto-edit-clicked(); }
                 }
             }

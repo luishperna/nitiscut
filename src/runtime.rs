@@ -119,6 +119,7 @@ pub enum BackendUiEvent {
     ClipsMergeFailed,
     /// Local automatic timelapse analysis completed and is ready to apply atomically (TASK-22).
     AutoEditCompleted {
+        clip_ids: Vec<ClipId>,
         windows: Vec<SourceClipWindow>,
         plan: AutoEditPlan,
     },
@@ -4037,6 +4038,7 @@ fn run_project_export_and_voiceover_worker(
                 auto_edit_cancel.store(true, Ordering::Release);
             }
             Ok(ExportCommand::StartAutoEdit {
+                clip_ids,
                 windows,
                 config,
                 original_duration_ms,
@@ -4200,8 +4202,11 @@ fn run_project_export_and_voiceover_worker(
                             original_duration_ms,
                         ) {
                             Ok(plan) => {
-                                let _ = ui_tx_auto
-                                    .send(BackendUiEvent::AutoEditCompleted { windows, plan });
+                                let _ = ui_tx_auto.send(BackendUiEvent::AutoEditCompleted {
+                                    clip_ids,
+                                    windows,
+                                    plan,
+                                });
                             }
                             Err(err) => {
                                 let msg = err.to_string();
@@ -4636,10 +4641,14 @@ pub fn drain_backend_events(
             BackendUiEvent::ClipsMergeFailed => {
                 window.set_is_merging(false);
             }
-            BackendUiEvent::AutoEditCompleted { windows, plan } => {
+            BackendUiEvent::AutoEditCompleted {
+                clip_ids,
+                windows,
+                plan,
+            } => {
                 window.set_is_auto_editing(false);
                 let mut ed = session.borrow_mut();
-                match ed.apply_auto_edit_plan(&windows, &plan) {
+                match ed.apply_auto_edit_plan(&clip_ids, &windows, &plan) {
                     Ok(summary) => {
                         sync_editor_ui(window, &ed, &export_vm);
                         let _ = export_tx.try_send(ExportCommand::SeekPreview {

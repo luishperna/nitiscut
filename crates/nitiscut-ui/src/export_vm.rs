@@ -24,13 +24,15 @@ pub enum ExportCommand {
     },
     /// Cancel an in-progress MP4 export cleanly.
     CancelExport,
-    /// Run local automatic timelapse editing over the current base-track clips (TASK-22).
+    /// Run local automatic timelapse editing over the selected base-track clips (TASK-22).
     StartAutoEdit {
-        /// Read-only clip windows captured from the current magnetic track.
+        /// Original clip IDs targeted by this auto-edit run (in timeline order).
+        clip_ids: Vec<ClipId>,
+        /// Read-only clip windows captured from the selected magnetic-track clips.
         windows: Vec<SourceClipWindow>,
         /// User-selected auto-edit configuration (speed, target duration, sensitivity, mute).
         config: AutoEditConfig,
-        /// Original effective timeline duration before auto-edit (ms).
+        /// Combined original effective duration of the selected clips before auto-edit (ms).
         original_duration_ms: u64,
     },
     /// Cancel an in-progress local auto-edit scan cleanly (TASK-22).

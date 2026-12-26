@@ -2667,13 +2667,10 @@ pub fn wire_editor_and_export_controls(
         let weak = window.as_weak();
         let tx = export_tx.clone();
         window.on_start_auto_edit(move |mode_idx, speed, target_secs, sens_idx, mute_audio| {
-            let (windows, original_duration_ms, base_locked) = {
+            let (clip_ids, windows, original_duration_ms, base_locked) = {
                 let ed = session.borrow();
-                (
-                    ed.snapshot_source_windows(),
-                    ed.timeline().base_track.total_duration_ms(),
-                    ed.timeline().base_track.locked,
-                )
+                let (ids, wins, dur) = ed.snapshot_selected_source_windows();
+                (ids, wins, dur, ed.timeline().base_track.locked)
             };
 
             if base_locked {
@@ -2687,7 +2684,7 @@ pub fn wire_editor_and_export_controls(
             if windows.is_empty() {
                 if let Some(win) = weak.upgrade() {
                     win.set_auto_edit_error(SharedString::from(
-                        "Adicione pelo menos um vídeo na timeline antes de usar a Auto-Edição.",
+                        "Selecione pelo menos um take na timeline antes de usar a Edição Automática.",
                     ));
                 }
                 return;
@@ -2729,6 +2726,7 @@ pub fn wire_editor_and_export_controls(
             if let Some(sender) = &tx {
                 let _ = sender.try_send(ExportCommand::StopPlayback);
                 let _ = sender.try_send(ExportCommand::StartAutoEdit {
+                    clip_ids,
                     windows,
                     config,
                     original_duration_ms,

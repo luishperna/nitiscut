@@ -8,7 +8,7 @@ use nitiscut_domain::{
     DomainError, DomainEvent, LayerId, OverlayContent, OverlayId, OverlayItem, OverlayPosition,
     PlaybackSpeed, SourceClipWindow, TimecodeMs, Timeline, VideoClip, VolumeLevel,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const DEFAULT_MAX_HISTORY: usize = 100;
 
@@ -1605,23 +1605,60 @@ impl EditorSession {
             .collect()
     }
 
-    /// Applies an [`AutoEditPlan`] atomically to the base magnetic track as a single Undo step.
+    /// Captures a read-only snapshot of the currently selected base-track clips in timeline order
+    /// for offline auto-edit scanning, returning `(clip_ids, windows, combined_effective_ms)`.
+    #[must_use]
+    pub fn snapshot_selected_source_windows(&self) -> (Vec<ClipId>, Vec<SourceClipWindow>, u64) {
+        let mut clip_ids = Vec::new();
+        let mut windows = Vec::new();
+        let mut total_effective_ms: u64 = 0;
+
+        for clip in self.timeline.base_track.clips() {
+            if self.selection.is_selected(clip.id) {
+                clip_ids.push(clip.id);
+                total_effective_ms =
+                    total_effective_ms.saturating_add(clip.effective_duration_ms());
+                windows.push(SourceClipWindow {
+                    source_path: clip.source_path.clone(),
+                    in_ms: clip.in_ms(),
+                    out_ms: clip.out_ms(),
+                    source_duration_ms: clip.source_duration_ms(),
+                    crop: clip.crop,
+                    volume: clip.volume,
+                    muted: clip.muted,
+                });
+            }
+        }
+
+        (clip_ids, windows, total_effective_ms)
+    }
+
+    /// Applies an [`AutoEditPlan`] atomically to the targeted base-track clips as a single Undo
+    /// step, keeping all unselected clips untouched in their original chronological positions.
     ///
     /// Preserves each source clip's framing (`crop`), `volume`, and `source_duration_ms` so the
     /// user can still trim edges or undo everything with `Ctrl+Z`.
     pub fn apply_auto_edit_plan(
         &mut self,
+        target_clip_ids: &[ClipId],
         windows: &[SourceClipWindow],
         plan: &AutoEditPlan,
     ) -> Result<AutoEditSummary, EditorError> {
         if self.timeline.base_track.locked {
             return Err(EditorError::TrackLocked);
         }
-        if plan.segments.is_empty() {
+        if target_clip_ids.is_empty()
+            || target_clip_ids.len() != windows.len()
+            || plan.segments.is_empty()
+        {
             return Err(EditorError::Domain(DomainError::EmptyTimeline));
         }
 
-        let mut new_clips = Vec::with_capacity(plan.segments.len());
+        let mut segments_by_window: Vec<Vec<VideoClip>> =
+            (0..windows.len()).map(|_| Vec::new()).collect();
+        let mut generated_duration_ms: u64 = 0;
+        let mut generated_count: usize = 0;
+
         for seg in &plan.segments {
             let Some(src) = windows.get(seg.source_clip_index) else {
                 return Err(EditorError::Domain(DomainError::IndexOutOfBounds {
@@ -1639,7 +1676,44 @@ impl EditorSession {
             clip.crop = src.crop;
             clip.volume = src.volume;
             clip.muted = plan.mute_audio || src.muted;
-            new_clips.push(clip);
+            generated_duration_ms =
+                generated_duration_ms.saturating_add(clip.effective_duration_ms());
+            generated_count += 1;
+            segments_by_window[seg.source_clip_index].push(clip);
+        }
+
+        let target_index_by_id: HashMap<ClipId, usize> = target_clip_ids
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(idx, id)| (id, idx))
+            .collect();
+
+        let existing_clips = self.timeline.base_track.clips();
+        let mut new_clips =
+            Vec::with_capacity(existing_clips.len().saturating_add(generated_count));
+        let mut matched_targets: usize = 0;
+        let mut running_ms: u64 = 0;
+        let mut first_generated_start_ms: Option<u64> = None;
+
+        for clip in existing_clips {
+            if let Some(&win_idx) = target_index_by_id.get(&clip.id) {
+                matched_targets += 1;
+                for gen_clip in std::mem::take(&mut segments_by_window[win_idx]) {
+                    if first_generated_start_ms.is_none() {
+                        first_generated_start_ms = Some(running_ms);
+                    }
+                    running_ms = running_ms.saturating_add(gen_clip.effective_duration_ms());
+                    new_clips.push(gen_clip);
+                }
+            } else {
+                running_ms = running_ms.saturating_add(clip.effective_duration_ms());
+                new_clips.push(clip.clone());
+            }
+        }
+
+        if matched_targets == 0 {
+            return Err(EditorError::Domain(DomainError::EmptyTimeline));
         }
 
         self.push_undo_snapshot();
@@ -1648,13 +1722,12 @@ impl EditorSession {
         self.selection_anchor = None;
         self.selected_overlay = None;
         self.selected_audio_clip = None;
-        self.playhead = TimecodeMs::ZERO;
+        self.playhead = TimecodeMs::new(first_generated_start_ms.unwrap_or(0));
 
-        let resulting_duration_ms = self.timeline.base_track.total_duration_ms();
         Ok(AutoEditSummary {
             original_duration_ms: plan.original_duration_ms,
-            resulting_duration_ms,
-            segment_count: self.timeline.base_track.clips().len(),
+            resulting_duration_ms: generated_duration_ms,
+            segment_count: generated_count,
             applied_speed: plan.applied_speed.value(),
         })
     }
