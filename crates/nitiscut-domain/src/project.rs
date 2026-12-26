@@ -100,30 +100,28 @@ impl ProjectWorkspace {
     }
 }
 
-/// Converts an arbitrary project title into a cross-platform safe folder name.
+/// Converts an arbitrary project title into a cross-platform safe folder name,
+/// preserving spaces between words while removing filesystem-unsafe characters.
 #[must_use]
 pub fn sanitize_folder_name(raw: &str) -> String {
     let cleaned: String = raw
         .trim()
         .chars()
         .map(|c| {
-            if c.is_alphanumeric() || c == '-' || c == '_' {
+            if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' {
                 c
             } else {
-                '-'
+                ' '
             }
         })
         .collect();
 
-    let collapsed = cleaned
-        .split('-')
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("-");
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = collapsed.trim_matches(|c| c == '.' || c == ' ');
 
-    if collapsed.is_empty() {
+    if trimmed.is_empty() {
         "projeto".to_owned()
     } else {
-        collapsed
+        trimmed.to_owned()
     }
 }

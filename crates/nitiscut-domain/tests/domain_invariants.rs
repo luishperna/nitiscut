@@ -284,22 +284,26 @@ fn project_workspace_sanitizes_names_and_builds_standard_mp4_folder_paths() {
 
     assert_eq!(
         sanitize_folder_name("Space Marine: 4K / Paint!"),
-        "Space-Marine-4K-Paint"
+        "Space Marine 4K Paint"
+    );
+    assert_eq!(
+        sanitize_folder_name("  Meu   Projeto - Parte_1  "),
+        "Meu Projeto - Parte_1"
     );
     assert_eq!(sanitize_folder_name("   "), "projeto");
 
     let ws = ProjectWorkspace::from_name(Path::new("/projects"), "Miniatura Orc #1").unwrap();
-    assert_eq!(ws.root_dir, PathBuf::from("/projects/Miniatura-Orc-1"));
+    assert_eq!(ws.root_dir, PathBuf::from("/projects/Miniatura Orc 1"));
     assert_eq!(
         ws.take_path(1),
-        PathBuf::from("/projects/Miniatura-Orc-1/takes/take_001.mp4")
+        PathBuf::from("/projects/Miniatura Orc 1/takes/take_001.mp4")
     );
     assert_eq!(
         ws.voiceover_path(2),
-        PathBuf::from("/projects/Miniatura-Orc-1/voiceovers/voiceover_002.wav")
+        PathBuf::from("/projects/Miniatura Orc 1/voiceovers/voiceover_002.wav")
     );
     assert_eq!(
         ws.default_export_path(),
-        PathBuf::from("/projects/Miniatura-Orc-1/exports/Miniatura-Orc-1_export.mp4")
+        PathBuf::from("/projects/Miniatura Orc 1/exports/Miniatura Orc 1_export.mp4")
     );
 }
