@@ -450,6 +450,58 @@ pub enum VideoCodec {
     Hevc,
 }
 
+impl VideoCodec {
+    /// Maps a UI selector index (`0` = H.264, `1` = H.265 / HEVC) to [`VideoCodec`].
+    #[must_use]
+    pub const fn from_index(index: i32) -> Self {
+        match index {
+            1 => Self::Hevc,
+            _ => Self::H264,
+        }
+    }
+}
+
+/// Standard video export resolutions supported in both 16:9 horizontal and 9:16 vertical modes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ExportResolution {
+    /// 4K UHD (`3840x2160` horizontal / `2160x3840` vertical).
+    Uhd4k,
+    /// 2K QHD 1440p (`2560x1440` horizontal / `1440x2560` vertical).
+    Qhd2k,
+    /// Full HD 1080p (`1920x1080` horizontal / `1080x1920` vertical).
+    Fhd1080p,
+    /// HD 720p (`1280x720` horizontal / `720x1280` vertical).
+    Hd720p,
+}
+
+impl ExportResolution {
+    /// Maps a UI selector index (`0` = 4K, `1` = 2K, `2` = 1080p, `3` = 720p) to [`ExportResolution`].
+    #[must_use]
+    pub const fn from_index(index: i32) -> Self {
+        match index {
+            0 => Self::Uhd4k,
+            1 => Self::Qhd2k,
+            3 => Self::Hd720p,
+            _ => Self::Fhd1080p,
+        }
+    }
+
+    /// Returns `(width, height)` in pixels for the given orientation.
+    #[must_use]
+    pub const fn dimensions(self, aspect_ratio: AspectRatio) -> (u32, u32) {
+        let (long_edge, short_edge) = match self {
+            Self::Uhd4k => (3840, 2160),
+            Self::Qhd2k => (2560, 1440),
+            Self::Fhd1080p => (1920, 1080),
+            Self::Hd720p => (1280, 720),
+        };
+        match aspect_ratio {
+            AspectRatio::Landscape16x9 => (long_edge, short_edge),
+            AspectRatio::Vertical9x16 => (short_edge, long_edge),
+        }
+    }
+}
+
 /// Platform-ready MP4 export preset (H.264/HEVC + AAC).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportPreset {
@@ -461,7 +513,7 @@ pub struct ExportPreset {
     pub width: u32,
     /// Output height in pixels.
     pub height: u32,
-    /// Target frame rate (`30` or `60`).
+    /// Target frame rate (`24`, `30`, or `60`).
     pub fps: u32,
     /// Target video codec.
     pub video_codec: VideoCodec,
@@ -470,6 +522,52 @@ pub struct ExportPreset {
 }
 
 impl ExportPreset {
+    /// Builds a validated MP4 export preset from explicit orientation, resolution, FPS, and codec.
+    #[must_use]
+    pub const fn from_options(
+        aspect_ratio: AspectRatio,
+        resolution: ExportResolution,
+        fps: u32,
+        video_codec: VideoCodec,
+    ) -> Self {
+        let (width, height) = resolution.dimensions(aspect_ratio);
+        let safe_fps = match fps {
+            24 => 24,
+            30 => 30,
+            _ => 60,
+        };
+        let name = match (aspect_ratio, resolution) {
+            (AspectRatio::Landscape16x9, ExportResolution::Uhd4k) => "4K UHD (16:9)",
+            (AspectRatio::Landscape16x9, ExportResolution::Qhd2k) => "2K QHD 1440p (16:9)",
+            (AspectRatio::Landscape16x9, ExportResolution::Fhd1080p) => "Full HD 1080p (16:9)",
+            (AspectRatio::Landscape16x9, ExportResolution::Hd720p) => "HD 720p (16:9)",
+            (AspectRatio::Vertical9x16, ExportResolution::Uhd4k) => "4K UHD Vertical (9:16)",
+            (AspectRatio::Vertical9x16, ExportResolution::Qhd2k) => "2K QHD Vertical (9:16)",
+            (AspectRatio::Vertical9x16, ExportResolution::Fhd1080p) => "Full HD Vertical (9:16)",
+            (AspectRatio::Vertical9x16, ExportResolution::Hd720p) => "HD 720p Vertical (9:16)",
+        };
+        Self {
+            name,
+            aspect_ratio,
+            width,
+            height,
+            fps: safe_fps,
+            video_codec,
+            audio_bitrate_kbps: 192,
+        }
+    }
+
+    /// 4K UHD Vertical 9:16 (`2160x3840`) at 60fps.
+    #[must_use]
+    pub const fn vertical_4k_60() -> Self {
+        Self::from_options(
+            AspectRatio::Vertical9x16,
+            ExportResolution::Uhd4k,
+            60,
+            VideoCodec::H264,
+        )
+    }
+
     /// YouTube 4K UHD 16:9 at 60fps.
     #[must_use]
     pub const fn youtube_4k_60() -> Self {

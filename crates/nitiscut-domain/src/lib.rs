@@ -36,7 +36,7 @@ pub use updater::{
     UpdateCheckResult, UpdateInfo, OFFICIAL_GITHUB_REPO,
 };
 pub use value_objects::{
-    AspectRatio, CaptureProfile, CropFrame, ExportPreset, MotionConfig, PlaybackSpeed, TimecodeMs,
-    VideoCodec, VolumeLevel, MAX_CAPTURE_FPS, MAX_CAPTURE_HEIGHT, MAX_CAPTURE_WIDTH,
-    MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED,
+    AspectRatio, CaptureProfile, CropFrame, ExportPreset, ExportResolution, MotionConfig,
+    PlaybackSpeed, TimecodeMs, VideoCodec, VolumeLevel, MAX_CAPTURE_FPS, MAX_CAPTURE_HEIGHT,
+    MAX_CAPTURE_WIDTH, MAX_PLAYBACK_SPEED, MIN_PLAYBACK_SPEED,
 };
