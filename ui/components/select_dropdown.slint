@@ -169,10 +169,9 @@ export component SelectDropdown inherits Rectangle {
                     opt-touch := TouchArea {
                         mouse-cursor: pointer;
                         clicked => {
-                            root.selected-index = i;
                             root.open = false;
-                            menu-popup.close();
                             root.selected(i);
+                            menu-popup.close();
                         }
                     }
                 }
@@ -311,8 +310,8 @@ export component StringSelectDropdown inherits Rectangle {
                         clicked => {
                             root.selected-index = i;
                             root.open = false;
-                            str-popup.close();
                             root.selected(i);
+                            str-popup.close();
                         }
                     }
                 }
