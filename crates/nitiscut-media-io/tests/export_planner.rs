@@ -95,8 +95,9 @@ fn builds_filter_complex_with_bottom_to_top_overlays_speed_9x16_crop_and_voiceov
 
     // Speed 4.0x chains two atempo=2.000 filters
     assert!(fc.contains("atempo=2.000,atempo=2.000"));
-    // Vertical 9:16 1080x1920 crop at 60fps
-    assert!(fc.contains("crop=1080:1920"));
+    // Vertical 9:16 1080x1920 crop-before-scale at 60fps
+    assert!(fc.contains("crop=w="));
+    assert!(fc.contains("scale=1080:1920:flags=bilinear"));
     assert!(fc.contains("fps=60"));
     // Strict bottom-to-top overlay ordering: image overlay -> v_ov0, then drawtext -> v_ov1
     let img_pos = fc
@@ -230,7 +231,7 @@ fn composites_zoomed_out_clip_over_black_canvas() {
         .position(|a| a == "-filter_complex")
         .expect("filter_complex flag");
     let fc = &plan.args[fc_idx + 1];
-    assert!(fc.contains("scale=326:184:force_original_aspect_ratio=increase"));
+    assert!(fc.contains("scale=326:184:force_original_aspect_ratio=increase:flags=bilinear"));
     assert!(fc.contains("color=c=black:s=1920x1080"));
     assert!(fc.contains("overlay=x=(W-w)/2"));
 }
@@ -294,10 +295,13 @@ fn drops_skipped_frames_before_scaling_and_skips_muted_audio_on_fast_timelapse()
         .expect("filter_complex flag");
     let fc = &plan.args[fc_idx + 1];
     let fps_pos = fc.find("fps=60").expect("fps filter");
-    let scale_pos = fc.find("scale=1920:1080").expect("scale filter");
+    let crop_pos = fc.find("crop=w=").expect("crop filter");
+    let scale_pos = fc
+        .find("scale=1920:1080:flags=bilinear")
+        .expect("scale filter");
     assert!(
-        fps_pos < scale_pos,
-        "fps=60 must run BEFORE scale so 93%+ skipped frames are dropped prior to scaling"
+        fps_pos < crop_pos && crop_pos < scale_pos,
+        "fps=60 and crop must run BEFORE scale so skipped & cropped pixels are dropped prior to scaling"
     );
     assert!(
         !fc.contains("atempo="),
@@ -330,8 +334,8 @@ fn builds_vertical_4k_and_hevc_24fps_export_plans_accurately() {
         .unwrap();
     let fc = &plan_v4k.args[fc_idx + 1];
     assert!(fc.contains("fps=60"));
-    assert!(fc.contains("scale=2160:3840:force_original_aspect_ratio=increase"));
-    assert!(fc.contains("crop=2160:3840"));
+    assert!(fc.contains("crop=w="));
+    assert!(fc.contains("scale=2160:3840:flags=bilinear"));
 
     let vertical_2k_hevc = ExportPreset::from_options(
         AspectRatio::Vertical9x16,
@@ -350,8 +354,8 @@ fn builds_vertical_4k_and_hevc_24fps_export_plans_accurately() {
         .unwrap();
     let fc2 = &plan_hevc.args[fc_idx2 + 1];
     assert!(fc2.contains("fps=24"));
-    assert!(fc2.contains("scale=1440:2560:force_original_aspect_ratio=increase"));
-    assert!(fc2.contains("crop=1440:2560"));
+    assert!(fc2.contains("crop=w="));
+    assert!(fc2.contains("scale=1440:2560:flags=bilinear"));
 }
 
 #[test]

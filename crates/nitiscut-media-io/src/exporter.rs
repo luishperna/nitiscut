@@ -1,7 +1,9 @@
 //! Pure FFmpeg export pipeline planner & executor (`-c copy` fast path vs `filter_complex`).
 
 use crate::binaries::{background_command, ffprobe_command, resolve_ffmpeg_binary};
-use crate::recorder::{detect_hardware_encoder, HardwareEncoder};
+use crate::recorder::{
+    detect_hardware_encoder, detect_hardware_hevc_encoder, HardwareEncoder, HardwareHevcEncoder,
+};
 use nitiscut_domain::{
     DomainError, ExportPreset, ExportReport, MediaExporter, OverlayContent, Timeline, VideoClip,
     VideoCodec,
@@ -13,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const FILTER_COMPLEX_CHUNK_SIZE: usize = 12;
+const FILTER_COMPLEX_CHUNK_SIZE: usize = 24;
 
 /// Technical metadata probed from a media file via `ffprobe` to validate `-c copy` safety.
 #[derive(Debug, Clone, PartialEq)]
@@ -271,6 +273,7 @@ pub fn build_export_plan_with_audio_flags(
         output_path,
         clip_has_audio,
         HardwareEncoder::SoftwareX264,
+        HardwareHevcEncoder::SoftwareX265,
     ))
 }
 
@@ -375,6 +378,7 @@ fn build_filter_complex_plan(
     output_path: &Path,
     clip_has_audio: &[bool],
     hw_encoder: HardwareEncoder,
+    hw_hevc_encoder: HardwareHevcEncoder,
 ) -> ExportPlan {
     let mut args: Vec<String> = vec!["-y".to_owned()];
     let mut filter_parts: Vec<String> = Vec::new();
@@ -383,9 +387,20 @@ fn build_filter_complex_plan(
     // 1. Base magnetic track clips (RF01, RF05, RF06)
     let clips = timeline.base_track.clips();
     let base_visible = timeline.base_track.visible;
+    let single_clip = clips.len() == 1;
     let mut concat_inputs = String::new();
 
     for (idx, clip) in clips.iter().enumerate() {
+        let v_out = if single_clip {
+            "v_base".to_owned()
+        } else {
+            format!("v{idx}")
+        };
+        let a_out = if single_clip {
+            "a_base".to_owned()
+        } else {
+            format!("a{idx}")
+        };
         let start_s = format_seconds(clip.in_ms());
         let source_dur_s = format_seconds(clip.source_duration_ms().max(40));
         let eff_dur_s = format_seconds(clip.effective_duration_ms().max(40));
@@ -428,8 +443,10 @@ fn build_filter_complex_plan(
             None
         };
 
-        // Video chain: ALWAYS run `setpts` + `fps` BEFORE `scale`/`crop`/`rotate` so sped-up
+        // Video chain: ALWAYS run `setpts` + `fps` BEFORE `crop`/`scale`/`rotate` so sped-up
         // timelapses (e.g. 4h at 16x -> 17m) drop 93%+ skipped frames before expensive scaling!
+        // When centered with zoom >= 1.0, crop FIRST (zero-copy) and scale AFTER with `bilinear`
+        // so 16:9 -> 9:16 vertical exports never upscale discarded side pixels.
         if base_visible {
             if let Some(i) = input_idx {
                 if needs_canvas_composite {
@@ -442,7 +459,7 @@ fn build_filter_complex_plan(
                     };
                     filter_parts.push(format!(
                         "[{i}:v]setpts=(PTS-STARTPTS)/{speed:.3},fps={fps},\
-                         scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=increase,\
+                         scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=increase:flags=bilinear,\
                          setsar=1{rotate_clause}[vs{idx}]",
                         fps = preset.fps
                     ));
@@ -451,21 +468,23 @@ fn build_filter_complex_plan(
                         fps = preset.fps
                     ));
                     filter_parts.push(format!(
-                        "[vbg{idx}][vs{idx}]overlay=x=(W-w)/2+W*({pan_x:.4}):y=(H-h)/2+H*({pan_y:.4}):shortest=1[v{idx}]"
+                        "[vbg{idx}][vs{idx}]overlay=x=(W-w)/2+W*({pan_x:.4}):y=(H-h)/2+H*({pan_y:.4}):shortest=1[{v_out}]"
                     ));
                 } else {
                     filter_parts.push(format!(
                         "[{i}:v]setpts=(PTS-STARTPTS)/{speed:.3},fps={fps},\
-                         scale={scaled_w}:{scaled_h}:force_original_aspect_ratio=increase,\
-                         crop={out_w}:{out_h}:(iw-{out_w})/2:(ih-{out_h})/2,\
-                         setsar=1[v{idx}]",
+                         crop=w='max(2,trunc(min(iw,ih*{out_w}/{out_h})/{zoom:.4}/2)*2)':\
+                         h='max(2,trunc(min(ih,iw*{out_h}/{out_w})/{zoom:.4}/2)*2)':\
+                         x='(iw-ow)/2':y='(ih-oh)/2',\
+                         scale={out_w}:{out_h}:flags=bilinear,\
+                         setsar=1[{v_out}]",
                         fps = preset.fps
                     ));
                 }
             }
         } else {
             filter_parts.push(format!(
-                "color=c=black:s={out_w}x{out_h}:r={fps}:d={eff_dur_s},setsar=1[v{idx}]",
+                "color=c=black:s={out_w}x{out_h}:r={fps}:d={eff_dur_s},setsar=1[{v_out}]",
                 fps = preset.fps
             ));
         }
@@ -476,22 +495,26 @@ fn build_filter_complex_plan(
                 let gain = clip.volume.value();
                 let atempo = build_atempo_chain(speed);
                 filter_parts.push(format!(
-                    "[{i}:a]asetpts=PTS-STARTPTS,{atempo},volume={gain:.3}[a{idx}]"
+                    "[{i}:a]asetpts=PTS-STARTPTS,{atempo},volume={gain:.3}[{a_out}]"
                 ));
             }
         } else {
             filter_parts.push(format!(
-                "anullsrc=channel_layout=stereo:sample_rate=48000,atrim=duration={eff_dur_s},asetpts=PTS-STARTPTS[a{idx}]"
+                "anullsrc=channel_layout=stereo:sample_rate=48000,atrim=duration={eff_dur_s},asetpts=PTS-STARTPTS[{a_out}]"
             ));
         }
 
-        let _ = write!(concat_inputs, "[v{idx}][a{idx}]");
+        if !single_clip {
+            let _ = write!(concat_inputs, "[{v_out}][{a_out}]");
+        }
     }
 
-    filter_parts.push(format!(
-        "{concat_inputs}concat=n={}:v=1:a=1[v_base][a_base]",
-        clips.len()
-    ));
+    if !single_clip {
+        filter_parts.push(format!(
+            "{concat_inputs}concat=n={}:v=1:a=1[v_base][a_base]",
+            clips.len()
+        ));
+    }
 
     // 2. Overlay layers stacked strictly bottom-to-top (RF06, RF07)
     let mut current_video_pad = "v_base".to_owned();
@@ -616,6 +639,8 @@ fn build_filter_complex_plan(
 
     let filter_complex = filter_parts.join(";");
     args.extend([
+        "-filter_complex_threads".to_owned(),
+        "0".to_owned(),
         "-filter_complex".to_owned(),
         filter_complex,
         "-map".to_owned(),
@@ -636,16 +661,14 @@ fn build_filter_complex_plan(
             );
         }
         VideoCodec::Hevc => {
-            args.extend([
-                "-c:v".to_owned(),
-                "libx265".to_owned(),
-                "-preset".to_owned(),
-                "veryfast".to_owned(),
-                "-crf".to_owned(),
-                "23".to_owned(),
-                "-tag:v".to_owned(),
-                "hvc1".to_owned(),
-            ]);
+            args.push("-c:v".to_owned());
+            args.push(hw_hevc_encoder.ffmpeg_name().to_owned());
+            args.extend(
+                hw_hevc_encoder
+                    .export_preset_args()
+                    .iter()
+                    .map(|s| (*s).to_owned()),
+            );
         }
     }
 
@@ -738,6 +761,7 @@ impl FfmpegExporter {
         }
 
         let hw_encoder = detect_hardware_encoder(&self.ffmpeg_binary);
+        let hw_hevc_encoder = detect_hardware_hevc_encoder(&self.ffmpeg_binary);
 
         // For long timelines with many cuts in FilterComplex mode, render the base track in
         // bounded chunks so FFmpeg never opens dozens of simultaneous decoders or exhausts RAM.
@@ -748,6 +772,7 @@ impl FfmpegExporter {
                 output_path,
                 &clip_has_audio,
                 hw_encoder,
+                hw_hevc_encoder,
                 cancel,
                 on_progress,
             );
@@ -756,7 +781,14 @@ impl FfmpegExporter {
         let plan = if safe_stream_copy {
             build_stream_copy_plan(timeline, output_path)
         } else {
-            build_filter_complex_plan(timeline, preset, output_path, &clip_has_audio, hw_encoder)
+            build_filter_complex_plan(
+                timeline,
+                preset,
+                output_path,
+                &clip_has_audio,
+                hw_encoder,
+                hw_hevc_encoder,
+            )
         };
 
         self.run_export_plan(
@@ -783,6 +815,7 @@ impl FfmpegExporter {
         output_path: &Path,
         clip_has_audio: &[bool],
         hw_encoder: HardwareEncoder,
+        hw_hevc_encoder: HardwareHevcEncoder,
         cancel: &AtomicBool,
         mut on_progress: F,
     ) -> Result<ExportReport, DomainError>
@@ -839,6 +872,7 @@ impl FfmpegExporter {
                 &chunk_path,
                 chunk_audio_flags,
                 hw_encoder,
+                hw_hevc_encoder,
             );
 
             let chunk_base = (chunk_idx as f32 / chunk_count as f32) * base_weight;
@@ -941,8 +975,14 @@ impl FfmpegExporter {
                 final_tl.audio_track.add_clip(audio.clone());
             }
 
-            let final_plan =
-                build_filter_complex_plan(&final_tl, preset, output_path, &[true], hw_encoder);
+            let final_plan = build_filter_complex_plan(
+                &final_tl,
+                preset,
+                output_path,
+                &[true],
+                hw_encoder,
+                hw_hevc_encoder,
+            );
             let mut final_cb = |p: f32| {
                 on_progress((0.75 + p * 0.24).clamp(0.0, 0.99));
             };

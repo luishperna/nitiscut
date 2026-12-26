@@ -10,6 +10,55 @@ use std::process::{Child, ChildStdin, Stdio};
 use std::sync::OnceLock;
 
 static DETECTED_ENCODER: OnceLock<HardwareEncoder> = OnceLock::new();
+static DETECTED_HEVC_ENCODER: OnceLock<HardwareHevcEncoder> = OnceLock::new();
+
+/// Available H.265 / HEVC encoder backends ordered by hardware preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HardwareHevcEncoder {
+    /// NVIDIA NVENC (`hevc_nvenc`).
+    Nvenc,
+    /// Intel QuickSync (`hevc_qsv`).
+    QuickSync,
+    /// AMD AMF (`hevc_amf`).
+    Amf,
+    /// Portable CPU fallback (`libx265`).
+    SoftwareX265,
+}
+
+impl HardwareHevcEncoder {
+    /// FFmpeg `-c:v` codec name.
+    #[must_use]
+    pub const fn ffmpeg_name(self) -> &'static str {
+        match self {
+            Self::Nvenc => "hevc_nvenc",
+            Self::QuickSync => "hevc_qsv",
+            Self::Amf => "hevc_amf",
+            Self::SoftwareX265 => "libx265",
+        }
+    }
+
+    /// High-throughput encoding arguments for fast HEVC MP4 export with universal `hvc1` tag.
+    #[must_use]
+    pub const fn export_preset_args(self) -> &'static [&'static str] {
+        match self {
+            Self::Nvenc => &[
+                "-preset", "p3", "-rc", "vbr", "-cq", "22", "-b:v", "0", "-tag:v", "hvc1",
+            ],
+            Self::QuickSync => &[
+                "-preset",
+                "veryfast",
+                "-global_quality",
+                "22",
+                "-tag:v",
+                "hvc1",
+            ],
+            Self::Amf => &[
+                "-quality", "speed", "-rc", "cqp", "-qp_i", "22", "-qp_p", "22", "-tag:v", "hvc1",
+            ],
+            Self::SoftwareX265 => &["-preset", "ultrafast", "-crf", "23", "-tag:v", "hvc1"],
+        }
+    }
+}
 
 /// Available H.264 encoder backends ordered by hardware preference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,10 +102,10 @@ impl HardwareEncoder {
     #[must_use]
     pub const fn export_preset_args(self) -> &'static [&'static str] {
         match self {
-            Self::Nvenc => &["-preset", "p4", "-rc", "vbr", "-cq", "20", "-b:v", "0"],
+            Self::Nvenc => &["-preset", "p3", "-rc", "vbr", "-cq", "20", "-b:v", "0"],
             Self::QuickSync => &["-preset", "veryfast", "-global_quality", "20"],
             Self::Amf => &[
-                "-quality", "balanced", "-rc", "cqp", "-qp_i", "20", "-qp_p", "20",
+                "-quality", "speed", "-rc", "cqp", "-qp_i", "20", "-qp_p", "20",
             ],
             Self::SoftwareX264 => &["-preset", "veryfast", "-crf", "20"],
         }
@@ -95,6 +144,8 @@ pub fn detect_hardware_encoder(ffmpeg_binary: &Path) -> HardwareEncoder {
                     "lavfi",
                     "-i",
                     "color=c=black:s=256x256:d=0.05",
+                    "-pix_fmt",
+                    "yuv420p",
                     "-c:v",
                     candidate.ffmpeg_name(),
                     "-f",
@@ -114,15 +165,55 @@ pub fn detect_hardware_encoder(ffmpeg_binary: &Path) -> HardwareEncoder {
     })
 }
 
+/// Probes the local `ffmpeg` binary with a tiny 256x256 encode to detect the best
+/// actually working H.265 / HEVC hardware encoder on this machine's GPU (cached process-wide).
+#[must_use]
+pub fn detect_hardware_hevc_encoder(ffmpeg_binary: &Path) -> HardwareHevcEncoder {
+    *DETECTED_HEVC_ENCODER.get_or_init(|| {
+        for candidate in [
+            HardwareHevcEncoder::Nvenc,
+            HardwareHevcEncoder::QuickSync,
+            HardwareHevcEncoder::Amf,
+        ] {
+            let ok = background_command(ffmpeg_binary)
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=black:s=256x256:d=0.05",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:v",
+                    candidate.ffmpeg_name(),
+                    "-f",
+                    "null",
+                    "-",
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+
+            if ok {
+                return candidate;
+            }
+        }
+        HardwareHevcEncoder::SoftwareX265
+    })
+}
+
 /// Warms up hardware encoder detection on a background thread so the first recorded take
-/// never stalls while probing NVENC / QuickSync / AMF.
+/// or export never stalls while probing NVENC / QuickSync / AMF.
 pub fn warm_up_hardware_encoder() {
     let ffmpeg_bin = resolve_ffmpeg_binary();
     let _ = std::thread::Builder::new()
         .name("nitiscut-hw-probe".to_owned())
         .spawn(move || {
-            let enc = detect_hardware_encoder(&ffmpeg_bin);
-            tracing::info!(?enc, "hardware encoder probe pre-warmed");
+            let h264_enc = detect_hardware_encoder(&ffmpeg_bin);
+            let hevc_enc = detect_hardware_hevc_encoder(&ffmpeg_bin);
+            tracing::info!(?h264_enc, ?hevc_enc, "hardware encoder probe pre-warmed");
         });
 }
 

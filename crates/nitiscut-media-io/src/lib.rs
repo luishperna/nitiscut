@@ -16,8 +16,9 @@ pub use motion_scanner::{
     DEFAULT_SCAN_WIDTH,
 };
 pub use recorder::{
-    build_recorder_args, detect_hardware_encoder, select_best_encoder, warm_up_hardware_encoder,
-    FfmpegRecorder, HardwareEncoder,
+    build_recorder_args, detect_hardware_encoder, detect_hardware_hevc_encoder,
+    select_best_encoder, warm_up_hardware_encoder, FfmpegRecorder, HardwareEncoder,
+    HardwareHevcEncoder,
 };
 pub use voiceover::{write_wav_pcm16, CpalVoiceoverRecorder};
 
