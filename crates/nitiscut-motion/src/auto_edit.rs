@@ -2,19 +2,56 @@
 //! for local Auto-Timelapse editing (TASK-22).
 
 use nitiscut_domain::{
-    AutoEditConfig, AutoEditPlan, AutoEditSegment, AutoEditSensitivity, AutoEditTargetDuration,
-    DomainError, MotionSample, PlaybackSpeed, SourceClipWindow, MIN_PLAYBACK_SPEED,
+    AutoEditConfig, AutoEditMode, AutoEditPlan, AutoEditSegment, AutoEditSensitivity,
+    AutoEditTargetDuration, DomainError, MotionSample, PlaybackSpeed, SourceClipWindow,
+    MIN_PLAYBACK_SPEED,
 };
 use rayon::prelude::*;
 
 /// Minimum per-pixel luma delta (0..=255) required to count a pixel as changed.
 const LUMA_NOISE_FLOOR: u8 = 16;
-/// Pre/post padding added around detected active bursts (ms) to avoid abrupt mid-stroke cuts.
-const SEGMENT_PADDING_MS: u64 = 500;
-/// Idle gaps shorter than this threshold (ms) are bridged into a single continuous clip.
-const MAX_BRIDGE_GAP_MS: u64 = 1_500;
-/// Minimum raw segment length (ms) kept after merging; shorter bursts are treated as noise.
-const MIN_RAW_SEGMENT_MS: u64 = 1_000;
+/// Upper speed limit when automatically adapting speed in `SpeedDrawing` mode to stay fluid.
+const SPEED_DRAWING_MAX_AUTO_SPEED: f32 = 8.0;
+
+/// Mode-specific segmentation parameters tuning cut cadence and continuity.
+#[derive(Debug, Clone, Copy)]
+struct SegmentationProfile {
+    /// Pre/post padding added around detected active bursts (ms).
+    padding_ms: u64,
+    /// Idle gaps shorter than this threshold (ms) are bridged into a single continuous clip.
+    max_bridge_gap_ms: u64,
+    /// Minimum raw segment length (ms) kept after merging; shorter bursts are treated as noise.
+    min_raw_segment_ms: u64,
+    /// Minimum chronological buckets when fitting a fixed target duration.
+    min_buckets: u32,
+    /// Maximum chronological buckets when fitting a fixed target duration.
+    max_buckets: u32,
+    /// Approximate effective seconds per chronological bucket.
+    secs_per_bucket: u32,
+}
+
+impl SegmentationProfile {
+    const fn for_mode(mode: AutoEditMode) -> Self {
+        match mode {
+            AutoEditMode::Timelapse => Self {
+                padding_ms: 500,
+                max_bridge_gap_ms: 1_500,
+                min_raw_segment_ms: 1_000,
+                min_buckets: 4,
+                max_buckets: 12,
+                secs_per_bucket: 3,
+            },
+            AutoEditMode::SpeedDrawing => Self {
+                padding_ms: 1_200,
+                max_bridge_gap_ms: 4_000,
+                min_raw_segment_ms: 2_500,
+                min_buckets: 2,
+                max_buckets: 6,
+                secs_per_bucket: 12,
+            },
+        }
+    }
+}
 
 /// Computes the fraction `[0.0, 1.0]` of grayscale pixels that changed by at least
 /// [`LUMA_NOISE_FLOOR`] between two equal-sized luma frames.
@@ -56,11 +93,13 @@ pub fn build_auto_edit_plan(
         return Err(DomainError::EmptyTimeline);
     }
 
+    let profile = SegmentationProfile::for_mode(config.mode);
     let threshold = compute_adaptive_threshold(samples_per_clip, config.sensitivity);
 
     let mut active_segments = Vec::new();
     for (clip_index, (clip, samples)) in clips.iter().zip(samples_per_clip.iter()).enumerate() {
-        let mut clip_segments = extract_active_segments(clip_index, clip, samples, threshold);
+        let mut clip_segments =
+            extract_active_segments(clip_index, clip, samples, threshold, profile);
         active_segments.append(&mut clip_segments);
     }
 
@@ -83,14 +122,37 @@ pub fn build_auto_edit_plan(
             if est_eff_ms <= target_eff_ms {
                 // Active footage fits inside target duration: keep 100% of active moments
                 // and smoothly adapt speed to fill the requested target duration.
+                let min_adapted = if config.mode == AutoEditMode::SpeedDrawing {
+                    f64::from(desired_speed.value().min(1.0))
+                } else {
+                    f64::from(MIN_PLAYBACK_SPEED)
+                };
                 let raw_ratio = total_active_raw_ms as f64 / target_eff_ms as f64;
-                let clamped = raw_ratio.clamp(
-                    f64::from(MIN_PLAYBACK_SPEED),
-                    f64::from(desired_speed.value()),
-                );
+                let clamped = raw_ratio.clamp(min_adapted, f64::from(desired_speed.value()));
                 let rounded = ((clamped * 10.0).round() / 10.0) as f32;
                 let adapted = PlaybackSpeed::new(rounded).unwrap_or(desired_speed);
                 (active_segments, adapted)
+            } else if config.mode == AutoEditMode::SpeedDrawing {
+                // Speed Drawing prefers continuous fluid speed-up over cutting out drawing steps:
+                // if accelerating smoothly up to 8.0x fits the target duration, keep 100% of active footage.
+                let max_fluid = f64::from(desired_speed.value().max(SPEED_DRAWING_MAX_AUTO_SPEED));
+                let needed_ratio = total_active_raw_ms as f64 / target_eff_ms as f64;
+                if needed_ratio <= max_fluid {
+                    let rounded = ((needed_ratio * 10.0).round() / 10.0) as f32;
+                    let adapted = PlaybackSpeed::new(rounded).unwrap_or(desired_speed);
+                    (active_segments, adapted)
+                } else {
+                    let target_raw_ms =
+                        (target_eff_ms as f64 * f64::from(desired_speed.value())).round() as u64;
+                    let selected = select_stratified_segments(
+                        &active_segments,
+                        samples_per_clip,
+                        target_raw_ms,
+                        target_secs,
+                        profile,
+                    );
+                    (selected, desired_speed)
+                }
             } else {
                 // Active footage exceeds target duration: stratified chronological selection
                 // across equal buckets (Start -> Middle -> End) at the requested speed.
@@ -101,6 +163,7 @@ pub fn build_auto_edit_plan(
                     samples_per_clip,
                     target_raw_ms,
                     target_secs,
+                    profile,
                 );
                 (selected, desired_speed)
             }
@@ -119,6 +182,7 @@ pub fn build_auto_edit_plan(
         .sum();
 
     Ok(AutoEditPlan {
+        mode: config.mode,
         segments: final_segments,
         applied_speed,
         mute_audio: config.mute_original_audio,
@@ -165,6 +229,7 @@ fn extract_active_segments(
     clip: &SourceClipWindow,
     samples: &[MotionSample],
     threshold: f32,
+    profile: SegmentationProfile,
 ) -> Vec<AutoEditSegment> {
     if samples.is_empty() || clip.out_ms <= clip.in_ms {
         return Vec::new();
@@ -216,8 +281,8 @@ fn extract_active_segments(
     let padded: Vec<(u64, u64)> = raw_runs
         .into_iter()
         .map(|(start, end)| {
-            let s = start.saturating_sub(SEGMENT_PADDING_MS).max(clip.in_ms);
-            let e = end.saturating_add(SEGMENT_PADDING_MS).min(clip.out_ms);
+            let s = start.saturating_sub(profile.padding_ms).max(clip.in_ms);
+            let e = end.saturating_add(profile.padding_ms).min(clip.out_ms);
             (s, e)
         })
         .filter(|(s, e)| e > s)
@@ -227,7 +292,7 @@ fn extract_active_segments(
     let mut merged: Vec<(u64, u64)> = Vec::with_capacity(padded.len());
     for (start, end) in padded {
         if let Some(last) = merged.last_mut() {
-            if start <= last.1.saturating_add(MAX_BRIDGE_GAP_MS) {
+            if start <= last.1.saturating_add(profile.max_bridge_gap_ms) {
                 last.1 = last.1.max(end);
                 continue;
             }
@@ -236,7 +301,7 @@ fn extract_active_segments(
     }
 
     // 4. Filter out tiny noise bursts and attach mean activity score.
-    let min_keep_ms = MIN_RAW_SEGMENT_MS.min(clip.raw_duration_ms());
+    let min_keep_ms = profile.min_raw_segment_ms.min(clip.raw_duration_ms());
     merged
         .into_iter()
         .filter(|(s, e)| e.saturating_sub(*s) >= min_keep_ms)
@@ -250,20 +315,24 @@ fn extract_active_segments(
 }
 
 /// Selects chronologically distributed sub-segments across `Start -> Middle -> End` buckets
-/// so a fixed-duration timelapse always represents the full progression of the painting.
+/// so a fixed-duration edit always represents the full progression of the artwork.
 fn select_stratified_segments(
     active_segments: &[AutoEditSegment],
     samples_per_clip: &[Vec<MotionSample>],
     target_raw_ms: u64,
     target_secs: u32,
+    profile: SegmentationProfile,
 ) -> Vec<AutoEditSegment> {
     let total_active_raw_ms: u64 = active_segments.iter().map(|s| s.raw_duration_ms()).sum();
     if total_active_raw_ms <= target_raw_ms || target_raw_ms == 0 {
         return active_segments.to_vec();
     }
 
-    // Choose 4..=12 chronological stages (~3s effective per stage for 30s -> 10 stages).
-    let bucket_count = usize::try_from((target_secs / 3).clamp(4, 12)).unwrap_or(8);
+    let bucket_count = usize::try_from(
+        (target_secs / profile.secs_per_bucket.max(1))
+            .clamp(profile.min_buckets, profile.max_buckets),
+    )
+    .unwrap_or(profile.min_buckets as usize);
     let bucket_span_ms = (total_active_raw_ms / bucket_count as u64).max(1);
     let quota_per_bucket_ms = (target_raw_ms / bucket_count as u64).max(250);
 
@@ -636,6 +705,98 @@ mod tests {
         assert!(
             (28_000..=32_000).contains(&plan.resulting_duration_ms),
             "expected ~30s after speed adaptation, got {}ms",
+            plan.resulting_duration_ms
+        );
+    }
+
+    #[test]
+    fn speed_drawing_bridges_short_pauses_into_continuous_segments() {
+        let clip = make_clip(60_000);
+        // Two active drawing bursts separated by a 3.5s pause (e.g. dipping brush/switching pencil).
+        let samples = make_samples(
+            60_000,
+            500,
+            &[(5_000, 18_000, 0.12), (21_500, 40_000, 0.12)],
+        );
+
+        let timelapse_cfg = AutoEditConfig {
+            mode: AutoEditMode::Timelapse,
+            speed: PlaybackSpeed::new(16.0).expect("16x"),
+            ..AutoEditConfig::default()
+        };
+        let speed_cfg = AutoEditConfig {
+            mode: AutoEditMode::SpeedDrawing,
+            speed: PlaybackSpeed::new(4.0).expect("4x"),
+            ..AutoEditConfig::default()
+        };
+
+        let timelapse_plan = build_auto_edit_plan(
+            std::slice::from_ref(&clip),
+            std::slice::from_ref(&samples),
+            &timelapse_cfg,
+            60_000,
+        )
+        .expect("timelapse plan");
+        let speed_plan = build_auto_edit_plan(&[clip], &[samples], &speed_cfg, 60_000)
+            .expect("speed drawing plan");
+
+        // Timelapse splits the 3.5s pause into 2 clips, whereas Speed Drawing keeps it fluid as 1 continuous clip.
+        assert_eq!(timelapse_plan.segments.len(), 2);
+        assert_eq!(speed_plan.segments.len(), 1);
+        assert!((speed_plan.applied_speed.value() - 4.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn speed_drawing_adapts_fluid_speed_to_fit_target_without_dropping_footage() {
+        // 5 minutes of continuous drawing; at 4x it would be 75s, target is 60s -> smoothly adapts to 5.0x.
+        let total_ms = 5 * 60 * 1_000;
+        let clip = make_clip(total_ms);
+        let samples = make_samples(total_ms, 1_000, &[(0, total_ms, 0.10)]);
+
+        let config = AutoEditConfig {
+            mode: AutoEditMode::SpeedDrawing,
+            speed: PlaybackSpeed::new(4.0).expect("4x"),
+            target_duration: AutoEditTargetDuration::FixedSeconds(60),
+            ..AutoEditConfig::default()
+        };
+
+        let plan = build_auto_edit_plan(&[clip], &[samples], &config, total_ms)
+            .expect("should adapt speed smoothly");
+
+        assert_eq!(plan.segments.len(), 1);
+        assert!((plan.applied_speed.value() - 5.0).abs() < 0.15);
+        assert!(
+            (58_000..=62_000).contains(&plan.resulting_duration_ms),
+            "expected ~60s, got {}ms",
+            plan.resulting_duration_ms
+        );
+    }
+
+    #[test]
+    fn speed_drawing_uses_fewer_longer_blocks_for_very_long_fixed_duration() {
+        // 30 minutes of continuous drawing with 60s target at 4x -> uses <= 6 longer fluid blocks.
+        let total_ms = 30 * 60 * 1_000;
+        let clip = make_clip(total_ms);
+        let samples = make_samples(total_ms, 1_000, &[(0, total_ms, 0.10)]);
+
+        let config = AutoEditConfig {
+            mode: AutoEditMode::SpeedDrawing,
+            speed: PlaybackSpeed::new(4.0).expect("4x"),
+            target_duration: AutoEditTargetDuration::FixedSeconds(60),
+            ..AutoEditConfig::default()
+        };
+
+        let plan = build_auto_edit_plan(&[clip], &[samples], &config, total_ms)
+            .expect("should produce fluid speed drawing blocks");
+
+        assert!(
+            plan.segments.len() <= 6,
+            "expected <= 6 continuous blocks, got {}",
+            plan.segments.len()
+        );
+        assert!(
+            (55_000..=65_000).contains(&plan.resulting_duration_ms),
+            "expected ~60s, got {}ms",
             plan.resulting_duration_ms
         );
     }
