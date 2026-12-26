@@ -15,15 +15,17 @@ export component SelectDropdown inherits Rectangle {
     in property <string> current-detail: "";
     in property <string> placeholder: "Selecionar...";
     in property <length> max-menu-height: 176px;
+    in property <bool> enabled: true;
     in-out property <bool> open: false;
 
     callback selected(int);
 
     height: 30px;
     border-radius: Theme.radius-sm;
-    background: trigger-touch.has-hover ? Theme.surface-hover : Theme.code-bg;
+    background: root.enabled && trigger-touch.has-hover ? Theme.surface-hover : Theme.code-bg;
     border-width: Theme.border-width;
-    border-color: trigger-touch.has-hover ? Theme.border-strong : Theme.border-subtle;
+    border-color: root.enabled && trigger-touch.has-hover ? Theme.border-strong : Theme.border-subtle;
+    opacity: root.enabled ? 1.0 : 0.55;
 
     HorizontalLayout {
         padding-left: Theme.spacing-sm;
@@ -75,9 +77,10 @@ export component SelectDropdown inherits Rectangle {
     }
 
     trigger-touch := TouchArea {
-        mouse-cursor: root.options.length > 0 ? pointer : default;
+        enabled: root.enabled;
+        mouse-cursor: root.enabled && root.options.length > 0 ? pointer : default;
         clicked => {
-            if (root.options.length > 0) {
+            if (root.enabled && root.options.length > 0) {
                 menu-popup.show();
             }
         }

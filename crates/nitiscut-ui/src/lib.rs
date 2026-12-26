@@ -950,18 +950,12 @@ pub fn wire_editor_and_export_controls(
             };
             {
                 let mut evm = export_vm.borrow_mut();
-                let prefer_30fps = evm.preset_index % 2 == 1;
-                if vertical && evm.preset_index < 4 {
-                    evm.preset_index = if prefer_30fps { 5 } else { 4 };
-                } else if !vertical && evm.preset_index >= 4 {
-                    evm.preset_index = if prefer_30fps { 1 } else { 0 };
-                }
+                evm.is_vertical = vertical;
             }
             let mut ed = session.borrow_mut();
             let _ = ed.set_all_clips_aspect_ratio(aspect);
             if let Some(win) = weak.upgrade() {
                 let evm = export_vm.borrow();
-                win.set_export_preset_index(evm.preset_index);
                 sync_editor_ui(&win, &ed, &evm);
                 notify_player_preview(&win, &ed, &tx);
             }
@@ -2597,7 +2591,7 @@ pub fn wire_editor_and_export_controls(
         });
     }
 
-    // Ensure the Export Modal opens with a quality preset matching the active editing orientation
+    // Sync the Export Modal state with the active editing orientation and current selectors
     {
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
@@ -2607,28 +2601,31 @@ pub fn wire_editor_and_export_controls(
                 return;
             };
             let vertical = win.get_editor_aspect_vertical();
+            let res_idx = win.get_export_resolution_index();
+            let fps_idx = win.get_export_fps_index();
+            let codec_idx = win.get_export_codec_index();
             let mut evm = export_vm.borrow_mut();
-            let prefer_30fps = evm.preset_index % 2 == 1;
-            if vertical && evm.preset_index < 4 {
-                evm.preset_index = if prefer_30fps { 5 } else { 4 };
-            } else if !vertical && evm.preset_index >= 4 {
-                evm.preset_index = if prefer_30fps { 1 } else { 0 };
-            }
-            win.set_export_preset_index(evm.preset_index);
+            evm.is_vertical = vertical;
+            evm.resolution_index = res_idx;
+            evm.fps_index = fps_idx;
+            evm.codec_index = codec_idx;
             win.set_export_strategy_hint(SharedString::from(
                 evm.strategy_hint(session.borrow().timeline()),
             ));
         });
     }
 
-    // Export Modal preset selection & confirm (TASK-12)
+    // Export Modal selector changes (TASK-12)
     {
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
-        window.on_select_export_preset(move |idx| {
+        window.on_export_config_changed(move |is_vertical, res_idx, fps_idx, codec_idx| {
             let mut evm = export_vm.borrow_mut();
-            evm.preset_index = idx;
+            evm.is_vertical = is_vertical;
+            evm.resolution_index = res_idx;
+            evm.fps_index = fps_idx;
+            evm.codec_index = codec_idx;
             if let Some(win) = weak.upgrade() {
                 win.set_export_strategy_hint(SharedString::from(
                     evm.strategy_hint(session.borrow().timeline()),
@@ -2765,8 +2762,13 @@ pub fn wire_editor_and_export_controls(
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
         let tx = export_tx.clone();
-        window.on_confirm_export(move || {
-            let evm = export_vm.borrow();
+        window.on_confirm_export(move |is_vertical, res_idx, fps_idx, codec_idx| {
+            let mut evm = export_vm.borrow_mut();
+            evm.is_vertical = is_vertical;
+            evm.resolution_index = res_idx;
+            evm.fps_index = fps_idx;
+            evm.codec_index = codec_idx;
+            let preset = ExportViewModel::build_preset(is_vertical, res_idx, fps_idx, codec_idx);
             let timeline_snapshot = session.borrow().timeline().clone();
             let chosen_path = if let Some(win) = weak.upgrade() {
                 win.set_is_exporting(true);
@@ -2786,7 +2788,7 @@ pub fn wire_editor_and_export_controls(
             if let Some(sender) = &tx {
                 let _ = sender.try_send(ExportCommand::StartExport {
                     timeline: timeline_snapshot,
-                    preset: evm.active_preset(),
+                    preset,
                     output_path: chosen_path,
                 });
             }
@@ -3032,10 +3034,10 @@ fn is_cursor_over_timeline(window: &MainWindow) -> bool {
 
 fn build_drop_hint(has_video: bool, has_image: bool, has_audio: bool) -> &'static str {
     match (has_video, has_image, has_audio) {
-        (true, false, false) => "Vídeos serão adicionados à trilha base",
-        (false, true, false) => "Imagens serão adicionadas como camada superior",
-        (false, false, true) => "Áudios serão adicionados à trilha de áudio",
-        _ => "Vídeos, imagens e áudios serão adicionados às suas trilhas",
+        (true, false, false) => "Soltar vídeo na timeline",
+        (false, true, false) => "Soltar imagem na timeline",
+        (false, false, true) => "Soltar áudio na timeline",
+        _ => "Soltar mídia na timeline",
     }
 }
 

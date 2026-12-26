@@ -90,7 +90,7 @@ fn inspector_state_reflects_single_and_batch_selection_and_export_strategy_hint(
     let mut export_vm = ExportViewModel::default();
     assert_eq!(
         export_vm.strategy_hint(editor.timeline()),
-        "FFmpeg -c copy (Sem re-encode)"
+        "FFmpeg -c copy (se o vídeo original coincidir) ou re-encode automático"
     );
 
     // Select all (batch mode RF04) & apply 2x speed + 9:16 crop
@@ -109,10 +109,69 @@ fn inspector_state_reflects_single_and_batch_selection_and_export_strategy_hint(
     assert!(insp.aspect_is_vertical);
     assert!(insp.can_undo);
 
-    export_vm.preset_index = 4; // Reels 9:16 60fps
+    export_vm.is_vertical = true;
+    export_vm.resolution_index = 0; // 4K Vertical (2160x3840)
+    export_vm.fps_index = 0; // 60fps
     assert_eq!(
         export_vm.strategy_hint(editor.timeline()),
-        "FFmpeg filter_complex (Composição)"
+        "FFmpeg filter_complex (Composição e re-encode MP4)"
+    );
+}
+
+#[test]
+fn export_view_model_maps_every_selector_combination_accurately() {
+    use nitiscut_domain::VideoCodec;
+
+    // Horizontal 16:9 resolutions
+    let h4k = ExportViewModel::build_preset(false, 0, 0, 0);
+    assert_eq!(
+        (h4k.width, h4k.height, h4k.fps, h4k.video_codec),
+        (3840, 2160, 60, VideoCodec::H264)
+    );
+    assert_eq!(h4k.aspect_ratio, AspectRatio::Landscape16x9);
+
+    let h2k = ExportViewModel::build_preset(false, 1, 1, 0);
+    assert_eq!(
+        (h2k.width, h2k.height, h2k.fps, h2k.video_codec),
+        (2560, 1440, 30, VideoCodec::H264)
+    );
+
+    let h1080 = ExportViewModel::build_preset(false, 2, 2, 1);
+    assert_eq!(
+        (h1080.width, h1080.height, h1080.fps, h1080.video_codec),
+        (1920, 1080, 24, VideoCodec::Hevc)
+    );
+
+    let h720 = ExportViewModel::build_preset(false, 3, 1, 0);
+    assert_eq!(
+        (h720.width, h720.height, h720.fps, h720.video_codec),
+        (1280, 720, 30, VideoCodec::H264)
+    );
+
+    // Vertical 9:16 resolutions (including 4K and 2K!)
+    let v4k = ExportViewModel::build_preset(true, 0, 0, 0);
+    assert_eq!(
+        (v4k.width, v4k.height, v4k.fps, v4k.video_codec),
+        (2160, 3840, 60, VideoCodec::H264)
+    );
+    assert_eq!(v4k.aspect_ratio, AspectRatio::Vertical9x16);
+
+    let v2k = ExportViewModel::build_preset(true, 1, 1, 1);
+    assert_eq!(
+        (v2k.width, v2k.height, v2k.fps, v2k.video_codec),
+        (1440, 2560, 30, VideoCodec::Hevc)
+    );
+
+    let v1080 = ExportViewModel::build_preset(true, 2, 0, 0);
+    assert_eq!(
+        (v1080.width, v1080.height, v1080.fps, v1080.video_codec),
+        (1080, 1920, 60, VideoCodec::H264)
+    );
+
+    let v720 = ExportViewModel::build_preset(true, 3, 2, 0);
+    assert_eq!(
+        (v720.width, v720.height, v720.fps, v720.video_codec),
+        (720, 1280, 24, VideoCodec::H264)
     );
 }
 

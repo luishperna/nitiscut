@@ -1,7 +1,8 @@
 //! Export Modal & Voiceover UI ViewModel (TASK-12, RF10).
 
 use nitiscut_domain::{
-    AutoEditConfig, ClipId, ExportPreset, SourceClipWindow, Timeline, VideoClip,
+    AspectRatio, AutoEditConfig, ClipId, ExportPreset, ExportResolution, SourceClipWindow,
+    Timeline, VideoClip, VideoCodec,
 };
 use std::path::{Path, PathBuf};
 
@@ -171,11 +172,17 @@ pub enum ExportCommand {
     },
 }
 
-/// ViewModel managing Export Modal preset selection and strategy hint.
+/// ViewModel managing Export Modal selector state and strategy hint.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExportViewModel {
-    /// Selected preset index (`0..=5`).
-    pub preset_index: i32,
+    /// Active export orientation (`false` = 16:9 Horizontal, `true` = 9:16 Vertical).
+    pub is_vertical: bool,
+    /// Selected resolution index (`0` = 4K UHD, `1` = 2K QHD 1440p, `2` = 1080p, `3` = 720p).
+    pub resolution_index: i32,
+    /// Selected frame rate index (`0` = 60fps, `1` = 30fps, `2` = 24fps).
+    pub fps_index: i32,
+    /// Selected video codec index (`0` = H.264, `1` = H.265 / HEVC).
+    pub codec_index: i32,
     /// Output `.mp4` path.
     pub output_path: PathBuf,
 }
@@ -183,30 +190,68 @@ pub struct ExportViewModel {
 impl Default for ExportViewModel {
     fn default() -> Self {
         Self {
-            preset_index: 0,
+            is_vertical: false,
+            resolution_index: 0,
+            fps_index: 0,
+            codec_index: 0,
             output_path: PathBuf::from("nitiscut_export.mp4"),
         }
     }
 }
 
 impl ExportViewModel {
-    /// Maps a UI preset index to its built-in [`ExportPreset`].
+    /// Maps a UI resolution selector index (`0..=3`) to [`ExportResolution`].
     #[must_use]
-    pub const fn preset_for_index(index: i32) -> ExportPreset {
+    pub const fn resolution_for_index(index: i32) -> ExportResolution {
+        ExportResolution::from_index(index)
+    }
+
+    /// Maps a UI frame-rate selector index (`0` = 60fps, `1` = 30fps, `2` = 24fps) to FPS.
+    #[must_use]
+    pub const fn fps_for_index(index: i32) -> u32 {
         match index {
-            0 => ExportPreset::youtube_4k_60(),
-            1 => ExportPreset::youtube_4k_30(),
-            2 => ExportPreset::youtube_1080p_60(),
-            3 => ExportPreset::youtube_1080p_30(),
-            4 => ExportPreset::reels_vertical_60(),
-            _ => ExportPreset::reels_vertical_30(),
+            1 => 30,
+            2 => 24,
+            _ => 60,
         }
+    }
+
+    /// Maps a UI codec selector index (`0` = H.264, `1` = H.265 / HEVC) to [`VideoCodec`].
+    #[must_use]
+    pub const fn codec_for_index(index: i32) -> VideoCodec {
+        VideoCodec::from_index(index)
+    }
+
+    /// Builds an exact [`ExportPreset`] from explicit UI selector values.
+    #[must_use]
+    pub const fn build_preset(
+        is_vertical: bool,
+        resolution_index: i32,
+        fps_index: i32,
+        codec_index: i32,
+    ) -> ExportPreset {
+        let aspect = if is_vertical {
+            AspectRatio::Vertical9x16
+        } else {
+            AspectRatio::Landscape16x9
+        };
+        ExportPreset::from_options(
+            aspect,
+            Self::resolution_for_index(resolution_index),
+            Self::fps_for_index(fps_index),
+            Self::codec_for_index(codec_index),
+        )
     }
 
     /// Returns the currently selected [`ExportPreset`].
     #[must_use]
     pub const fn active_preset(&self) -> ExportPreset {
-        Self::preset_for_index(self.preset_index)
+        Self::build_preset(
+            self.is_vertical,
+            self.resolution_index,
+            self.fps_index,
+            self.codec_index,
+        )
     }
 
     /// Returns a human-readable hint indicating whether `-c copy` or `filter_complex` will run.
@@ -214,9 +259,9 @@ impl ExportViewModel {
     pub fn strategy_hint(&self, timeline: &Timeline) -> &'static str {
         let preset = self.active_preset();
         if timeline.can_export_with_stream_copy(&preset) {
-            "FFmpeg -c copy (Sem re-encode)"
+            "FFmpeg -c copy (se o vídeo original coincidir) ou re-encode automático"
         } else {
-            "FFmpeg filter_complex (Composição)"
+            "FFmpeg filter_complex (Composição e re-encode MP4)"
         }
     }
 }

@@ -2,63 +2,62 @@
 // License: GPL-3.0-only
 
 import { Theme } from "../theme.slint";
-
-component PresetOption inherits Rectangle {
-    in property <string> title;
-    in property <string> specs;
-    in property <bool> selected;
-    callback clicked();
-
-    height: 40px;
-    border-radius: Theme.radius-sm;
-    background: root.selected ? Theme.surface-active : (touch.has-hover ? Theme.surface-hover : Theme.code-bg);
-    border-width: Theme.border-width;
-    border-color: root.selected ? Theme.timeline-focus : Theme.border-subtle;
-
-    HorizontalLayout {
-        padding-left: Theme.spacing-md;
-        padding-right: Theme.spacing-md;
-        alignment: space-between;
-
-        Text {
-            text: root.title;
-            color: root.selected ? Theme.ink : Theme.ink-muted;
-            font-size: 12px;
-            font-weight: root.selected ? 600 : 500;
-            vertical-alignment: center;
-        }
-
-        Text {
-            text: root.specs;
-            color: Theme.ink-subtle;
-            font-size: 11px;
-            vertical-alignment: center;
-        }
-    }
-
-    touch := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
+import { SelectDropdown } from "select_dropdown.slint";
 
 export component ExportModal inherits Rectangle {
     in property <bool> open: false;
     in property <bool> is-vertical: false;
-    in-out property <int> selected-preset-index: 0;
+    // 0 = 4K UHD, 1 = 2K QHD (1440p), 2 = Full HD (1080p), 3 = HD (720p)
+    in-out property <int> selected-resolution-index: 0;
+    // 0 = 60 fps, 1 = 30 fps, 2 = 24 fps
+    in-out property <int> selected-fps-index: 0;
+    // 0 = H.264 (MP4), 1 = H.265 / HEVC (MP4)
+    in-out property <int> selected-codec-index: 0;
     in property <string> output-path: "nitiscut_export.mp4";
-    in property <string> strategy-hint: "FFmpeg -c copy (Instantâneo)";
+    in property <string> strategy-hint: "FFmpeg -c copy (se o vídeo original coincidir) ou re-encode automático";
     in property <bool> is-exporting: false;
     in property <bool> export-completed: false;
     in property <float> export-progress: 0.0;
     in property <string> export-error: "";
 
     callback close-requested();
-    callback select-preset(int);
+    callback export-config-changed(bool, int, int, int);
     callback pick-output-path();
-    callback start-export();
+    callback start-export(bool, int, int, int);
     callback cancel-export();
     callback open-export-folder();
+
+    pure function resolved-dimensions() -> string {
+        if (root.is-vertical) {
+            if (root.selected-resolution-index == 0) { return "2160×3840"; }
+            if (root.selected-resolution-index == 1) { return "1440×2560"; }
+            if (root.selected-resolution-index == 3) { return "720×1280"; }
+            return "1080×1920";
+        }
+        if (root.selected-resolution-index == 0) { return "3840×2160"; }
+        if (root.selected-resolution-index == 1) { return "2560×1440"; }
+        if (root.selected-resolution-index == 3) { return "1280×720"; }
+        return "1920×1080";
+    }
+
+    pure function resolved-fps() -> string {
+        if (root.selected-fps-index == 1) { return "30fps"; }
+        if (root.selected-fps-index == 2) { return "24fps"; }
+        return "60fps";
+    }
+
+    pure function resolved-codec() -> string {
+        if (root.selected-codec-index == 1) { return "H.265 HEVC"; }
+        return "H.264";
+    }
+
+    pure function resolved-spec-summary() -> string {
+        return root.resolved-dimensions()
+            + " · " + (root.is-vertical ? "9:16" : "16:9")
+            + " · " + root.resolved-fps()
+            + " · " + root.resolved-codec()
+            + " · MP4";
+    }
 
     visible: root.open;
     background: Theme.shadow;
@@ -73,17 +72,20 @@ export component ExportModal inherits Rectangle {
     }
 
     Rectangle {
-        width: 540px;
-        height: root.is-vertical ? 404px : 492px;
+        width: 520px;
+        height: card-layout.preferred-height;
         border-radius: Theme.radius-lg;
         background: Theme.surface-elevated;
         border-width: Theme.border-width;
         border-color: Theme.border-strong;
+        drop-shadow-color: Theme.shadow;
+        drop-shadow-blur: 28px;
+        drop-shadow-offset-y: 10px;
 
         // Absorb clicks inside modal card so they don't trigger backdrop close
         TouchArea {}
 
-        VerticalLayout {
+        card-layout := VerticalLayout {
             padding: Theme.spacing-lg;
             spacing: Theme.spacing-md;
 
@@ -144,15 +146,20 @@ export component ExportModal inherits Rectangle {
                     width: 26px;
                     height: 26px;
                     border-radius: Theme.radius-sm;
-                    background: close-t.has-hover ? Theme.surface-hover : transparent;
+                    background: !root.is-exporting && close-t.has-hover ? Theme.surface-hover : transparent;
+                    opacity: root.is-exporting ? 0.4 : 1.0;
                     Image {
                         width: 14px;
                         height: 14px;
                         source: @image-url("../icons/x.svg");
                         image-fit: contain;
-                        colorize: close-t.has-hover ? Theme.ink : Theme.ink-muted;
+                        colorize: !root.is-exporting && close-t.has-hover ? Theme.ink : Theme.ink-muted;
                     }
-                    close-t := TouchArea { mouse-cursor: pointer; clicked => { root.close-requested(); } }
+                    close-t := TouchArea {
+                        enabled: !root.is-exporting;
+                        mouse-cursor: root.is-exporting ? default : pointer;
+                        clicked => { root.close-requested(); }
+                    }
                 }
             }
 
@@ -161,51 +168,161 @@ export component ExportModal inherits Rectangle {
                 background: Theme.border-subtle;
             }
 
-            // Quality Presets (filtered to match the active editing orientation)
+            // Export Quality Selectors (unified for both 16:9 Horizontal and 9:16 Vertical)
             VerticalLayout {
-                spacing: Theme.spacing-xs;
+                spacing: Theme.spacing-md;
 
-                if !root.is-vertical : PresetOption {
-                    title: "4K · 60fps (YouTube)";
-                    specs: "3840×2160 · 16:9 · MP4 H.264";
-                    selected: root.selected-preset-index == 0;
-                    clicked => { root.selected-preset-index = 0; root.select-preset(0); }
+                // Resolution selector
+                VerticalLayout {
+                    spacing: 5px;
+
+                    Text {
+                        text: "RESOLUÇÃO";
+                        color: Theme.ink-subtle;
+                        font-size: 10px;
+                        font-weight: 700;
+                        letter-spacing: 0.6px;
+                    }
+
+                    SelectDropdown {
+                        enabled: !root.is-exporting;
+                        options: root.is-vertical
+                            ? [
+                                { label: "4K UHD Vertical", detail: "2160×3840 · Máxima" },
+                                { label: "2K QHD Vertical (1440p)", detail: "1440×2560 · Alta" },
+                                { label: "Full HD Vertical (1080p)", detail: "1080×1920 · Reels / TikTok" },
+                                { label: "HD Vertical (720p)", detail: "720×1280 · Leve" },
+                            ]
+                            : [
+                                { label: "4K UHD", detail: "3840×2160 · YouTube" },
+                                { label: "2K QHD (1440p)", detail: "2560×1440 · YouTube" },
+                                { label: "Full HD (1080p)", detail: "1920×1080 · Padrão" },
+                                { label: "HD (720p)", detail: "1280×720 · Leve" },
+                            ];
+                        selected-index: root.selected-resolution-index;
+                        selected(idx) => {
+                            root.selected-resolution-index = idx;
+                            root.export-config-changed(
+                                root.is-vertical,
+                                idx,
+                                root.selected-fps-index,
+                                root.selected-codec-index,
+                            );
+                        }
+                    }
                 }
-                if !root.is-vertical : PresetOption {
-                    title: "4K · 30fps (YouTube)";
-                    specs: "3840×2160 · 16:9 · MP4 H.264";
-                    selected: root.selected-preset-index == 1;
-                    clicked => { root.selected-preset-index = 1; root.select-preset(1); }
+
+                // Frame Rate & Codec side by side
+                HorizontalLayout {
+                    spacing: Theme.spacing-md;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 5px;
+
+                        Text {
+                            text: "TAXA DE QUADROS (FPS)";
+                            color: Theme.ink-subtle;
+                            font-size: 10px;
+                            font-weight: 700;
+                            letter-spacing: 0.6px;
+                        }
+
+                        SelectDropdown {
+                            enabled: !root.is-exporting;
+                            options: [
+                                { label: "60 fps", detail: "Fluido" },
+                                { label: "30 fps", detail: "Padrão" },
+                                { label: "24 fps", detail: "Cinema" },
+                            ];
+                            selected-index: root.selected-fps-index;
+                            selected(idx) => {
+                                root.selected-fps-index = idx;
+                                root.export-config-changed(
+                                    root.is-vertical,
+                                    root.selected-resolution-index,
+                                    idx,
+                                    root.selected-codec-index,
+                                );
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 5px;
+
+                        Text {
+                            text: "CODEC DE VÍDEO";
+                            color: Theme.ink-subtle;
+                            font-size: 10px;
+                            font-weight: 700;
+                            letter-spacing: 0.6px;
+                        }
+
+                        SelectDropdown {
+                            enabled: !root.is-exporting;
+                            options: [
+                                { label: "H.264 (MP4)", detail: "Compatível" },
+                                { label: "H.265 / HEVC", detail: "Compacto" },
+                            ];
+                            selected-index: root.selected-codec-index;
+                            selected(idx) => {
+                                root.selected-codec-index = idx;
+                                root.export-config-changed(
+                                    root.is-vertical,
+                                    root.selected-resolution-index,
+                                    root.selected-fps-index,
+                                    idx,
+                                );
+                            }
+                        }
+                    }
                 }
-                if !root.is-vertical : PresetOption {
-                    title: "Full HD 1080p · 60fps (YouTube)";
-                    specs: "1920×1080 · 16:9 · MP4 H.264";
-                    selected: root.selected-preset-index == 2;
-                    clicked => { root.selected-preset-index = 2; root.select-preset(2); }
-                }
-                if !root.is-vertical : PresetOption {
-                    title: "Full HD 1080p · 30fps (YouTube)";
-                    specs: "1920×1080 · 16:9 · MP4 H.264";
-                    selected: root.selected-preset-index == 3;
-                    clicked => { root.selected-preset-index = 3; root.select-preset(3); }
-                }
-                if root.is-vertical : PresetOption {
-                    title: "Full HD Vertical · 60fps (Reels / TikTok / Kwai)";
-                    specs: "1080×1920 · 9:16 · MP4 H.264";
-                    selected: root.selected-preset-index == 4;
-                    clicked => { root.selected-preset-index = 4; root.select-preset(4); }
-                }
-                if root.is-vertical : PresetOption {
-                    title: "Full HD Vertical · 30fps (Reels / TikTok / Kwai)";
-                    specs: "1080×1920 · 9:16 · MP4 H.264";
-                    selected: root.selected-preset-index == 5;
-                    clicked => { root.selected-preset-index = 5; root.select-preset(5); }
+
+                // Resolved output spec summary (1:1 with what will be sent to FFmpeg)
+                Rectangle {
+                    height: 30px;
+                    border-radius: Theme.radius-sm;
+                    background: Theme.code-bg;
+                    border-width: Theme.border-width;
+                    border-color: Theme.border-subtle;
+
+                    HorizontalLayout {
+                        padding-left: Theme.spacing-md;
+                        padding-right: Theme.spacing-md;
+                        alignment: space-between;
+
+                        Text {
+                            text: "Saída configurada";
+                            color: Theme.ink-muted;
+                            font-size: 11px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            text: root.resolved-spec-summary();
+                            color: Theme.timeline-focus;
+                            font-size: 11px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
                 }
             }
 
             // Output Path Picker & Strategy Summary
             VerticalLayout {
-                spacing: 4px;
+                spacing: 5px;
+
+                Text {
+                    text: "ARQUIVO DE DESTINO";
+                    color: Theme.ink-subtle;
+                    font-size: 10px;
+                    font-weight: 700;
+                    letter-spacing: 0.6px;
+                }
 
                 Rectangle {
                     height: 36px;
@@ -232,7 +349,7 @@ export component ExportModal inherits Rectangle {
                         }
 
                         Rectangle {
-                            width: 78px;
+                            width: 82px;
                             height: 24px;
                             border-radius: Theme.radius-sm;
                             background: pick-t.has-hover && !root.is-exporting ? Theme.surface-hover : Theme.surface-elevated;
@@ -323,8 +440,6 @@ export component ExportModal inherits Rectangle {
                     }
                 }
             }
-
-            Rectangle { vertical-stretch: 1; }
 
             // Footer Actions
             HorizontalLayout {
@@ -418,7 +533,14 @@ export component ExportModal inherits Rectangle {
                     go-t := TouchArea {
                         enabled: !root.is-exporting;
                         mouse-cursor: root.is-exporting ? default : pointer;
-                        clicked => { root.start-export(); }
+                        clicked => {
+                            root.start-export(
+                                root.is-vertical,
+                                root.selected-resolution-index,
+                                root.selected-fps-index,
+                                root.selected-codec-index,
+                            );
+                        }
                     }
                 }
             }

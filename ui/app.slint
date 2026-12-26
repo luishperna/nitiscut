@@ -169,9 +169,11 @@ export component MainWindow inherits Window {
     property <length> orientation-menu-right-x: 0px;
     property <length> orientation-menu-top-y: 0px;
     in-out property <bool> preview-expanded: false;
-    in-out property <int> export-preset-index: 0;
+    in-out property <int> export-resolution-index: 0;
+    in-out property <int> export-fps-index: 0;
+    in-out property <int> export-codec-index: 0;
     in-out property <string> export-output-path: "nitiscut_export.mp4";
-    in-out property <string> export-strategy-hint: "FFmpeg -c copy (Sem re-encode)";
+    in-out property <string> export-strategy-hint: "FFmpeg -c copy (se o vídeo original coincidir) ou re-encode automático";
     in-out property <bool> is-exporting: false;
     in-out property <bool> export-completed: false;
     in-out property <float> export-progress: 0.0;
@@ -299,9 +301,9 @@ export component MainWindow inherits Window {
 
     // Voiceover, Export & Auto-Edit Callbacks (TASK-12, TASK-22)
     callback toggle-voiceover();
-    callback select-export-preset(int);
+    callback export-config-changed(bool, int, int, int);
     callback pick-export-path();
-    callback confirm-export();
+    callback confirm-export(bool, int, int, int);
     callback cancel-export();
     callback open-export-folder();
     callback start-auto-edit(int, float, int, int, bool);
@@ -938,7 +940,9 @@ export component MainWindow inherits Window {
             height: 100%;
             open: root.export-modal-open;
             is-vertical: root.editor-aspect-vertical;
-            selected-preset-index <=> root.export-preset-index;
+            selected-resolution-index <=> root.export-resolution-index;
+            selected-fps-index <=> root.export-fps-index;
+            selected-codec-index <=> root.export-codec-index;
             output-path: root.export-output-path;
             strategy-hint: root.export-strategy-hint;
             is-exporting: root.is-exporting;
@@ -947,9 +951,13 @@ export component MainWindow inherits Window {
             export-error: root.export-error;
 
             close-requested => { root.export-modal-open = false; }
-            select-preset(idx) => { root.select-export-preset(idx); }
+            export-config-changed(vert, res, fps, codec) => {
+                root.export-config-changed(vert, res, fps, codec);
+            }
             pick-output-path => { root.pick-export-path(); }
-            start-export => { root.confirm-export(); }
+            start-export(vert, res, fps, codec) => {
+                root.confirm-export(vert, res, fps, codec);
+            }
             cancel-export => { root.cancel-export(); }
             open-export-folder => { root.open-export-folder(); }
         }

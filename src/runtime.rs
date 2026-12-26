@@ -3588,7 +3588,8 @@ fn run_project_export_and_voiceover_worker(
                                 .is_some_and(|(w, h)| w >= 3840 || h >= 2160)
                         });
                         let preset = match (first_aspect, is_4k) {
-                            (AspectRatio::Vertical9x16, _) => ExportPreset::reels_vertical_60(),
+                            (AspectRatio::Vertical9x16, true) => ExportPreset::vertical_4k_60(),
+                            (AspectRatio::Vertical9x16, false) => ExportPreset::reels_vertical_60(),
                             (AspectRatio::Landscape16x9, true) => ExportPreset::youtube_4k_60(),
                             (AspectRatio::Landscape16x9, false) => ExportPreset::youtube_1080p_60(),
                         };
@@ -4423,6 +4424,17 @@ fn run_project_export_and_voiceover_worker(
                         let weak_prog = weak_ui.clone();
                         let last_reported = std::cell::Cell::new(-1_i32);
                         let combined_cancel = AtomicBool::new(false);
+
+                        tracing::info!(
+                            preset = preset.name,
+                            width = preset.width,
+                            height = preset.height,
+                            fps = preset.fps,
+                            codec = ?preset.video_codec,
+                            aspect = ?preset.aspect_ratio,
+                            output = %final_output.display(),
+                            "starting mp4 export with selected options"
+                        );
 
                         let result = exporter_clone.export_with_progress(
                             &timeline,
