@@ -3,7 +3,30 @@
 use nitiscut_domain::{
     AutoEditConfig, ClipId, ExportPreset, SourceClipWindow, Timeline, VideoClip,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Supported media categories that can be dropped onto the Edit timeline from the OS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DroppedMediaKind {
+    /// Video clip appended to the magnetic base track.
+    Video,
+    /// Image added as an overlay layer above the base track.
+    Image,
+    /// Audio clip attached to the dedicated bottom audio track.
+    Audio,
+}
+
+/// Classifies an external file path by extension into a supported timeline media kind.
+#[must_use]
+pub fn classify_dropped_media_path(path: &Path) -> Option<DroppedMediaKind> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "mp4" | "mov" | "mkv" | "avi" | "webm" | "m4v" => Some(DroppedMediaKind::Video),
+        "png" | "jpg" | "jpeg" | "webp" | "bmp" => Some(DroppedMediaKind::Image),
+        "mp3" | "wav" | "aac" | "m4a" | "ogg" | "flac" => Some(DroppedMediaKind::Audio),
+        _ => None,
+    }
+}
 
 /// Commands emitted by the Export Modal and Voiceover controls toward the Composition Root.
 #[derive(Debug, Clone, PartialEq)]
@@ -68,6 +91,11 @@ pub enum ExportCommand {
     PickImageOverlay,
     /// Open native file dialog to pick a secondary video for a PiP overlay layer (RF05, RF06).
     PickPipOverlay,
+    /// Import one or more media files (videos, images, or audio) dropped onto the Edit timeline.
+    ImportDroppedFiles {
+        /// File paths dropped by the user from the OS file manager.
+        paths: Vec<PathBuf>,
+    },
     /// Toggle real-time playback in the Edit viewport from the current playhead.
     TogglePlayback {
         /// Immutable snapshot of the timeline to play.

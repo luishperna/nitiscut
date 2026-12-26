@@ -110,6 +110,12 @@ export component MainWindow inherits Window {
     in-out property <length> timeline-scroll-x: 0px;
     in-out property <bool> timeline-has-saved-scroll: false;
     in-out property <length> timeline-lane-w: 800px;
+    in-out property <bool> timeline-drop-active: false;
+    in-out property <string> timeline-drop-hint: "";
+    in-out property <length> timeline-abs-x: 0px;
+    in-out property <length> timeline-abs-y: 0px;
+    in-out property <length> timeline-abs-w: 0px;
+    in-out property <length> timeline-abs-h: 0px;
     in-out property <float> timeline-content-end-frac: 1.0;
     in-out property <float> timeline-sel-start-frac: 0.0;
     in-out property <float> timeline-sel-width-frac: 0.0;
@@ -162,7 +168,7 @@ export component MainWindow inherits Window {
     property <bool> orientation-menu-open: false;
     property <length> orientation-menu-right-x: 0px;
     property <length> orientation-menu-top-y: 0px;
-    property <bool> preview-expanded: false;
+    in-out property <bool> preview-expanded: false;
     in-out property <int> export-preset-index: 0;
     in-out property <string> export-output-path: "nitiscut_export.mp4";
     in-out property <string> export-strategy-hint: "FFmpeg -c copy (Sem re-encode)";
@@ -771,6 +777,13 @@ export component MainWindow inherits Window {
                                 scroll-x <=> root.timeline-scroll-x;
                                 has-saved-scroll <=> root.timeline-has-saved-scroll;
                                 reported-lane-w <=> root.timeline-lane-w;
+                                window-h: root.height;
+                                file-drop-active: root.timeline-drop-active;
+                                file-drop-hint: root.timeline-drop-hint;
+                                reported-abs-x <=> root.timeline-abs-x;
+                                reported-abs-y <=> root.timeline-abs-y;
+                                reported-abs-w <=> root.timeline-abs-w;
+                                reported-abs-h <=> root.timeline-abs-h;
 
                                 seek-fraction(frac) => { key-scope.focus(); root.seek-fraction(frac); }
                                 clip-clicked(idx) => { key-scope.focus(); root.clip-clicked(idx, root.ctrl-held, root.shift-held); }

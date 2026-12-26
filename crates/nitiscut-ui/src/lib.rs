@@ -10,7 +10,7 @@ pub mod timeline_vm;
 
 use crossbeam_channel::Sender;
 use editor_vm::build_inspector_state;
-use export_vm::{ExportCommand, ExportViewModel};
+use export_vm::{classify_dropped_media_path, DroppedMediaKind, ExportCommand, ExportViewModel};
 use nitiscut_domain::{
     AspectRatio, CropFrame, DomainEvent, MotionState, OverlayContent, OverlayItem, OverlayPosition,
     PlaybackSpeed, TimecodeMs, VolumeLevel,
@@ -2980,9 +2980,69 @@ pub fn wire_editor_and_export_controls(
     }
 }
 
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+fn os_cursor_screen_pos() -> Option<(i32, i32)> {
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetCursorPos(lp_point: *mut Point) -> i32;
+    }
+    let mut pt = Point { x: 0, y: 0 };
+    // SAFETY: `GetCursorPos` writes the current cursor coordinates into our valid stack `Point`.
+    let ok = unsafe { GetCursorPos(&raw mut pt) };
+    (ok != 0).then_some((pt.x, pt.y))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn os_cursor_screen_pos() -> Option<(i32, i32)> {
+    None
+}
+
+fn is_cursor_over_timeline(window: &MainWindow) -> bool {
+    if window.get_active_mode() != 2 || window.get_preview_expanded() {
+        return false;
+    }
+    let Some((cx, cy)) = os_cursor_screen_pos() else {
+        return true;
+    };
+    let slint_win = window.window();
+    let origin = slint_win
+        .with_winit_window(|w| w.inner_position().ok())
+        .flatten()
+        .map(|p| (p.x, p.y))
+        .unwrap_or_else(|| {
+            let p = slint_win.position();
+            (p.x, p.y)
+        });
+    let scale = slint_win.scale_factor().max(1.0);
+    let rel_x = (cx - origin.0) as f32 / scale;
+    let rel_y = (cy - origin.1) as f32 / scale;
+
+    let tx = window.get_timeline_abs_x();
+    let ty = window.get_timeline_abs_y();
+    let tw = window.get_timeline_abs_w();
+    let th = window.get_timeline_abs_h();
+    tw > 0.0 && th > 0.0 && rel_x >= tx && rel_x <= tx + tw && rel_y >= ty && rel_y <= ty + th
+}
+
+fn build_drop_hint(has_video: bool, has_image: bool, has_audio: bool) -> &'static str {
+    match (has_video, has_image, has_audio) {
+        (true, false, false) => "Vídeos serão adicionados à trilha base",
+        (false, true, false) => "Imagens serão adicionadas como camada superior",
+        (false, false, true) => "Áudios serão adicionados à trilha de áudio",
+        _ => "Vídeos, imagens e áudios serão adicionados às suas trilhas",
+    }
+}
+
 /// Wires frameless window chrome controls (native OS drag, restore-on-drag from maximized,
-/// minimize, maximize, close) and keeps `is-maximized` in sync with OS window events.
-pub fn wire_window_controls(window: &MainWindow) {
+/// minimize, maximize, close), keeps `is-maximized` in sync with OS window events,
+/// and handles OS file drag-and-drop onto the Edit timeline.
+pub fn wire_window_controls(window: &MainWindow, export_tx: Option<Sender<ExportCommand>>) {
     let initial_size = window.window().size();
     let restored_size = Rc::new(Cell::new(
         if initial_size.width > 0 && initial_size.height > 0 {
@@ -2992,10 +3052,16 @@ pub fn wire_window_controls(window: &MainWindow) {
         },
     ));
 
-    // Keep Slint `is-maximized` (and resize-border-width) in sync with OS Snap / shortcuts
+    // Keep Slint `is-maximized`, modifier keys, and OS drag-and-drop state in sync
     {
         let weak_event = window.as_weak();
         let restored_for_event = Rc::clone(&restored_size);
+        let hover_timer = Rc::new(Timer::default());
+        let drop_flush_timer = Rc::new(Timer::default());
+        let hover_kinds = Rc::new(Cell::new((false, false, false)));
+        let pending_drops: Rc<RefCell<Vec<PathBuf>>> = Rc::new(RefCell::new(Vec::new()));
+        let drop_batch_in_timeline: Rc<Cell<Option<bool>>> = Rc::new(Cell::new(None));
+
         window
             .window()
             .on_winit_window_event(move |slint_win, event| {
@@ -3012,9 +3078,101 @@ pub fn wire_window_controls(window: &MainWindow) {
                     return EventResult::Propagate;
                 }
                 if let winit::event::WindowEvent::Focused(false) = event {
+                    hover_timer.stop();
+                    hover_kinds.set((false, false, false));
                     if let Some(win) = weak_event.upgrade() {
                         win.set_ctrl_held(false);
                         win.set_shift_held(false);
+                        if win.get_timeline_drop_active() {
+                            win.set_timeline_drop_active(false);
+                        }
+                    }
+                    return EventResult::Propagate;
+                }
+                if let winit::event::WindowEvent::HoveredFile(path) = event {
+                    if let Some(kind) = classify_dropped_media_path(path) {
+                        let (mut v, mut i, mut a) = hover_kinds.get();
+                        match kind {
+                            DroppedMediaKind::Video => v = true,
+                            DroppedMediaKind::Image => i = true,
+                            DroppedMediaKind::Audio => a = true,
+                        }
+                        hover_kinds.set((v, i, a));
+                        if let Some(win) = weak_event.upgrade() {
+                            win.set_timeline_drop_hint(SharedString::from(build_drop_hint(
+                                v, i, a,
+                            )));
+                            win.set_timeline_drop_active(is_cursor_over_timeline(&win));
+                        }
+                        if !hover_timer.running() {
+                            let weak_poll = weak_event.clone();
+                            let kinds_poll = Rc::clone(&hover_kinds);
+                            hover_timer.start(
+                                TimerMode::Repeated,
+                                Duration::from_millis(50),
+                                move || {
+                                    let (hv, hi, ha) = kinds_poll.get();
+                                    if !(hv || hi || ha) {
+                                        return;
+                                    }
+                                    if let Some(win) = weak_poll.upgrade() {
+                                        let over = is_cursor_over_timeline(&win);
+                                        if win.get_timeline_drop_active() != over {
+                                            win.set_timeline_drop_active(over);
+                                        }
+                                    }
+                                },
+                            );
+                        }
+                    }
+                    return EventResult::Propagate;
+                }
+                if let winit::event::WindowEvent::HoveredFileCancelled = event {
+                    hover_timer.stop();
+                    hover_kinds.set((false, false, false));
+                    if let Some(win) = weak_event.upgrade() {
+                        if win.get_timeline_drop_active() {
+                            win.set_timeline_drop_active(false);
+                        }
+                    }
+                    return EventResult::Propagate;
+                }
+                if let winit::event::WindowEvent::DroppedFile(path) = event {
+                    hover_timer.stop();
+                    hover_kinds.set((false, false, false));
+                    if let Some(win) = weak_event.upgrade() {
+                        if win.get_timeline_drop_active() {
+                            win.set_timeline_drop_active(false);
+                        }
+                        let in_timeline = drop_batch_in_timeline.get().unwrap_or_else(|| {
+                            let over = is_cursor_over_timeline(&win);
+                            drop_batch_in_timeline.set(Some(over));
+                            over
+                        });
+                        if in_timeline && classify_dropped_media_path(path).is_some() {
+                            pending_drops.borrow_mut().push(path.clone());
+                        }
+                        if !drop_flush_timer.running() {
+                            let drops_flush = Rc::clone(&pending_drops);
+                            let in_tl_flush = Rc::clone(&drop_batch_in_timeline);
+                            let tx_flush = export_tx.clone();
+                            drop_flush_timer.start(
+                                TimerMode::SingleShot,
+                                Duration::from_millis(10),
+                                move || {
+                                    in_tl_flush.set(None);
+                                    let paths: Vec<PathBuf> =
+                                        std::mem::take(&mut *drops_flush.borrow_mut());
+                                    if !paths.is_empty() {
+                                        if let Some(sender) = &tx_flush {
+                                            let _ = sender.try_send(
+                                                ExportCommand::ImportDroppedFiles { paths },
+                                            );
+                                        }
+                                    }
+                                },
+                            );
+                        }
                     }
                     return EventResult::Propagate;
                 }
@@ -3158,7 +3316,7 @@ pub fn wire_window_controls(window: &MainWindow) {
 /// Standalone UI runner (used before Composition Root wiring in TASK-13).
 pub fn run_app() -> Result<(), UiError> {
     let window = MainWindow::new()?;
-    wire_window_controls(&window);
+    wire_window_controls(&window, None);
     wire_record_controls(&window, None);
 
     let session = Rc::new(RefCell::new(EditorSession::default()));

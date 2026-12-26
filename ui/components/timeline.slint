@@ -236,6 +236,20 @@ export component MagneticTimeline inherits Rectangle {
     in property <int> external-zoom-cmd: 0;
     in property <int> external-zoom-seq: 0;
     in property <int> reveal-playhead-seq: 0;
+    in property <length> window-h: 820px;
+    in property <bool> file-drop-active: false;
+    in property <string> file-drop-hint: "";
+    in-out property <length> reported-abs-x: 0px;
+    in-out property <length> reported-abs-y: 0px;
+    in-out property <length> reported-abs-w: 0px;
+    in-out property <length> reported-abs-h: 0px;
+
+    function sync-bounds() {
+        root.reported-abs-x = root.absolute-position.x;
+        root.reported-abs-y = root.absolute-position.y;
+        root.reported-abs-w = root.width;
+        root.reported-abs-h = root.height;
+    }
 
     changed external-zoom-seq => {
         if (root.external-zoom-cmd == 1) {
@@ -256,6 +270,7 @@ export component MagneticTimeline inherits Rectangle {
         if (root.width > root.header-w) {
             root.reported-lane-w = root.width - root.header-w;
         }
+        root.sync-bounds();
         root.try-reveal-playhead();
     }
 
@@ -263,7 +278,16 @@ export component MagneticTimeline inherits Rectangle {
         if (root.width > root.header-w) {
             root.reported-lane-w = root.width - root.header-w;
         }
+        root.sync-bounds();
         root.try-reveal-playhead();
+    }
+
+    changed height => {
+        root.sync-bounds();
+    }
+
+    changed window-h => {
+        root.sync-bounds();
     }
 
     callback seek-fraction(float);
@@ -2541,6 +2565,71 @@ export component MagneticTimeline inherits Rectangle {
                         font-size: 10px;
                         horizontal-alignment: center;
                         vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+
+    // External OS File Drag-and-Drop Overlay (shown when dragging supported media over the timeline)
+    if root.file-drop-active : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        background: Theme.canvas;
+        opacity: 0.88;
+        border-width: 2px;
+        border-color: Theme.timeline-focus;
+
+        Rectangle {
+            width: Math.min(parent.width - 32px, 420px);
+            height: 76px;
+            border-radius: Theme.radius-md;
+            background: Theme.surface-elevated;
+            border-width: 1px;
+            border-color: Theme.timeline-focus;
+
+            HorizontalLayout {
+                padding-left: Theme.spacing-md;
+                padding-right: Theme.spacing-md;
+                spacing: Theme.spacing-md;
+                alignment: center;
+
+                Rectangle {
+                    width: 38px;
+                    height: 38px;
+                    border-radius: Theme.radius-md;
+                    background: Theme.accent-soft;
+                    border-width: 1px;
+                    border-color: Theme.timeline-focus;
+
+                    Image {
+                        width: 18px;
+                        height: 18px;
+                        source: @image-url("../icons/upload.svg");
+                        image-fit: contain;
+                        colorize: Theme.timeline-focus;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 3px;
+
+                    Text {
+                        text: "Solte na timeline para adicionar";
+                        color: Theme.ink;
+                        font-size: 13px;
+                        font-weight: 700;
+                    }
+
+                    Text {
+                        text: root.file-drop-hint != ""
+                            ? root.file-drop-hint
+                            : "Vídeos, imagens ou áudios suportados";
+                        color: Theme.ink-muted;
+                        font-size: 11px;
                     }
                 }
             }

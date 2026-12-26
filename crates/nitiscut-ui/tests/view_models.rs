@@ -6,7 +6,7 @@ use nitiscut_domain::{
 };
 use nitiscut_editor::EditorSession;
 use nitiscut_ui::editor_vm::build_inspector_state;
-use nitiscut_ui::export_vm::ExportViewModel;
+use nitiscut_ui::export_vm::{classify_dropped_media_path, DroppedMediaKind, ExportViewModel};
 use nitiscut_ui::record_vm::RecordViewModel;
 use nitiscut_ui::timeline_vm::build_timeline_snapshot;
 use std::path::PathBuf;
@@ -113,5 +113,41 @@ fn inspector_state_reflects_single_and_batch_selection_and_export_strategy_hint(
     assert_eq!(
         export_vm.strategy_hint(editor.timeline()),
         "FFmpeg filter_complex (Composição)"
+    );
+}
+
+#[test]
+fn dropped_media_classifier_handles_videos_images_audio_and_rejects_unknown() {
+    assert_eq!(
+        classify_dropped_media_path(&PathBuf::from("take_001.MP4")),
+        Some(DroppedMediaKind::Video)
+    );
+    assert_eq!(
+        classify_dropped_media_path(&PathBuf::from("clip.mov")),
+        Some(DroppedMediaKind::Video)
+    );
+    assert_eq!(
+        classify_dropped_media_path(&PathBuf::from("photo.JPG")),
+        Some(DroppedMediaKind::Image)
+    );
+    assert_eq!(
+        classify_dropped_media_path(&PathBuf::from("logo.webp")),
+        Some(DroppedMediaKind::Image)
+    );
+    assert_eq!(
+        classify_dropped_media_path(&PathBuf::from("narration.wav")),
+        Some(DroppedMediaKind::Audio)
+    );
+    assert_eq!(
+        classify_dropped_media_path(&PathBuf::from("track.MP3")),
+        Some(DroppedMediaKind::Audio)
+    );
+    assert_eq!(
+        classify_dropped_media_path(&PathBuf::from("notes.txt")),
+        None
+    );
+    assert_eq!(
+        classify_dropped_media_path(&PathBuf::from("no_extension")),
+        None
     );
 }
