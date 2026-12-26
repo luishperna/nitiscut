@@ -24,8 +24,10 @@ export component EditToolbar inherits Rectangle {
     in property <bool> can-redo: false;
     in property <bool> voiceover-active: false;
     in property <bool> format-brush-active: false;
+    in property <bool> auto-edit-active: false;
 
     callback import-video-clicked();
+    callback auto-edit-clicked();
     callback split-clicked();
     callback merge-clicked();
     callback duplicate-clicked();
@@ -56,13 +58,24 @@ export component EditToolbar inherits Rectangle {
             spacing: 4px;
             alignment: start;
 
-            // Group 1: Media Import
+            // Group 1: Media Import & Local Auto-Edit
             VerticalLayout {
                 alignment: center;
                 IconButton {
                     icon: @image-url("../icons/plus.svg");
                     tooltip: "Importar Vídeos" + ShortcutState.suffix(ShortcutState.import-video);
                     clicked => { root.import-video-clicked(); }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon: @image-url("../icons/sparkles.svg");
+                    tooltip: "Edição Automática (Timelapse Inteligente)";
+                    active: root.auto-edit-active;
+                    enabled: root.has-clips && !root.is-recording;
+                    clicked => { root.auto-edit-clicked(); }
                 }
             }
 

@@ -1,6 +1,8 @@
 //! Export Modal & Voiceover UI ViewModel (TASK-12, RF10).
 
-use nitiscut_domain::{ClipId, ExportPreset, Timeline, VideoClip};
+use nitiscut_domain::{
+    AutoEditConfig, ClipId, ExportPreset, SourceClipWindow, Timeline, VideoClip,
+};
 use std::path::PathBuf;
 
 /// Commands emitted by the Export Modal and Voiceover controls toward the Composition Root.
@@ -22,6 +24,17 @@ pub enum ExportCommand {
     },
     /// Cancel an in-progress MP4 export cleanly.
     CancelExport,
+    /// Run local automatic timelapse editing over the current base-track clips (TASK-22).
+    StartAutoEdit {
+        /// Read-only clip windows captured from the current magnetic track.
+        windows: Vec<SourceClipWindow>,
+        /// User-selected auto-edit configuration (speed, target duration, sensitivity, mute).
+        config: AutoEditConfig,
+        /// Original effective timeline duration before auto-edit (ms).
+        original_duration_ms: u64,
+    },
+    /// Cancel an in-progress local auto-edit scan cleanly (TASK-22).
+    CancelAutoEdit,
     /// Open the parent folder of an exported `.mp4` file in the OS file manager.
     OpenExportFolder {
         /// Path of the exported file.

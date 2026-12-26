@@ -2663,6 +2663,85 @@ pub fn wire_editor_and_export_controls(
     }
 
     {
+        let session = Rc::clone(&session);
+        let weak = window.as_weak();
+        let tx = export_tx.clone();
+        window.on_start_auto_edit(move |speed, target_secs, sens_idx, mute_audio| {
+            let (windows, original_duration_ms, base_locked) = {
+                let ed = session.borrow();
+                (
+                    ed.snapshot_source_windows(),
+                    ed.timeline().base_track.total_duration_ms(),
+                    ed.timeline().base_track.locked,
+                )
+            };
+
+            if base_locked {
+                if let Some(win) = weak.upgrade() {
+                    win.set_auto_edit_error(SharedString::from(
+                        "A trilha de vídeo base está bloqueada. Desbloqueie antes de continuar.",
+                    ));
+                }
+                return;
+            }
+            if windows.is_empty() {
+                if let Some(win) = weak.upgrade() {
+                    win.set_auto_edit_error(SharedString::from(
+                        "Adicione pelo menos um vídeo na timeline antes de usar a Auto-Edição.",
+                    ));
+                }
+                return;
+            }
+
+            let parsed_speed = match nitiscut_domain::PlaybackSpeed::new(speed) {
+                Ok(s) => s,
+                Err(_) => nitiscut_domain::PlaybackSpeed::new(16.0)
+                    .unwrap_or_else(|_| nitiscut_domain::PlaybackSpeed::normal()),
+            };
+            let target_duration = if target_secs <= 0 {
+                nitiscut_domain::AutoEditTargetDuration::Auto
+            } else {
+                nitiscut_domain::AutoEditTargetDuration::FixedSeconds(target_secs as u32)
+            };
+            let config = nitiscut_domain::AutoEditConfig {
+                mode: nitiscut_domain::AutoEditMode::Timelapse,
+                speed: parsed_speed,
+                target_duration,
+                sensitivity: nitiscut_domain::AutoEditSensitivity::from_index(sens_idx),
+                mute_original_audio: mute_audio,
+            };
+
+            if let Some(win) = weak.upgrade() {
+                win.set_is_playing(false);
+                win.set_is_auto_editing(true);
+                win.set_auto_edit_completed(false);
+                win.set_auto_edit_error(SharedString::new());
+                win.set_auto_edit_progress(0.0);
+                win.set_auto_edit_eta_label(SharedString::from("Calculando tempo..."));
+                win.set_auto_edit_stage_label(SharedString::from("Preparando análise local..."));
+            }
+
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::StopPlayback);
+                let _ = sender.try_send(ExportCommand::StartAutoEdit {
+                    windows,
+                    config,
+                    original_duration_ms,
+                });
+            }
+        });
+    }
+
+    {
+        let tx = export_tx.clone();
+        window.on_cancel_auto_edit(move || {
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::CancelAutoEdit);
+            }
+        });
+    }
+
+    {
         let weak = window.as_weak();
         let tx = export_tx.clone();
         window.on_open_export_folder(move || {

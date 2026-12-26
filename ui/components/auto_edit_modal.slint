@@ -1,0 +1,558 @@
+// NitisCut Local Automatic Editing (Auto-Timelapse) Floating Card & Progress Modal (TASK-22)
+// License: GPL-3.0-only
+
+import { Theme } from "../theme.slint";
+import { StringSelectDropdown } from "select_dropdown.slint";
+
+export component AutoEditModal inherits Rectangle {
+    in property <bool> open: false;
+    in property <bool> is-running: false;
+    in property <bool> completed: false;
+    in property <float> progress: 0.0;
+    in property <string> eta-label: "Calculando tempo...";
+    in property <string> stage-label: "Analisando...";
+    in property <string> summary-label: "";
+    in property <string> error-message: "";
+
+    // User configuration state
+    in-out property <int> mode-index: 0;
+    in-out property <int> speed-index: 3; // 0=4x, 1=8x, 2=12x, 3=16x
+    in-out property <int> duration-index: 0; // 0=Auto, 1=30s, 2=60s, 3=90s, 4=120s
+    in-out property <int> sensitivity-index: 1; // 0=Suave, 1=Equilibrado, 2=Agressivo
+    in-out property <bool> mute-original-audio: true;
+
+    callback close-requested();
+    callback start-auto-edit(float, int, int, bool);
+    callback cancel-auto-edit();
+
+    function resolved-speed() -> float {
+        if (root.speed-index == 0) { return 4.0; }
+        if (root.speed-index == 1) { return 8.0; }
+        if (root.speed-index == 2) { return 12.0; }
+        return 16.0;
+    }
+
+    function resolved-duration-secs() -> int {
+        if (root.duration-index == 1) { return 30; }
+        if (root.duration-index == 2) { return 60; }
+        if (root.duration-index == 3) { return 90; }
+        if (root.duration-index == 4) { return 120; }
+        return 0;
+    }
+
+    visible: root.open;
+    background: Theme.shadow;
+
+    // Backdrop click closes only when idle/completed
+    TouchArea {
+        clicked => {
+            if (!root.is-running) {
+                root.close-requested();
+            }
+        }
+    }
+
+    Rectangle {
+        width: 400px;
+        height: card-layout.preferred-height;
+        border-radius: Theme.radius-lg;
+        background: Theme.surface-elevated;
+        border-width: Theme.border-width;
+        border-color: Theme.border-strong;
+        drop-shadow-color: Theme.shadow;
+        drop-shadow-blur: 28px;
+        drop-shadow-offset-y: 10px;
+
+        // Absorb clicks inside the card
+        TouchArea {}
+
+        card-layout := VerticalLayout {
+            padding: Theme.spacing-lg;
+            spacing: Theme.spacing-md;
+
+            // ============================================================
+            // STATE 1: CONFIGURATION
+            // ============================================================
+            if !root.is-running && !root.completed : VerticalLayout {
+                spacing: Theme.spacing-md;
+
+                // Header
+                HorizontalLayout {
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        spacing: Theme.spacing-sm;
+                        alignment: start;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 26px;
+                                height: 26px;
+                                border-radius: Theme.radius-sm;
+                                background: Theme.code-bg;
+                                border-width: Theme.border-width;
+                                border-color: Theme.border-strong;
+
+                                Image {
+                                    source: @image-url("../icons/sparkles.svg");
+                                    width: 14px;
+                                    height: 14px;
+                                    colorize: Theme.timeline-focus;
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: "Edição Automática";
+                            color: Theme.ink;
+                            font-size: 14px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 26px;
+                            height: 26px;
+                            border-radius: Theme.radius-sm;
+                            background: close-touch.has-hover ? Theme.surface-hover : transparent;
+
+                            Image {
+                                source: @image-url("../icons/x.svg");
+                                width: 14px;
+                                height: 14px;
+                                colorize: close-touch.has-hover ? Theme.ink : Theme.ink-muted;
+                            }
+
+                            close-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.close-requested(); }
+                            }
+                        }
+                    }
+                }
+
+                // Mode selector
+                VerticalLayout {
+                    spacing: 5px;
+                    Text {
+                        text: "TIPO";
+                        color: Theme.ink-subtle;
+                        font-size: 10px;
+                        font-weight: 700;
+                        letter-spacing: 0.6px;
+                    }
+
+                    StringSelectDropdown {
+                        options: ["Timelapse"];
+                        selected-index <=> root.mode-index;
+                    }
+                }
+
+                // Speed & Duration selectors side by side
+                HorizontalLayout {
+                    spacing: Theme.spacing-sm;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 5px;
+                        Text {
+                            text: "VELOCIDADE";
+                            color: Theme.ink-subtle;
+                            font-size: 10px;
+                            font-weight: 700;
+                            letter-spacing: 0.6px;
+                        }
+
+                        StringSelectDropdown {
+                            options: ["4x", "8x", "12x", "16x"];
+                            selected-index <=> root.speed-index;
+                        }
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 5px;
+                        Text {
+                            text: "DURAÇÃO";
+                            color: Theme.ink-subtle;
+                            font-size: 10px;
+                            font-weight: 700;
+                            letter-spacing: 0.6px;
+                        }
+
+                        StringSelectDropdown {
+                            options: ["Automática", "30s", "60s", "90s", "120s"];
+                            selected-index <=> root.duration-index;
+                        }
+                    }
+                }
+
+                // Cutting sensitivity selector
+                VerticalLayout {
+                    spacing: 5px;
+                    Text {
+                        text: "CORTE DE PAUSAS";
+                        color: Theme.ink-subtle;
+                        font-size: 10px;
+                        font-weight: 700;
+                        letter-spacing: 0.6px;
+                    }
+
+                    StringSelectDropdown {
+                        options: ["Suave", "Equilibrado", "Agressivo"];
+                        selected-index <=> root.sensitivity-index;
+                    }
+                }
+
+                // Mute audio toggle
+                Rectangle {
+                    height: 34px;
+                    border-radius: Theme.radius-sm;
+                    background: Theme.code-bg;
+                    border-width: Theme.border-width;
+                    border-color: Theme.border-subtle;
+
+                    HorizontalLayout {
+                        padding-left: Theme.spacing-md;
+                        padding-right: Theme.spacing-md;
+                        alignment: space-between;
+
+                        Text {
+                            text: "Mutar áudio original";
+                            color: Theme.ink-muted;
+                            font-size: 11px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 32px;
+                                height: 18px;
+                                border-radius: 9px;
+                                background: root.mute-original-audio ? Theme.timeline-focus : Theme.surface-active;
+
+                                Rectangle {
+                                    x: root.mute-original-audio ? 16px : 2px;
+                                    y: 2px;
+                                    width: 14px;
+                                    height: 14px;
+                                    border-radius: 7px;
+                                    background: Theme.ink;
+                                }
+                            }
+                        }
+                    }
+
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.mute-original-audio = !root.mute-original-audio; }
+                    }
+                }
+
+                // Optional error banner
+                if root.error-message != "" : Rectangle {
+                    height: 34px;
+                    border-radius: Theme.radius-sm;
+                    background: Theme.rec-soft;
+                    border-width: Theme.border-width;
+                    border-color: Theme.rec;
+
+                    HorizontalLayout {
+                        padding-left: Theme.spacing-md;
+                        padding-right: Theme.spacing-md;
+                        Text {
+                            text: root.error-message;
+                            color: Theme.rec;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                // Footer actions
+                HorizontalLayout {
+                    spacing: Theme.spacing-sm;
+                    alignment: end;
+
+                    Rectangle {
+                        width: 92px;
+                        height: 32px;
+                        border-radius: Theme.radius-sm;
+                        background: cancel-cfg-touch.has-hover ? Theme.surface-hover : Theme.surface;
+                        border-width: Theme.border-width;
+                        border-color: Theme.border-strong;
+
+                        Text {
+                            text: "Cancelar";
+                            color: Theme.ink-muted;
+                            font-size: 12px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        cancel-cfg-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.close-requested(); }
+                        }
+                    }
+
+                    Rectangle {
+                        width: 112px;
+                        height: 32px;
+                        border-radius: Theme.radius-sm;
+                        background: start-touch.has-hover ? Theme.accent-hover : Theme.accent;
+
+                        Text {
+                            text: "Aplicar";
+                            color: Theme.accent-ink;
+                            font-size: 12px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        start-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.start-auto-edit(
+                                    root.resolved-speed(),
+                                    root.resolved-duration-secs(),
+                                    root.sensitivity-index,
+                                    root.mute-original-audio,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ============================================================
+            // STATE 2: PROGRESS CARD
+            // ============================================================
+            if root.is-running : VerticalLayout {
+                spacing: Theme.spacing-md;
+
+                HorizontalLayout {
+                    spacing: Theme.spacing-sm;
+                    alignment: start;
+
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 26px;
+                            height: 26px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.code-bg;
+                            border-width: Theme.border-width;
+                            border-color: Theme.timeline-focus;
+
+                            Image {
+                                source: @image-url("../icons/sparkles.svg");
+                                width: 14px;
+                                height: 14px;
+                                colorize: Theme.timeline-focus;
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: "Editando Timelapse...";
+                        color: Theme.ink;
+                        font-size: 14px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle {
+                    height: 108px;
+                    border-radius: Theme.radius-md;
+                    background: Theme.code-bg;
+                    border-width: Theme.border-width;
+                    border-color: Theme.border-subtle;
+
+                    VerticalLayout {
+                        padding: Theme.spacing-md;
+                        spacing: Theme.spacing-sm;
+                        alignment: center;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+
+                            Text {
+                                text: Math.round(Math.clamp(root.progress, 0.0, 1.0) * 100.0) + "%";
+                                color: Theme.ink;
+                                font-size: 26px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 24px;
+                                    border-radius: Theme.radius-sm;
+                                    background: Theme.surface;
+                                    border-width: Theme.border-width;
+                                    border-color: Theme.border-strong;
+
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        Text {
+                                            text: root.eta-label;
+                                            color: Theme.timeline-focus;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 8px;
+                            border-radius: 4px;
+                            background: Theme.surface;
+                            clip: true;
+
+                            Rectangle {
+                                x: 0px;
+                                y: 0px;
+                                height: parent.height;
+                                width: parent.width * Math.clamp(root.progress, 0.0, 1.0);
+                                border-radius: 4px;
+                                background: Theme.timeline-focus;
+                            }
+                        }
+
+                        Text {
+                            text: root.stage-label;
+                            color: Theme.ink-muted;
+                            font-size: 11px;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    Rectangle {
+                        width: 104px;
+                        height: 32px;
+                        border-radius: Theme.radius-sm;
+                        background: cancel-run-touch.has-hover ? Theme.rec-soft : Theme.surface;
+                        border-width: Theme.border-width;
+                        border-color: cancel-run-touch.has-hover ? Theme.rec : Theme.border-strong;
+
+                        Text {
+                            text: "Cancelar";
+                            color: cancel-run-touch.has-hover ? Theme.rec : Theme.ink-muted;
+                            font-size: 12px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        cancel-run-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.cancel-auto-edit(); }
+                        }
+                    }
+                }
+            }
+
+            // ============================================================
+            // STATE 3: COMPLETION SUMMARY
+            // ============================================================
+            if !root.is-running && root.completed : VerticalLayout {
+                spacing: Theme.spacing-md;
+
+                HorizontalLayout {
+                    spacing: Theme.spacing-sm;
+                    alignment: start;
+
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 26px;
+                            height: 26px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.highlight-soft;
+                            border-width: Theme.border-width;
+                            border-color: Theme.highlight;
+
+                            Image {
+                                source: @image-url("../icons/sparkles.svg");
+                                width: 14px;
+                                height: 14px;
+                                colorize: Theme.highlight;
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: "Auto-Edição Concluída";
+                        color: Theme.ink;
+                        font-size: 14px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle {
+                    height: 52px;
+                    border-radius: Theme.radius-md;
+                    background: Theme.highlight-soft;
+                    border-width: Theme.border-width;
+                    border-color: Theme.highlight;
+
+                    HorizontalLayout {
+                        padding-left: Theme.spacing-md;
+                        padding-right: Theme.spacing-md;
+                        Text {
+                            text: root.summary-label;
+                            color: Theme.highlight;
+                            font-size: 12px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    Rectangle {
+                        width: 96px;
+                        height: 32px;
+                        border-radius: Theme.radius-sm;
+                        background: done-touch.has-hover ? Theme.accent-hover : Theme.accent;
+
+                        Text {
+                            text: "Concluir";
+                            color: Theme.accent-ink;
+                            font-size: 12px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        done-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.close-requested(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

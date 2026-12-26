@@ -8,6 +8,7 @@ import { InspectorShell } from "components/inspector_shell.slint";
 import { ProjectsView, ProjectCardItem } from "views/projects_view.slint";
 import { CameraProfileItem, RecordControlsBar } from "views/record_view.slint";
 import { EditToolbar } from "components/edit_toolbar.slint";
+import { AutoEditModal } from "components/auto_edit_modal.slint";
 import { VoiceoverOverlay } from "components/voiceover_overlay.slint";
 import { ExportModal } from "components/export_modal.slint";
 import { SettingsModal } from "components/settings_modal.slint";
@@ -145,11 +146,19 @@ export component MainWindow inherits Window {
     in-out property <bool> is-playing: false;
     in-out property <bool> is-merging: false;
 
-    // Voiceover (RF10) & Export Modal (TASK-12)
+    // Voiceover (RF10), Export Modal (TASK-12) & Local Auto-Edit (TASK-22)
     in-out property <int> voiceover-phase: 0;
     in-out property <string> voiceover-elapsed-label: "00:00";
     in-out property <bool> export-modal-open: false;
     in-out property <bool> settings-modal-open: false;
+    in-out property <bool> auto-edit-modal-open: false;
+    in-out property <bool> is-auto-editing: false;
+    in-out property <bool> auto-edit-completed: false;
+    in-out property <float> auto-edit-progress: 0.0;
+    in-out property <string> auto-edit-eta-label: "Calculando tempo...";
+    in-out property <string> auto-edit-stage-label: "Analisando...";
+    in-out property <string> auto-edit-summary-label: "";
+    in-out property <string> auto-edit-error: "";
     property <bool> orientation-menu-open: false;
     property <length> orientation-menu-right-x: 0px;
     property <length> orientation-menu-top-y: 0px;
@@ -282,13 +291,15 @@ export component MainWindow inherits Window {
     callback begin-edit-gesture();
     callback end-edit-gesture();
 
-    // Voiceover & Export Callbacks (TASK-12)
+    // Voiceover, Export & Auto-Edit Callbacks (TASK-12, TASK-22)
     callback toggle-voiceover();
     callback select-export-preset(int);
     callback pick-export-path();
     callback confirm-export();
     callback cancel-export();
     callback open-export-folder();
+    callback start-auto-edit(float, int, int, bool);
+    callback cancel-auto-edit();
 
     // Self-Updater Callbacks (TASK-21)
     callback check-for-updates();
@@ -332,6 +343,12 @@ export component MainWindow inherits Window {
             }
 
             if (event.text == Key.Escape) {
+                if (root.auto-edit-modal-open && !root.is-auto-editing) {
+                    root.auto-edit-modal-open = false;
+                    root.auto-edit-completed = false;
+                    root.auto-edit-error = "";
+                    return accept;
+                }
                 if (root.export-modal-open && !root.is-exporting) {
                     root.export-modal-open = false;
                     return accept;
@@ -359,13 +376,13 @@ export component MainWindow inherits Window {
                 }
             }
 
-            if (root.active-mode != 0 && !root.export-modal-open && !root.settings-modal-open) {
+            if (root.active-mode != 0 && !root.export-modal-open && !root.settings-modal-open && !root.auto-edit-modal-open) {
                 if (ShortcutState.matches(ShortcutState.save, ShortcutState.normalize-key(event.text), event.modifiers.control, event.modifiers.shift, event.modifiers.alt)) {
                     root.request-save();
                     return accept;
                 }
             }
-            if (root.active-mode == 2 && !root.export-modal-open && !root.settings-modal-open) {
+            if (root.active-mode == 2 && !root.export-modal-open && !root.settings-modal-open && !root.auto-edit-modal-open) {
                 if (ShortcutState.matches(ShortcutState.select-all, ShortcutState.normalize-key(event.text), event.modifiers.control, event.modifiers.shift, event.modifiers.alt)) {
                     if (root.base-clips.length > 0 && !root.is-recording) {
                         root.select-all-clips();
@@ -694,8 +711,16 @@ export component MainWindow inherits Window {
                                 can-redo: root.can-redo;
                                 voiceover-active: root.voiceover-phase != 0;
                                 format-brush-active: root.format-brush-active;
+                                auto-edit-active: root.auto-edit-modal-open || root.is-auto-editing;
 
                                 import-video-clicked => { root.import-video-clicked(); }
+                                auto-edit-clicked => {
+                                    if (root.base-clips.length > 0 && !root.is-recording && !root.is-auto-editing) {
+                                        root.auto-edit-completed = false;
+                                        root.auto-edit-error = "";
+                                        root.auto-edit-modal-open = true;
+                                    }
+                                }
                                 split-clicked => { root.split-clicked(); }
                                 merge-clicked => { root.merge-clicked(); }
                                 duplicate-clicked => { root.duplicate-selected-clicked(); }
@@ -913,6 +938,30 @@ export component MainWindow inherits Window {
             start-export => { root.confirm-export(); }
             cancel-export => { root.cancel-export(); }
             open-export-folder => { root.open-export-folder(); }
+        }
+
+        // Local Automatic Editing Modal & Loading Card (TASK-22)
+        AutoEditModal {
+            width: 100%;
+            height: 100%;
+            open: root.auto-edit-modal-open;
+            is-running: root.is-auto-editing;
+            completed: root.auto-edit-completed;
+            progress: root.auto-edit-progress;
+            eta-label: root.auto-edit-eta-label;
+            stage-label: root.auto-edit-stage-label;
+            summary-label: root.auto-edit-summary-label;
+            error-message: root.auto-edit-error;
+
+            close-requested => {
+                root.auto-edit-modal-open = false;
+                root.auto-edit-completed = false;
+                root.auto-edit-error = "";
+            }
+            start-auto-edit(speed, target-secs, sens-idx, mute-audio) => {
+                root.start-auto-edit(speed, target-secs, sens-idx, mute-audio);
+            }
+            cancel-auto-edit => { root.cancel-auto-edit(); }
         }
 
         // Settings Modal Overlay
