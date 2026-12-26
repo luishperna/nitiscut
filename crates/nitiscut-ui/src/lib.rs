@@ -2609,6 +2609,10 @@ pub fn wire_editor_and_export_controls(
             evm.resolution_index = res_idx;
             evm.fps_index = fps_idx;
             evm.codec_index = codec_idx;
+            if !win.get_is_exporting() {
+                win.set_export_error(SharedString::new());
+                win.set_export_completed(false);
+            }
             win.set_export_strategy_hint(SharedString::from(
                 evm.strategy_hint(session.borrow().timeline()),
             ));

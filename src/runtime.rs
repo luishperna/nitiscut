@@ -4460,6 +4460,9 @@ fn run_project_export_and_voiceover_worker(
                             },
                         );
 
+                        let was_cancelled = cancel_flag.load(Ordering::Acquire)
+                            || combined_cancel.load(Ordering::Acquire);
+
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(win) = weak_ui.upgrade() {
                                 win.set_is_exporting(false);
@@ -4475,10 +4478,21 @@ fn run_project_export_and_voiceover_worker(
                                         win.set_status_label(SharedString::from("EXPORTED"));
                                     }
                                     Err(err) => {
-                                        tracing::error!(error = %err, "ffmpeg export failed");
                                         win.set_export_progress(0.0);
                                         win.set_export_completed(false);
-                                        win.set_export_error(SharedString::from(err.to_string()));
+                                        if was_cancelled {
+                                            tracing::info!("ffmpeg export cancelled by user");
+                                            win.set_export_error(SharedString::new());
+                                        } else {
+                                            tracing::error!(error = %err, "ffmpeg export failed");
+                                            let friendly = match err {
+                                                nitiscut_domain::DomainError::PortFailure(msg) => {
+                                                    msg
+                                                }
+                                                other => other.to_string(),
+                                            };
+                                            win.set_export_error(SharedString::from(friendly));
+                                        }
                                     }
                                 }
                             }
