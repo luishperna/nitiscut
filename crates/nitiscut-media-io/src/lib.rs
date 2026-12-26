@@ -2,6 +2,7 @@
 
 pub mod binaries;
 pub mod exporter;
+pub mod motion_scanner;
 pub mod recorder;
 pub mod voiceover;
 
@@ -10,6 +11,10 @@ pub use binaries::{
     resolve_ffprobe_binary,
 };
 pub use exporter::{build_export_plan, ExportPlan, ExportStrategy, FfmpegExporter};
+pub use motion_scanner::{
+    build_motion_scan_args, FfmpegMotionScanner, DEFAULT_SCAN_FPS, DEFAULT_SCAN_HEIGHT,
+    DEFAULT_SCAN_WIDTH,
+};
 pub use recorder::{
     build_recorder_args, detect_hardware_encoder, select_best_encoder, warm_up_hardware_encoder,
     FfmpegRecorder, HardwareEncoder,
