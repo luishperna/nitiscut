@@ -35,12 +35,16 @@ export struct TimelineClipItem {
 // constant regardless of zoom level or clip length.
 component ClipFilmstrip inherits Rectangle {
     in property <TimelineClipItem> item;
-    // Visible horizontal range in this element's local coordinates.
+    // Full logical width of the clip in pixels (may exceed viewport width).
+    in property <length> full-width: self.width;
+    // Horizontal offset of this element's left edge within the full clip (>= 0px).
+    in property <length> offset-x: 0px;
+    // Visible horizontal range in the full clip's local coordinates.
     in property <length> visible-from: 0px;
     in property <length> visible-to: 0px;
 
     property <length> tile-w: Math.max(8px, self.height * root.item.strip-tile-w / Math.max(1, root.item.strip-tile-h));
-    property <int> total-tiles: Math.max(1, Math.ceil(self.width / self.tile-w));
+    property <int> total-tiles: Math.max(1, Math.ceil(root.full-width / self.tile-w));
     property <int> first-tile: Math.clamp(Math.floor(root.visible-from / self.tile-w), 0, self.total-tiles);
     property <int> last-tile: Math.clamp(Math.ceil(root.visible-to / self.tile-w), 0, self.total-tiles);
     property <int> shown-tiles: Math.max(0, self.last-tile - self.first-tile);
@@ -49,13 +53,13 @@ component ClipFilmstrip inherits Rectangle {
 
     for i in root.shown-tiles : Image {
         property <int> tile-idx: root.first-tile + i;
-        property <float> frac: Math.clamp((self.tile-idx + 0.5) * root.tile-w / Math.max(1px, root.width), 0.0, 1.0);
+        property <float> frac: Math.clamp((self.tile-idx + 0.5) * root.tile-w / Math.max(1px, root.full-width), 0.0, 1.0);
         property <float> src-ms: root.item.in-ms + self.frac * root.item.span-ms;
         property <int> frame: Math.clamp(Math.floor(self.src-ms / Math.max(1.0, root.item.total-ms) * root.item.strip-count), 0, Math.max(0, root.item.strip-count - 1));
         property <int> frame-row: Math.floor(self.frame / Math.max(1, root.item.strip-cols));
         property <int> frame-col: self.frame - self.frame-row * root.item.strip-cols;
 
-        x: self.tile-idx * root.tile-w;
+        x: self.tile-idx * root.tile-w - root.offset-x;
         y: 0px;
         width: root.tile-w;
         height: root.height;
@@ -495,6 +499,8 @@ export component MagneticTimeline inherits Rectangle {
     property <length> drag-origin-x: 0px;
     property <length> drag-slot-w: 80px;
     property <length> drag-clip-w: 80px;
+    property <length> drag-clip-full-w: 80px;
+    property <length> drag-clip-offset-x: 0px;
     property <length> drag-float-x: 0px;
     property <length> drag-float-y: 0px;
     property <length> drag-drop-x: 0px;
@@ -924,17 +930,22 @@ export component MagneticTimeline inherits Rectangle {
                             }
 
                             ov-lane := Rectangle {
-                                x: -root.effective-scroll-x;
+                                x: 0px;
                                 y: 0px;
-                                width: root.content-w;
+                                width: parent.width;
                                 height: parent.height;
 
                                 ov-block := Rectangle {
                                     property <length> grab-offset-x: 0px;
+                                    property <length> raw-x: root.content-w * ov.start-fraction;
+                                    property <length> raw-w: Math.max(24px, root.content-w * ov.width-fraction);
+                                    property <length> vis-start: Math.max(self.raw-x, root.effective-scroll-x - 16px);
+                                    property <length> vis-end: Math.min(self.raw-x + self.raw-w, root.effective-scroll-x + root.lane-viewport-w + 16px);
 
-                                    x: root.content-w * ov.start-fraction;
+                                    visible: self.vis-end > self.vis-start;
+                                    x: self.vis-start - root.effective-scroll-x;
                                     y: 3px;
-                                    width: Math.max(24px, root.content-w * ov.width-fraction);
+                                    width: Math.max(0px, self.vis-end - self.vis-start);
                                     height: parent.height - 6px;
                                     border-radius: Theme.radius-sm;
                                     opacity: ov.visible ? 1.0 : 0.35;
@@ -952,8 +963,8 @@ export component MagneticTimeline inherits Rectangle {
                                             background: ov.selected ? Theme.timeline-focus : Theme.surface-active;
 
                                             HorizontalLayout {
-                                                padding-left: 8px;
-                                                padding-right: 8px;
+                                                padding-left: Math.min(24px, Math.max(8px, 8px - ov-block.x));
+                                                padding-right: Math.min(24px, Math.max(8px, (ov-block.x + ov-block.width) - root.lane-viewport-w + 8px));
                                                 spacing: 5px;
                                                 alignment: start;
 
@@ -1039,23 +1050,23 @@ export component MagneticTimeline inherits Rectangle {
                                         }
                                         pointer-event(ev) => {
                                             if (ev.kind == PointerEventKind.move || ev.kind == PointerEventKind.down) {
-                                                root.update-hover(ov-block.x - root.effective-scroll-x + 7px + self.mouse-x);
+                                                root.update-hover(ov-block.x + 7px + self.mouse-x);
                                             }
                                             if (ev.kind == PointerEventKind.down) {
-                                                root.seek-at-view-x(ov-block.x - root.effective-scroll-x + 7px + self.mouse-x);
+                                                root.seek-at-view-x(ov-block.x + 7px + self.mouse-x);
                                             }
                                             if (ov.locked) {
                                                 return;
                                             }
                                             if (ev.kind == PointerEventKind.down) {
-                                                ov-block.grab-offset-x = self.mouse-x + 7px;
+                                                ov-block.grab-offset-x = (ov-block.x + 7px + self.mouse-x + root.effective-scroll-x) - ov-block.raw-x;
                                                 root.begin-edit-gesture();
                                                 root.overlay-clicked(ov.index);
                                             } else if (ev.kind == PointerEventKind.move && self.pressed) {
                                                 if (root.content-w > 1px) {
                                                     root.overlay-moved(
                                                         ov.index,
-                                                        Math.clamp((ov-block.x + 7px + self.mouse-x - ov-block.grab-offset-x) / root.content-w, 0.0, 1.0)
+                                                        Math.clamp(((ov-block.x + 7px + self.mouse-x + root.effective-scroll-x) - ov-block.grab-offset-x) / root.content-w, 0.0, 1.0)
                                                     );
                                                 }
                                             } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
@@ -1232,25 +1243,31 @@ export component MagneticTimeline inherits Rectangle {
                             }
 
                             base-lane := Rectangle {
-                                x: -root.effective-scroll-x;
+                                x: 0px;
                                 y: 0px;
-                                width: root.content-w;
+                                width: parent.width;
                                 height: parent.height;
 
                             // Magnetic landing slot preview shown while a clip is lifted out of the track
                             if root.drag-active || root.drag-dropping : Rectangle {
-                                x: root.drop-slot-x;
+                                property <length> animated-raw-x: root.drop-slot-x;
+                                property <length> raw-w: Math.max(6px, root.drag-slot-w - 2px);
+                                property <length> vis-start: Math.max(self.animated-raw-x, root.effective-scroll-x - 16px);
+                                property <length> vis-end: Math.min(self.animated-raw-x + self.raw-w, root.effective-scroll-x + root.lane-viewport-w + 16px);
+
+                                animate animated-raw-x { duration: 150ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+                                animate opacity { duration: 150ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+
+                                visible: self.vis-end > self.vis-start;
+                                x: self.vis-start - root.effective-scroll-x;
                                 y: 3px;
-                                width: root.drag-clip-w;
+                                width: Math.max(0px, self.vis-end - self.vis-start);
                                 height: parent.height - 6px;
                                 border-radius: Theme.radius-sm;
                                 background: Theme.accent-soft;
                                 border-width: 1px;
                                 border-color: Theme.timeline-focus;
                                 opacity: root.drag-active ? 0.85 : 0.25;
-
-                                animate x { duration: 150ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
-                                animate opacity { duration: 150ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
 
                                 // Crisp vertical magnetic snap indicator bar on the insertion edge
                                 Rectangle {
@@ -1271,10 +1288,20 @@ export component MagneticTimeline inherits Rectangle {
                                     : (root.drag-target-index > root.drag-source-index && clip.index > root.drag-source-index && clip.index <= root.drag-target-index) ? -root.drag-slot-w
                                     : (root.drag-target-index < root.drag-source-index && clip.index >= root.drag-target-index && clip.index < root.drag-source-index) ? root.drag-slot-w
                                     : 0px;
+                                property <length> animated-shift-x: self.drag-shift-x;
+                                // Clamp rendered block to the visible viewport (+16px margin for offscreen rounded
+                                // borders/trim handles) so long clips never exceed GPU max texture/FBO width.
+                                property <length> raw-x: root.content-w * clip.start-fraction + self.animated-shift-x;
+                                property <length> raw-w: Math.max(6px, root.content-w * clip.width-fraction - 2px);
+                                property <length> vis-start: Math.max(self.raw-x, root.effective-scroll-x - 16px);
+                                property <length> vis-end: Math.min(self.raw-x + self.raw-w, root.effective-scroll-x + root.lane-viewport-w + 16px);
 
-                                x: root.content-w * clip.start-fraction + self.drag-shift-x;
+                                animate animated-shift-x { duration: 150ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
+
+                                visible: self.vis-end > self.vis-start;
+                                x: self.vis-start - root.effective-scroll-x;
                                 y: 3px;
-                                width: Math.max(6px, root.content-w * clip.width-fraction - 2px);
+                                width: Math.max(0px, self.vis-end - self.vis-start);
                                 height: parent.height - 6px;
                                 border-radius: Theme.radius-sm;
                                 opacity: self.is-drag-source ? 0.0 : (root.base-track-visible ? 1.0 : 0.35);
@@ -1282,8 +1309,6 @@ export component MagneticTimeline inherits Rectangle {
                                 border-width: clip.selected ? 2px : Theme.border-width;
                                 border-color: clip.selected ? Theme.timeline-focus : (root.base-track-locked ? Theme.standby : Theme.border-strong);
                                 clip: true;
-
-                                animate x { duration: 150ms; easing: cubic-bezier(0.22, 1.0, 0.36, 1.0); }
 
                                 VerticalLayout {
                                     spacing: 0px;
@@ -1294,8 +1319,8 @@ export component MagneticTimeline inherits Rectangle {
                                         background: clip.selected ? Theme.timeline-focus : Theme.surface-active;
 
                                         HorizontalLayout {
-                                            padding-left: 8px;
-                                            padding-right: 8px;
+                                            padding-left: Math.min(24px, Math.max(8px, 8px - clip-block.x));
+                                            padding-right: Math.min(24px, Math.max(8px, (clip-block.x + clip-block.width) - root.lane-viewport-w + 8px));
                                             spacing: 6px;
                                             alignment: space-between;
 
@@ -1345,8 +1370,10 @@ export component MagneticTimeline inherits Rectangle {
                                             width: 100%;
                                             height: 100%;
                                             item: clip;
-                                            visible-from: root.effective-scroll-x - clip-block.x;
-                                            visible-to: root.effective-scroll-x - clip-block.x + root.lane-viewport-w;
+                                            full-width: clip-block.raw-w;
+                                            offset-x: clip-block.vis-start - clip-block.raw-x;
+                                            visible-from: root.effective-scroll-x - clip-block.raw-x;
+                                            visible-to: root.effective-scroll-x - clip-block.raw-x + root.lane-viewport-w;
                                         }
 
                                         if !clip.has-thumbnail : Text {
@@ -1378,6 +1405,20 @@ export component MagneticTimeline inherits Rectangle {
                                             width: parent.width;
                                             height: parent.height - 1px;
                                             source: clip.waveform;
+                                            source-clip-x: Math.clamp(
+                                                Math.floor(((clip-block.vis-start - clip-block.raw-x) / Math.max(1px, clip-block.raw-w)) * clip.waveform.width),
+                                                0,
+                                                Math.max(0, clip.waveform.width - 1)
+                                            );
+                                            source-clip-y: 0;
+                                            source-clip-width: Math.max(
+                                                1,
+                                                Math.min(
+                                                    clip.waveform.width - self.source-clip-x,
+                                                    Math.ceil((clip-block.width / Math.max(1px, clip-block.raw-w)) * clip.waveform.width)
+                                                )
+                                            );
+                                            source-clip-height: clip.waveform.height;
                                             image-fit: fill;
                                         }
                                     }
@@ -1401,10 +1442,10 @@ export component MagneticTimeline inherits Rectangle {
                                     }
                                     pointer-event(ev) => {
                                         if (ev.kind == PointerEventKind.move || ev.kind == PointerEventKind.down) {
-                                            root.update-hover(clip-block.x - root.effective-scroll-x + 8px + self.mouse-x);
+                                            root.update-hover(clip-block.x + 8px + self.mouse-x);
                                         }
                                         if (ev.kind == PointerEventKind.down) {
-                                            root.seek-at-view-x(clip-block.x - root.effective-scroll-x + 8px + self.mouse-x);
+                                            root.seek-at-view-x(clip-block.x + 8px + self.mouse-x);
                                         }
                                         if (root.base-track-locked) {
                                             return;
@@ -1426,8 +1467,10 @@ export component MagneticTimeline inherits Rectangle {
                                             root.drag-grab-y = self.mouse-y;
                                             root.drag-origin-x = root.content-w * clip.start-fraction;
                                             root.drag-slot-w = root.content-w * clip.width-fraction;
-                                            root.drag-clip-w = clip-block.width;
-                                            root.drag-float-x = root.header-w + root.drag-origin-x - root.effective-scroll-x;
+                                            root.drag-clip-w = Math.min(clip-block.width, root.lane-viewport-w);
+                                            root.drag-clip-full-w = clip-block.raw-w;
+                                            root.drag-clip-offset-x = clip-block.vis-start - clip-block.raw-x;
+                                            root.drag-float-x = root.header-w + clip-block.x;
                                             root.drag-float-y = root.base-clip-y;
                                             root.drag-clip-label = clip.label;
                                             root.drag-clip-duration = clip.duration-label;
@@ -1442,19 +1485,19 @@ export component MagneticTimeline inherits Rectangle {
                                                 }
                                             }
                                             if (root.drag-active) {
-                                                root.drag-float-x = root.header-w + root.drag-origin-x - root.effective-scroll-x + (self.mouse-x - root.drag-grab-x);
+                                                root.drag-float-x = root.header-w + clip-block.x + (self.mouse-x - root.drag-grab-x);
                                                 root.drag-float-y = root.base-clip-y + (self.mouse-y - root.drag-grab-y);
                                                 if (root.content-w > 1px) {
                                                     root.drag-target-index = root.resolve-drop-index(
                                                         root.drag-source-index,
-                                                        Math.clamp((root.drag-origin-x + 8px + self.mouse-x) / root.content-w, 0.0, 1.0)
+                                                        Math.clamp((root.effective-scroll-x + clip-block.x + 8px + self.mouse-x) / root.content-w, 0.0, 1.0)
                                                     );
                                                 }
                                             }
                                         } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
                                             root.drag-pending = false;
                                             if (root.drag-active) {
-                                                root.drag-drop-x = root.header-w + root.drop-slot-x - root.effective-scroll-x;
+                                                root.drag-drop-x = root.header-w + Math.max(root.drop-slot-x, root.effective-scroll-x - 16px) - root.effective-scroll-x;
                                                 root.drag-drop-y = root.base-clip-y;
                                                 root.drag-active = false;
                                                 root.drag-dropping = true;
@@ -1503,7 +1546,7 @@ export component MagneticTimeline inherits Rectangle {
                                         }
                                         pointer-event(ev) => {
                                             if (ev.kind == PointerEventKind.move || ev.kind == PointerEventKind.down) {
-                                                root.update-hover(clip-block.x - root.effective-scroll-x + self.mouse-x);
+                                                root.update-hover(clip-block.x + self.mouse-x);
                                             }
                                             if (root.base-track-locked) {
                                                 return;
@@ -1551,7 +1594,7 @@ export component MagneticTimeline inherits Rectangle {
                                         }
                                         pointer-event(ev) => {
                                             if (ev.kind == PointerEventKind.move || ev.kind == PointerEventKind.down) {
-                                                root.update-hover(clip-block.x - root.effective-scroll-x + (clip-block.width - 8px) + self.mouse-x);
+                                                root.update-hover(clip-block.x + (clip-block.width - 8px) + self.mouse-x);
                                             }
                                             if (root.base-track-locked) {
                                                 return;
@@ -1652,17 +1695,22 @@ export component MagneticTimeline inherits Rectangle {
                             }
 
                             Rectangle {
-                                x: -root.effective-scroll-x;
+                                x: 0px;
                                 y: 0px;
-                                width: root.content-w;
+                                width: parent.width;
                                 height: parent.height;
 
                                 for audio in root.audio-clips : audio-block := Rectangle {
                                     property <length> grab-offset-x: 0px;
+                                    property <length> raw-x: root.content-w * audio.start-fraction;
+                                    property <length> raw-w: Math.max(24px, root.content-w * audio.width-fraction);
+                                    property <length> vis-start: Math.max(self.raw-x, root.effective-scroll-x - 16px);
+                                    property <length> vis-end: Math.min(self.raw-x + self.raw-w, root.effective-scroll-x + root.lane-viewport-w + 16px);
 
-                                    x: root.content-w * audio.start-fraction;
+                                    visible: self.vis-end > self.vis-start;
+                                    x: self.vis-start - root.effective-scroll-x;
                                     y: 3px;
-                                    width: Math.max(24px, root.content-w * audio.width-fraction);
+                                    width: Math.max(0px, self.vis-end - self.vis-start);
                                     height: parent.height - 6px;
                                     border-radius: Theme.radius-sm;
                                     background: audio.selected
@@ -1685,8 +1733,8 @@ export component MagneticTimeline inherits Rectangle {
                                                 : (audio.muted ? Theme.rec-soft : Theme.surface-active);
 
                                             HorizontalLayout {
-                                                padding-left: 8px;
-                                                padding-right: 8px;
+                                                padding-left: Math.min(24px, Math.max(8px, 8px - audio-block.x));
+                                                padding-right: Math.min(24px, Math.max(8px, (audio-block.x + audio-block.width) - root.lane-viewport-w + 8px));
                                                 spacing: 6px;
                                                 alignment: space-between;
 
@@ -1755,6 +1803,20 @@ export component MagneticTimeline inherits Rectangle {
                                                 width: 100%;
                                                 height: 100%;
                                                 source: audio.waveform;
+                                                source-clip-x: Math.clamp(
+                                                    Math.floor(((audio-block.vis-start - audio-block.raw-x) / Math.max(1px, audio-block.raw-w)) * audio.waveform.width),
+                                                    0,
+                                                    Math.max(0, audio.waveform.width - 1)
+                                                );
+                                                source-clip-y: 0;
+                                                source-clip-width: Math.max(
+                                                    1,
+                                                    Math.min(
+                                                        audio.waveform.width - self.source-clip-x,
+                                                        Math.ceil((audio-block.width / Math.max(1px, audio-block.raw-w)) * audio.waveform.width)
+                                                    )
+                                                );
+                                                source-clip-height: audio.waveform.height;
                                                 image-fit: fill;
                                             }
                                         }
@@ -1777,23 +1839,23 @@ export component MagneticTimeline inherits Rectangle {
                                         }
                                         pointer-event(ev) => {
                                             if (ev.kind == PointerEventKind.move || ev.kind == PointerEventKind.down) {
-                                                root.update-hover(audio-block.x - root.effective-scroll-x + 7px + self.mouse-x);
+                                                root.update-hover(audio-block.x + 7px + self.mouse-x);
                                             }
                                             if (ev.kind == PointerEventKind.down) {
-                                                root.seek-at-view-x(audio-block.x - root.effective-scroll-x + 7px + self.mouse-x);
+                                                root.seek-at-view-x(audio-block.x + 7px + self.mouse-x);
                                             }
                                             if (root.audio-track-locked) {
                                                 return;
                                             }
                                             if (ev.kind == PointerEventKind.down) {
-                                                audio-block.grab-offset-x = self.mouse-x + 7px;
+                                                audio-block.grab-offset-x = (audio-block.x + 7px + self.mouse-x + root.effective-scroll-x) - audio-block.raw-x;
                                                 root.begin-edit-gesture();
                                                 root.audio-clip-clicked(audio.index);
                                             } else if (ev.kind == PointerEventKind.move && self.pressed) {
                                                 if (root.content-w > 1px) {
                                                     root.audio-clip-moved(
                                                         audio.index,
-                                                        Math.clamp((audio-block.x + 7px + self.mouse-x - audio-block.grab-offset-x) / root.content-w, 0.0, 1.0)
+                                                        Math.clamp(((audio-block.x + 7px + self.mouse-x + root.effective-scroll-x) - audio-block.grab-offset-x) / root.content-w, 0.0, 1.0)
                                                     );
                                                 }
                                             } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
@@ -2343,8 +2405,10 @@ export component MagneticTimeline inherits Rectangle {
                         width: 100%;
                         height: 100%;
                         item: root.drag-clip;
-                        visible-from: -floating-clip.x;
-                        visible-to: root.width - floating-clip.x;
+                        full-width: root.drag-clip-full-w;
+                        offset-x: root.drag-clip-offset-x;
+                        visible-from: root.drag-clip-offset-x;
+                        visible-to: root.drag-clip-offset-x + floating-clip.width;
                     }
 
                     if !root.drag-clip-has-thumb : Text {
