@@ -16,6 +16,29 @@ pub enum AutoEditMode {
     /// Removes idle/low-change sections and speeds up active painting moments into a timelapse.
     #[default]
     Timelapse,
+    /// Smooth continuous speed-up (speed drawing / speed painting) with longer bridged segments,
+    /// gentler transitions, and fluid playback speeds instead of stop-motion jump cuts.
+    SpeedDrawing,
+}
+
+impl AutoEditMode {
+    /// Converts a UI selector index (`0 = Timelapse`, `1 = SpeedDrawing`) into an editing mode.
+    #[must_use]
+    pub const fn from_index(index: i32) -> Self {
+        match index {
+            1 => Self::SpeedDrawing,
+            _ => Self::Timelapse,
+        }
+    }
+
+    /// Returns the UI selector index for this editing mode.
+    #[must_use]
+    pub const fn as_index(self) -> i32 {
+        match self {
+            Self::Timelapse => 0,
+            Self::SpeedDrawing => 1,
+        }
+    }
 }
 
 /// Cutting aggressiveness for removing idle or low-change painting sections.
@@ -191,6 +214,8 @@ impl AutoEditSegment {
 /// Complete non-destructive edit plan ready to be applied atomically to a [`crate::Timeline`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct AutoEditPlan {
+    /// Automatic editing mode used to build this plan (`Timelapse` or `SpeedDrawing`).
+    pub mode: AutoEditMode,
     /// Chronologically ordered active segments to place in the magnetic track.
     pub segments: Vec<AutoEditSegment>,
     /// Final speed applied to every generated segment (may adapt if active video < target duration).
@@ -246,6 +271,15 @@ mod tests {
         assert_eq!(cfg.sensitivity, AutoEditSensitivity::Balanced);
         assert!(cfg.mute_original_audio);
         assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn mode_index_roundtrips_for_timelapse_and_speed_drawing() {
+        assert_eq!(AutoEditMode::from_index(0), AutoEditMode::Timelapse);
+        assert_eq!(AutoEditMode::from_index(1), AutoEditMode::SpeedDrawing);
+        assert_eq!(AutoEditMode::from_index(99), AutoEditMode::Timelapse);
+        assert_eq!(AutoEditMode::Timelapse.as_index(), 0);
+        assert_eq!(AutoEditMode::SpeedDrawing.as_index(), 1);
     }
 
     #[test]

@@ -541,7 +541,7 @@ fn two_point_split_selects_middle_segment_for_video_audio_and_overlay() {
 
 #[test]
 fn apply_auto_edit_plan_updates_magnetic_track_with_single_undo() {
-    use nitiscut_domain::{AutoEditPlan, AutoEditSegment};
+    use nitiscut_domain::{AutoEditMode, AutoEditPlan, AutoEditSegment};
 
     let mut editor = EditorSession::default();
     editor.append_video_clip(make_clip(120_000));
@@ -550,6 +550,7 @@ fn apply_auto_edit_plan_updates_magnetic_track_with_single_undo() {
 
     let speed = PlaybackSpeed::new(16.0).unwrap();
     let plan = AutoEditPlan {
+        mode: AutoEditMode::Timelapse,
         segments: vec![
             AutoEditSegment {
                 source_clip_index: 0,
