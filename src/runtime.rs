@@ -25,7 +25,9 @@ use nitiscut_media_io::{
     FfmpegExporter, FfmpegMotionScanner, FfmpegRecorder, DEFAULT_SCAN_FPS,
 };
 use nitiscut_motion::{build_auto_edit_plan, MotionDetector};
-use nitiscut_ui::export_vm::{ExportCommand, ExportViewModel};
+use nitiscut_ui::export_vm::{
+    classify_dropped_media_path, DroppedMediaKind, ExportCommand, ExportViewModel,
+};
 use nitiscut_ui::record_vm::{RecordCommand, RecordViewModel};
 use nitiscut_ui::{
     register_audio_waveform, register_clip_filmstrip, register_pip_frame, sync_editor_ui,
@@ -3999,6 +4001,161 @@ fn run_project_export_and_voiceover_worker(
                         initial_frame,
                     });
                 }
+            }
+            Ok(ExportCommand::ImportDroppedFiles { paths }) => {
+                let mut video_paths: Vec<PathBuf> = Vec::new();
+                let mut image_paths: Vec<PathBuf> = Vec::new();
+                let mut audio_paths: Vec<PathBuf> = Vec::new();
+
+                for path in paths {
+                    if !path.is_file() {
+                        continue;
+                    }
+                    match classify_dropped_media_path(&path) {
+                        Some(DroppedMediaKind::Video) => video_paths.push(path),
+                        Some(DroppedMediaKind::Image) => image_paths.push(path),
+                        Some(DroppedMediaKind::Audio) => audio_paths.push(path),
+                        None => {}
+                    }
+                }
+
+                if video_paths.is_empty() && image_paths.is_empty() && audio_paths.is_empty() {
+                    continue;
+                }
+
+                let gen_id = project_load_gen.load(Ordering::Acquire);
+                let current_gen = Arc::clone(&project_load_gen);
+                let stop_flag = Arc::clone(&stop);
+                let ui_tx_bg = ui_tx.clone();
+                let weak_ui = weak.clone();
+
+                let _ = thread::Builder::new()
+                    .name("nitiscut-drop-import-worker".to_owned())
+                    .spawn(move || {
+                        // 1. Images -> upper overlay layers
+                        for path in image_paths {
+                            if stop_flag.load(Ordering::Relaxed)
+                                || current_gen.load(Ordering::Acquire) != gen_id
+                            {
+                                return;
+                            }
+                            let _ = ui_tx_bg
+                                .send(BackendUiEvent::ImageOverlayPicked { source_path: path });
+                        }
+
+                        // 2. Videos -> base magnetic track (with filmstrip & waveform extraction)
+                        if !video_paths.is_empty() {
+                            let first_path = video_paths.first().cloned();
+                            let mut clips: Vec<(
+                                PathBuf,
+                                u64,
+                                Option<SharedPixelBuffer<Rgb8Pixel>>,
+                            )> = Vec::with_capacity(video_paths.len());
+                            let mut missing_filmstrips: Vec<(PathBuf, u64)> = Vec::new();
+
+                            for path in video_paths {
+                                if stop_flag.load(Ordering::Relaxed)
+                                    || current_gen.load(Ordering::Acquire) != gen_id
+                                {
+                                    return;
+                                }
+                                let duration_ms = probe_video_duration_ms(&path).unwrap_or(10_000);
+                                let cached_strip = load_cached_clip_filmstrip(&path, duration_ms);
+                                if cached_strip.is_none() {
+                                    missing_filmstrips.push((path.clone(), duration_ms));
+                                }
+                                clips.push((path, duration_ms, cached_strip));
+                            }
+
+                            if !clips.is_empty()
+                                && !stop_flag.load(Ordering::Relaxed)
+                                && current_gen.load(Ordering::Acquire) == gen_id
+                                && ui_tx_bg
+                                    .send(BackendUiEvent::VideosImported { clips })
+                                    .is_ok()
+                            {
+                                if let Some(preview_path) = first_path {
+                                    let preview_gen = Arc::clone(&current_gen);
+                                    let preview_stop = Arc::clone(&stop_flag);
+                                    let weak_preview = weak_ui.clone();
+                                    let _ = thread::Builder::new()
+                                        .name("nitiscut-drop-preview".to_owned())
+                                        .spawn(move || {
+                                            if preview_stop.load(Ordering::Relaxed)
+                                                || preview_gen.load(Ordering::Acquire) != gen_id
+                                            {
+                                                return;
+                                            }
+                                            if let Some(buf) = extract_video_preview_frame_at(
+                                                &preview_path,
+                                                0,
+                                                EDITOR_PREVIEW_W,
+                                                EDITOR_PREVIEW_H,
+                                            ) {
+                                                if preview_stop.load(Ordering::Relaxed)
+                                                    || preview_gen.load(Ordering::Acquire) != gen_id
+                                                {
+                                                    return;
+                                                }
+                                                let _ = slint::invoke_from_event_loop(move || {
+                                                    if let Some(win) = weak_preview.upgrade() {
+                                                        win.set_editor_frame(Image::from_rgb8(buf));
+                                                        win.set_has_editor_frame(true);
+                                                        win.set_editor_past_video(false);
+                                                    }
+                                                });
+                                            }
+                                        });
+                                }
+
+                                let wf_paths: Vec<PathBuf> =
+                                    missing_filmstrips.iter().map(|(p, _)| p.clone()).collect();
+                                spawn_parallel_clip_filmstrips(
+                                    missing_filmstrips,
+                                    gen_id,
+                                    Arc::clone(&current_gen),
+                                    Arc::clone(&stop_flag),
+                                    ui_tx_bg.clone(),
+                                );
+                                spawn_audio_waveform_extraction(
+                                    wf_paths,
+                                    gen_id,
+                                    Arc::clone(&current_gen),
+                                    Arc::clone(&stop_flag),
+                                    ui_tx_bg.clone(),
+                                );
+                            }
+                        }
+
+                        // 3. Audio -> dedicated bottom audio track (with waveform extraction)
+                        if !audio_paths.is_empty() {
+                            let mut clips = Vec::with_capacity(audio_paths.len());
+                            for path in audio_paths {
+                                if stop_flag.load(Ordering::Relaxed)
+                                    || current_gen.load(Ordering::Acquire) != gen_id
+                                {
+                                    return;
+                                }
+                                let duration_ms = probe_video_duration_ms(&path).unwrap_or(10_000);
+                                clips.push((path, duration_ms.max(250)));
+                            }
+                            if !clips.is_empty()
+                                && !stop_flag.load(Ordering::Relaxed)
+                                && current_gen.load(Ordering::Acquire) == gen_id
+                            {
+                                let wf_paths: Vec<PathBuf> =
+                                    clips.iter().map(|(p, _)| p.clone()).collect();
+                                let _ = ui_tx_bg.send(BackendUiEvent::AudiosImported { clips });
+                                spawn_audio_waveform_extraction(
+                                    wf_paths,
+                                    gen_id,
+                                    current_gen,
+                                    stop_flag,
+                                    ui_tx_bg,
+                                );
+                            }
+                        }
+                    });
             }
             Ok(ExportCommand::PickExportPath { current_path }) => {
                 let weak_ui = weak.clone();

@@ -168,7 +168,6 @@ fn main() -> anyhow::Result<()> {
 
     let window = MainWindow::new().context("failed to instantiate Slint MainWindow")?;
     window.set_app_version(slint::SharedString::from(env!("CARGO_PKG_VERSION")));
-    wire_window_controls(&window);
 
     // Best-effort cleanup of stale installer files from previous updates (TASK-21)
     let _ = std::thread::Builder::new()
@@ -181,6 +180,7 @@ fn main() -> anyhow::Result<()> {
             .context("failed to start NitisCut media runtime")?;
     let (playback_cursor_ms, playback_cursor_dirty) = app_runtime.playback_cursor_handles();
 
+    wire_window_controls(&window, Some(export_cmd_tx.clone()));
     wire_record_controls(&window, Some(record_cmd_tx.clone()));
 
     let editor_session = Rc::new(RefCell::new(EditorSession::default()));
