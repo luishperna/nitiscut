@@ -43,7 +43,7 @@ pub fn probe_media_stream_info(path: &Path) -> Option<MediaStreamInfo> {
             "-show_entries",
             "stream=codec_type,codec_name,width,height,r_frame_rate",
             "-of",
-            "csv=p=0",
+            "default=noprint_wrappers=0",
         ])
         .arg(path)
         .output()
@@ -53,41 +53,84 @@ pub fn probe_media_stream_info(path: &Path) -> Option<MediaStreamInfo> {
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
+    parse_ffprobe_stream_info(&stdout)
+}
+
+/// Parses `ffprobe -show_entries stream=codec_type,codec_name,width,height,r_frame_rate -of default=noprint_wrappers=0` output.
+#[must_use]
+pub fn parse_ffprobe_stream_info(stdout: &str) -> Option<MediaStreamInfo> {
     let mut video_info: Option<(String, u32, u32, f64)> = None;
     let mut has_audio = false;
 
-    for line in stdout.lines() {
-        let parts: Vec<&str> = line.split(',').map(str::trim).collect();
-        // ffprobe csv order follows stream entry order: codec_name, codec_type, width, height, r_frame_rate
-        // However, depending on ffprobe version, codec_type may appear at index 0 or 1.
-        let is_audio = parts.contains(&"audio");
-        let is_video = parts.contains(&"video");
-        if is_audio {
-            has_audio = true;
+    let mut codec_type = String::new();
+    let mut codec_name = String::new();
+    let mut width: Option<u32> = None;
+    let mut height: Option<u32> = None;
+    let mut fps: Option<f64> = None;
+
+    let flush_stream = |codec_type: &str,
+                        codec_name: &str,
+                        width: Option<u32>,
+                        height: Option<u32>,
+                        fps: Option<f64>,
+                        video_info: &mut Option<(String, u32, u32, f64)>,
+                        has_audio: &mut bool| {
+        if codec_type == "audio" {
+            *has_audio = true;
+        } else if codec_type == "video" && video_info.is_none() {
+            if let (Some(w), Some(h), Some(rate)) = (width, height, fps) {
+                if w > 0 && h > 0 && rate > 0.0 && !codec_name.is_empty() {
+                    *video_info = Some((codec_name.to_ascii_lowercase(), w, h, rate));
+                }
+            }
+        }
+    };
+
+    for raw_line in stdout.lines() {
+        let line = raw_line.trim();
+        if line == "[STREAM]" {
+            codec_type.clear();
+            codec_name.clear();
+            width = None;
+            height = None;
+            fps = None;
             continue;
         }
-        if is_video && video_info.is_none() {
-            let codec_name = parts
-                .iter()
-                .find(|p| {
-                    **p != "video" && !p.is_empty() && p.parse::<u32>().is_err() && !p.contains('/')
-                })
-                .map(|s| s.to_ascii_lowercase())
-                .unwrap_or_default();
-            let dims: Vec<u32> = parts
-                .iter()
-                .filter_map(|p| p.parse::<u32>().ok())
-                .filter(|v| *v >= 64)
-                .collect();
-            let fps = parts
-                .iter()
-                .find_map(|p| parse_frame_rate(p))
-                .unwrap_or(0.0);
-            if dims.len() >= 2 && fps > 0.0 && !codec_name.is_empty() {
-                video_info = Some((codec_name, dims[0], dims[1], fps));
+        if line == "[/STREAM]" {
+            flush_stream(
+                &codec_type,
+                &codec_name,
+                width,
+                height,
+                fps,
+                &mut video_info,
+                &mut has_audio,
+            );
+            continue;
+        }
+        if let Some((key, val)) = line.split_once('=') {
+            let v = val.trim();
+            match key.trim() {
+                "codec_type" => codec_type = v.to_ascii_lowercase(),
+                "codec_name" => codec_name = v.to_ascii_lowercase(),
+                "width" => width = v.parse::<u32>().ok(),
+                "height" => height = v.parse::<u32>().ok(),
+                "r_frame_rate" => fps = parse_frame_rate(v),
+                _ => {}
             }
         }
     }
+
+    // Flush in case output ended without a trailing [/STREAM]
+    flush_stream(
+        &codec_type,
+        &codec_name,
+        width,
+        height,
+        fps,
+        &mut video_info,
+        &mut has_audio,
+    );
 
     let (codec_name, width, height, fps) = video_info?;
     Some(MediaStreamInfo {
@@ -600,6 +643,8 @@ fn build_filter_complex_plan(
                 "veryfast".to_owned(),
                 "-crf".to_owned(),
                 "23".to_owned(),
+                "-tag:v".to_owned(),
+                "hvc1".to_owned(),
             ]);
         }
     }
