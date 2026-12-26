@@ -6,11 +6,13 @@
 //! - AI Highlight Extraction (`FrameAnalyzer`)
 //! - Gesture Recognition via ONNX Runtime (`FrameAnalyzer`)
 
+use crate::auto_edit::MotionSample;
 use crate::error::DomainError;
 use crate::media::{AudioChunk, MotionState, VideoFrame};
 use crate::timeline::Timeline;
 use crate::value_objects::{CaptureProfile, ExportPreset};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 /// Port for video input devices (cameras via `nokhwa`, future screen capture PiP).
 pub trait VideoSource: Send {
@@ -125,4 +127,21 @@ pub trait VoiceoverRecorder: Send {
 
     /// Returns `true` if voiceover capture is currently active.
     fn is_recording(&self) -> bool;
+}
+
+/// Port for fast local offline scanning of video files into [`MotionSample`] series (TASK-22).
+pub trait MediaMotionScanner: Send + Sync {
+    /// Scans `[in_ms, out_ms)` of `source_path` at `sample_fps` and returns motion/change samples.
+    ///
+    /// Implementations must check `cancel` periodically and invoke `on_scanned_ms` with
+    /// processed milliseconds within the clip window to drive live progress/ETA telemetry.
+    fn scan_clip_motion(
+        &self,
+        source_path: &Path,
+        in_ms: u64,
+        out_ms: u64,
+        sample_fps: u32,
+        cancel: &AtomicBool,
+        on_scanned_ms: &mut dyn FnMut(u64),
+    ) -> Result<Vec<MotionSample>, DomainError>;
 }

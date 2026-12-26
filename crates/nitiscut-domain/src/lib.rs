@@ -3,6 +3,7 @@
 //! This crate has zero dependencies on UI frameworks (`slint`), capture hardware
 //! (`nokhwa`, `cpal`), async runtimes (`tokio`), image processing (`image`), or FFmpeg.
 
+pub mod auto_edit;
 pub mod error;
 pub mod events;
 pub mod media;
@@ -12,12 +13,17 @@ pub mod timeline;
 pub mod updater;
 pub mod value_objects;
 
+pub use auto_edit::{
+    AutoEditConfig, AutoEditMode, AutoEditPlan, AutoEditProgress, AutoEditSegment,
+    AutoEditSensitivity, AutoEditSummary, AutoEditTargetDuration, MotionSample, SourceClipWindow,
+    MAX_AUTO_EDIT_TARGET_SECS, MIN_AUTO_EDIT_TARGET_SECS,
+};
 pub use error::DomainError;
 pub use events::DomainEvent;
 pub use media::{AudioChunk, MotionState, PixelFormat, VideoFrame};
 pub use ports::{
-    AnalysisOutcome, AudioSource, ExportReport, FrameAnalyzer, MediaExporter, MediaRecorder,
-    RecordedVoiceover, VideoSource, VoiceoverRecorder,
+    AnalysisOutcome, AudioSource, ExportReport, FrameAnalyzer, MediaExporter, MediaMotionScanner,
+    MediaRecorder, RecordedVoiceover, VideoSource, VoiceoverRecorder,
 };
 pub use project::{sanitize_folder_name, ProjectSummary, ProjectWorkspace};
 pub use timeline::{

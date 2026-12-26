@@ -108,6 +108,17 @@ impl VideoClip {
 
     /// Creates a new validated `VideoClip`.
     pub fn new(source_path: PathBuf, in_ms: u64, out_ms: u64) -> Result<Self, DomainError> {
+        Self::new_trimmed(source_path, in_ms, out_ms, out_ms)
+    }
+
+    /// Creates a new validated `VideoClip` with an explicit underlying `source_duration_ms`
+    /// so edge-trim extensions stay bounded to the real source media length.
+    pub fn new_trimmed(
+        source_path: PathBuf,
+        in_ms: u64,
+        out_ms: u64,
+        source_duration_ms: u64,
+    ) -> Result<Self, DomainError> {
         if out_ms <= in_ms {
             return Err(DomainError::InvalidClipRange { in_ms, out_ms });
         }
@@ -116,7 +127,7 @@ impl VideoClip {
             source_path,
             in_ms,
             out_ms,
-            source_duration_ms: out_ms,
+            source_duration_ms: source_duration_ms.max(out_ms),
             speed: PlaybackSpeed::normal(),
             crop: CropFrame::identity(),
             volume: VolumeLevel::normal(),
@@ -343,6 +354,11 @@ impl MagneticTrack {
     #[must_use]
     pub fn len(&self) -> usize {
         self.clips.len()
+    }
+
+    /// Replaces all clips on the magnetic track atomically (preserving track visibility/lock).
+    pub fn replace_clips(&mut self, clips: Vec<VideoClip>) {
+        self.clips = clips;
     }
 
     /// Appends a clip to the end of the magnetic track (immediately contiguous).
