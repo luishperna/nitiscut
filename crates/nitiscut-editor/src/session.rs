@@ -4,9 +4,9 @@
 use crate::error::EditorError;
 use crate::selection::SelectionState;
 use nitiscut_domain::{
-    AspectRatio, AudioClip, AudioClipId, ClipId, CropFrame, DomainError, DomainEvent, LayerId,
-    OverlayContent, OverlayId, OverlayItem, OverlayPosition, PlaybackSpeed, TimecodeMs, Timeline,
-    VideoClip, VolumeLevel,
+    AspectRatio, AudioClip, AudioClipId, AutoEditPlan, AutoEditSummary, ClipId, CropFrame,
+    DomainError, DomainEvent, LayerId, OverlayContent, OverlayId, OverlayItem, OverlayPosition,
+    PlaybackSpeed, SourceClipWindow, TimecodeMs, Timeline, VideoClip, VolumeLevel,
 };
 use std::collections::HashSet;
 
@@ -1584,5 +1584,78 @@ impl EditorSession {
         self.selected_overlay = None;
         self.selected_audio_clip = Some(clip_id);
         Ok(true)
+    }
+
+    /// Captures a read-only snapshot of all base-track clips for offline auto-edit scanning.
+    #[must_use]
+    pub fn snapshot_source_windows(&self) -> Vec<SourceClipWindow> {
+        self.timeline
+            .base_track
+            .clips()
+            .iter()
+            .map(|clip| SourceClipWindow {
+                source_path: clip.source_path.clone(),
+                in_ms: clip.in_ms(),
+                out_ms: clip.out_ms(),
+                source_duration_ms: clip.source_duration_ms(),
+                crop: clip.crop,
+                volume: clip.volume,
+                muted: clip.muted,
+            })
+            .collect()
+    }
+
+    /// Applies an [`AutoEditPlan`] atomically to the base magnetic track as a single Undo step.
+    ///
+    /// Preserves each source clip's framing (`crop`), `volume`, and `source_duration_ms` so the
+    /// user can still trim edges or undo everything with `Ctrl+Z`.
+    pub fn apply_auto_edit_plan(
+        &mut self,
+        windows: &[SourceClipWindow],
+        plan: &AutoEditPlan,
+    ) -> Result<AutoEditSummary, EditorError> {
+        if self.timeline.base_track.locked {
+            return Err(EditorError::TrackLocked);
+        }
+        if plan.segments.is_empty() {
+            return Err(EditorError::Domain(DomainError::EmptyTimeline));
+        }
+
+        let mut new_clips = Vec::with_capacity(plan.segments.len());
+        for seg in &plan.segments {
+            let Some(src) = windows.get(seg.source_clip_index) else {
+                return Err(EditorError::Domain(DomainError::IndexOutOfBounds {
+                    index: seg.source_clip_index,
+                    len: windows.len(),
+                }));
+            };
+            let mut clip = VideoClip::new_trimmed(
+                src.source_path.clone(),
+                seg.in_ms,
+                seg.out_ms,
+                src.source_duration_ms,
+            )?;
+            clip.speed = plan.applied_speed;
+            clip.crop = src.crop;
+            clip.volume = src.volume;
+            clip.muted = plan.mute_audio || src.muted;
+            new_clips.push(clip);
+        }
+
+        self.push_undo_snapshot();
+        self.timeline.base_track.replace_clips(new_clips);
+        self.selection.clear();
+        self.selection_anchor = None;
+        self.selected_overlay = None;
+        self.selected_audio_clip = None;
+        self.playhead = TimecodeMs::ZERO;
+
+        let resulting_duration_ms = self.timeline.base_track.total_duration_ms();
+        Ok(AutoEditSummary {
+            original_duration_ms: plan.original_duration_ms,
+            resulting_duration_ms,
+            segment_count: self.timeline.base_track.clips().len(),
+            applied_speed: plan.applied_speed.value(),
+        })
     }
 }

@@ -538,3 +538,51 @@ fn two_point_split_selects_middle_segment_for_video_audio_and_overlay() {
     editor.remove_selected_overlay().unwrap();
     assert_eq!(editor.timeline().overlay_layers_bottom_to_top().len(), 2);
 }
+
+#[test]
+fn apply_auto_edit_plan_updates_magnetic_track_with_single_undo() {
+    use nitiscut_domain::{AutoEditPlan, AutoEditSegment};
+
+    let mut editor = EditorSession::default();
+    editor.append_video_clip(make_clip(120_000));
+    let windows = editor.snapshot_source_windows();
+    assert_eq!(windows.len(), 1);
+
+    let speed = PlaybackSpeed::new(16.0).unwrap();
+    let plan = AutoEditPlan {
+        segments: vec![
+            AutoEditSegment {
+                source_clip_index: 0,
+                in_ms: 10_000,
+                out_ms: 42_000,
+                activity_score: 0.12,
+            },
+            AutoEditSegment {
+                source_clip_index: 0,
+                in_ms: 70_000,
+                out_ms: 102_000,
+                activity_score: 0.14,
+            },
+        ],
+        applied_speed: speed,
+        mute_audio: true,
+        original_duration_ms: 120_000,
+        resulting_duration_ms: 4_000,
+    };
+
+    let summary = editor.apply_auto_edit_plan(&windows, &plan).unwrap();
+    assert_eq!(summary.segment_count, 2);
+    assert_eq!(summary.resulting_duration_ms, 4_000);
+    assert_eq!(editor.timeline().base_track.len(), 2);
+    assert!(editor.timeline().base_track.clips().iter().all(|c| c.muted));
+    assert_eq!(
+        editor.timeline().base_track.clips()[0].source_duration_ms(),
+        120_000
+    );
+
+    // Single Undo restores the entire original clip untouched
+    editor.undo().unwrap();
+    assert_eq!(editor.timeline().base_track.len(), 1);
+    assert_eq!(editor.timeline().total_duration_ms(), 120_000);
+    assert!(!editor.timeline().base_track.clips()[0].muted);
+}
