@@ -13,17 +13,18 @@ use nitiscut_capture::{
     list_audio_input_devices, list_camera_devices, CpalAudioSource, FrameFanOut, NokhwaVideoSource,
 };
 use nitiscut_domain::{
-    AspectRatio, AudioClip, AudioSource, CaptureProfile, ClipId, CropFrame, DomainEvent,
-    ExportPreset, FrameAnalyzer, MediaRecorder, MotionConfig, MotionState, OverlayContent,
-    OverlayItem, OverlayPosition, PixelFormat, ProjectSummary, ProjectWorkspace, TimecodeMs,
-    Timeline, VideoClip, VideoSource, VoiceoverRecorder,
+    AspectRatio, AudioClip, AudioSource, AutoEditPlan, CaptureProfile, ClipId, CropFrame,
+    DomainEvent, ExportPreset, FrameAnalyzer, MediaMotionScanner, MediaRecorder, MotionConfig,
+    MotionState, OverlayContent, OverlayItem, OverlayPosition, PixelFormat, ProjectSummary,
+    ProjectWorkspace, SourceClipWindow, TimecodeMs, Timeline, VideoClip, VideoSource,
+    VoiceoverRecorder,
 };
 use nitiscut_editor::EditorSession;
 use nitiscut_media_io::{
     ffmpeg_command, ffprobe_command, warm_up_hardware_encoder, CpalVoiceoverRecorder,
-    FfmpegExporter, FfmpegRecorder,
+    FfmpegExporter, FfmpegMotionScanner, FfmpegRecorder, DEFAULT_SCAN_FPS,
 };
-use nitiscut_motion::MotionDetector;
+use nitiscut_motion::{build_auto_edit_plan, MotionDetector};
 use nitiscut_ui::export_vm::{ExportCommand, ExportViewModel};
 use nitiscut_ui::record_vm::{RecordCommand, RecordViewModel};
 use nitiscut_ui::{
@@ -116,6 +117,11 @@ pub enum BackendUiEvent {
     },
     /// Background clip merge failed; re-enable merge button on the UI.
     ClipsMergeFailed,
+    /// Local automatic timelapse analysis completed and is ready to apply atomically (TASK-22).
+    AutoEditCompleted {
+        windows: Vec<SourceClipWindow>,
+        plan: AutoEditPlan,
+    },
     /// User picked an image file for an upper overlay layer (RF05, RF06).
     ImageOverlayPicked { source_path: PathBuf },
     /// User picked a secondary video file for a PiP overlay layer (RF05, RF06).
@@ -3179,6 +3185,7 @@ fn run_project_export_and_voiceover_worker(
     let thumb_gen = Arc::new(AtomicU64::new(0));
     let project_load_gen = Arc::new(AtomicU64::new(0));
     let export_cancel = Arc::new(AtomicBool::new(false));
+    let auto_edit_cancel = Arc::new(AtomicBool::new(false));
     let mut active_search_query = String::new();
     let mut active_sort_mode: i32 = 0; // 0 = Most recent, 1 = Name A-Z
     let mut active_project: Option<ProjectWorkspace> = None;
@@ -4025,6 +4032,169 @@ fn run_project_export_and_voiceover_worker(
             Ok(ExportCommand::CancelExport) => {
                 export_cancel.store(true, Ordering::Release);
             }
+            Ok(ExportCommand::CancelAutoEdit) => {
+                auto_edit_cancel.store(true, Ordering::Release);
+            }
+            Ok(ExportCommand::StartAutoEdit {
+                windows,
+                config,
+                original_duration_ms,
+            }) => {
+                auto_edit_cancel.store(false, Ordering::Release);
+                let cancel_flag = Arc::clone(&auto_edit_cancel);
+                let stop_flag = Arc::clone(&stop);
+                let weak_ui = weak.clone();
+                let ui_tx_auto = ui_tx.clone();
+
+                let _ = thread::Builder::new()
+                    .name("nitiscut-auto-edit".to_owned())
+                    .spawn(move || {
+                        let scanner = FfmpegMotionScanner::default();
+                        let total_clips = windows.len();
+                        let total_raw_ms: u64 = windows
+                            .iter()
+                            .map(SourceClipWindow::raw_duration_ms)
+                            .sum::<u64>()
+                            .max(1);
+                        let started_at = Instant::now();
+                        let mut scanned_before_ms: u64 = 0;
+                        let mut samples_per_clip = Vec::with_capacity(total_clips);
+                        let mut last_ui_push = Instant::now()
+                            .checked_sub(Duration::from_millis(500))
+                            .unwrap_or_else(Instant::now);
+
+                        for (idx, win_clip) in windows.iter().enumerate() {
+                            if cancel_flag.load(Ordering::Relaxed)
+                                || stop_flag.load(Ordering::Relaxed)
+                            {
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(win) = weak_ui.upgrade() {
+                                        win.set_is_auto_editing(false);
+                                        win.set_auto_edit_progress(0.0);
+                                    }
+                                });
+                                return;
+                            }
+
+                            let clip_num = idx + 1;
+                            let mut on_progress = |clip_scanned_ms: u64| {
+                                if stop_flag.load(Ordering::Relaxed) {
+                                    cancel_flag.store(true, Ordering::Release);
+                                    return;
+                                }
+                                let now = Instant::now();
+                                if now.duration_since(last_ui_push) < Duration::from_millis(120) {
+                                    return;
+                                }
+                                last_ui_push = now;
+
+                                let global_done = scanned_before_ms.saturating_add(clip_scanned_ms);
+                                // Reserve final 5% for temporal segmentation & stratified selection
+                                let frac = ((global_done as f64 / total_raw_ms as f64) * 0.95)
+                                    .clamp(0.0, 0.95)
+                                    as f32;
+                                let elapsed_secs = started_at.elapsed().as_secs_f64();
+                                let eta_label = if frac >= 0.04 && elapsed_secs >= 1.2 {
+                                    let est_total = elapsed_secs / f64::from(frac);
+                                    let rem = (est_total - elapsed_secs).max(1.0).round() as u64;
+                                    format_eta_remaining(rem)
+                                } else {
+                                    "Calculando tempo...".to_owned()
+                                };
+                                let stage =
+                                    format!("Analisando take {clip_num} de {total_clips}...");
+                                let w = weak_ui.clone();
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(win) = w.upgrade() {
+                                        win.set_auto_edit_progress(frac);
+                                        win.set_auto_edit_eta_label(SharedString::from(eta_label));
+                                        win.set_auto_edit_stage_label(SharedString::from(stage));
+                                    }
+                                });
+                            };
+
+                            match scanner.scan_clip_motion(
+                                &win_clip.source_path,
+                                win_clip.in_ms,
+                                win_clip.out_ms,
+                                DEFAULT_SCAN_FPS,
+                                &cancel_flag,
+                                &mut on_progress,
+                            ) {
+                                Ok(samples) => {
+                                    samples_per_clip.push(samples);
+                                    scanned_before_ms = scanned_before_ms
+                                        .saturating_add(win_clip.raw_duration_ms());
+                                }
+                                Err(err) => {
+                                    let was_cancelled = cancel_flag.load(Ordering::Relaxed)
+                                        || stop_flag.load(Ordering::Relaxed);
+                                    let msg = if was_cancelled {
+                                        String::new()
+                                    } else {
+                                        err.to_string()
+                                    };
+                                    let _ = slint::invoke_from_event_loop(move || {
+                                        if let Some(win) = weak_ui.upgrade() {
+                                            win.set_is_auto_editing(false);
+                                            win.set_auto_edit_progress(0.0);
+                                            win.set_auto_edit_error(SharedString::from(msg));
+                                        }
+                                    });
+                                    return;
+                                }
+                            }
+                        }
+
+                        if cancel_flag.load(Ordering::Relaxed) || stop_flag.load(Ordering::Relaxed)
+                        {
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(win) = weak_ui.upgrade() {
+                                    win.set_is_auto_editing(false);
+                                    win.set_auto_edit_progress(0.0);
+                                }
+                            });
+                            return;
+                        }
+
+                        {
+                            let w = weak_ui.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(win) = w.upgrade() {
+                                    win.set_auto_edit_progress(0.97);
+                                    win.set_auto_edit_eta_label(SharedString::from(
+                                        "Finalizando...",
+                                    ));
+                                    win.set_auto_edit_stage_label(SharedString::from(
+                                        "Aplicando cortes na timeline...",
+                                    ));
+                                }
+                            });
+                        }
+
+                        match build_auto_edit_plan(
+                            &windows,
+                            &samples_per_clip,
+                            &config,
+                            original_duration_ms,
+                        ) {
+                            Ok(plan) => {
+                                let _ = ui_tx_auto
+                                    .send(BackendUiEvent::AutoEditCompleted { windows, plan });
+                            }
+                            Err(err) => {
+                                let msg = err.to_string();
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(win) = weak_ui.upgrade() {
+                                        win.set_is_auto_editing(false);
+                                        win.set_auto_edit_progress(0.0);
+                                        win.set_auto_edit_error(SharedString::from(msg));
+                                    }
+                                });
+                            }
+                        }
+                    });
+            }
             Ok(ExportCommand::OpenExportFolder { output_path }) => {
                 let folder = output_path
                     .parent()
@@ -4445,6 +4615,35 @@ pub fn drain_backend_events(
             BackendUiEvent::ClipsMergeFailed => {
                 window.set_is_merging(false);
             }
+            BackendUiEvent::AutoEditCompleted { windows, plan } => {
+                window.set_is_auto_editing(false);
+                let mut ed = session.borrow_mut();
+                match ed.apply_auto_edit_plan(&windows, &plan) {
+                    Ok(summary) => {
+                        sync_editor_ui(window, &ed, &export_vm);
+                        let _ = export_tx.try_send(ExportCommand::SeekPreview {
+                            timeline: ed.timeline().clone(),
+                            position_ms: ed.playhead().as_u64(),
+                        });
+                        let label = format!(
+                            "{} → {} · {} trechos em {:.1}x",
+                            format_compact_duration(summary.original_duration_ms),
+                            format_compact_duration(summary.resulting_duration_ms),
+                            summary.segment_count,
+                            summary.applied_speed,
+                        );
+                        window.set_auto_edit_progress(1.0);
+                        window.set_auto_edit_summary_label(SharedString::from(label));
+                        window.set_auto_edit_error(SharedString::new());
+                        window.set_auto_edit_completed(true);
+                    }
+                    Err(err) => {
+                        window.set_auto_edit_progress(0.0);
+                        window.set_auto_edit_completed(false);
+                        window.set_auto_edit_error(SharedString::from(err.to_string()));
+                    }
+                }
+            }
             BackendUiEvent::ClipFilmstripReady { path, filmstrip } => {
                 register_clip_filmstrip(path.clone(), filmstrip);
                 let ed = session.borrow();
@@ -4516,5 +4715,29 @@ pub fn drain_backend_events(
                 }
             }
         }
+    }
+}
+
+fn format_eta_remaining(secs: u64) -> String {
+    if secs < 60 {
+        format!("Restam ~{secs}s")
+    } else {
+        let mins = secs / 60;
+        let rem = secs % 60;
+        format!("Restam ~{mins}m {rem:02}s")
+    }
+}
+
+fn format_compact_duration(ms: u64) -> String {
+    let total_secs = ms / 1000;
+    let hours = total_secs / 3600;
+    let mins = (total_secs % 3600) / 60;
+    let secs = total_secs % 60;
+    if hours > 0 {
+        format!("{hours}h {mins:02}m {secs:02}s")
+    } else if mins > 0 {
+        format!("{mins}m {secs:02}s")
+    } else {
+        format!("{secs}s")
     }
 }
