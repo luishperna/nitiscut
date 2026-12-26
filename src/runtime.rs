@@ -15,9 +15,9 @@ use nitiscut_capture::{
 use nitiscut_domain::{
     AspectRatio, AudioClip, AudioSource, AutoEditPlan, CaptureProfile, ClipId, CropFrame,
     DomainEvent, ExportPreset, FrameAnalyzer, MediaMotionScanner, MediaRecorder, MotionConfig,
-    MotionState, OverlayContent, OverlayItem, OverlayPosition, PixelFormat, ProjectSummary,
-    ProjectWorkspace, SourceClipWindow, TimecodeMs, Timeline, VideoClip, VideoSource,
-    VoiceoverRecorder,
+    MotionSample, MotionState, OverlayContent, OverlayItem, OverlayPosition, PixelFormat,
+    ProjectSummary, ProjectWorkspace, SourceClipWindow, TimecodeMs, Timeline, VideoClip,
+    VideoSource, VoiceoverRecorder,
 };
 use nitiscut_editor::EditorSession;
 use nitiscut_media_io::{
@@ -3186,6 +3186,7 @@ fn run_project_export_and_voiceover_worker(
     let project_load_gen = Arc::new(AtomicU64::new(0));
     let export_cancel = Arc::new(AtomicBool::new(false));
     let auto_edit_cancel = Arc::new(AtomicBool::new(false));
+    let motion_scan_cache: SharedMotionScanCache = Arc::new(Mutex::new(HashMap::new()));
     let mut active_search_query = String::new();
     let mut active_sort_mode: i32 = 0; // 0 = Most recent, 1 = Name A-Z
     let mut active_project: Option<ProjectWorkspace> = None;
@@ -4045,6 +4046,7 @@ fn run_project_export_and_voiceover_worker(
                 let stop_flag = Arc::clone(&stop);
                 let weak_ui = weak.clone();
                 let ui_tx_auto = ui_tx.clone();
+                let scan_cache = Arc::clone(&motion_scan_cache);
 
                 let _ = thread::Builder::new()
                     .name("nitiscut-auto-edit".to_owned())
@@ -4074,6 +4076,18 @@ fn run_project_export_and_voiceover_worker(
                                     }
                                 });
                                 return;
+                            }
+
+                            if let Some(cached) = lookup_cached_motion(
+                                &scan_cache,
+                                &win_clip.source_path,
+                                win_clip.in_ms,
+                                win_clip.out_ms,
+                            ) {
+                                samples_per_clip.push(cached);
+                                scanned_before_ms =
+                                    scanned_before_ms.saturating_add(win_clip.raw_duration_ms());
+                                continue;
                             }
 
                             let clip_num = idx + 1;
@@ -4122,6 +4136,13 @@ fn run_project_export_and_voiceover_worker(
                                 &mut on_progress,
                             ) {
                                 Ok(samples) => {
+                                    store_cached_motion(
+                                        &scan_cache,
+                                        &win_clip.source_path,
+                                        win_clip.in_ms,
+                                        win_clip.out_ms,
+                                        &samples,
+                                    );
                                     samples_per_clip.push(samples);
                                     scanned_before_ms = scanned_before_ms
                                         .saturating_add(win_clip.raw_duration_ms());
@@ -4739,5 +4760,97 @@ fn format_compact_duration(ms: u64) -> String {
         format!("{mins}m {secs:02}s")
     } else {
         format!("{secs}s")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct MotionCacheFileKey {
+    path: PathBuf,
+    size_bytes: u64,
+    modified_secs: u64,
+}
+
+#[derive(Debug, Clone)]
+struct CachedMotionEntry {
+    in_ms: u64,
+    out_ms: u64,
+    samples: Vec<MotionSample>,
+}
+
+type SharedMotionScanCache = Arc<Mutex<HashMap<MotionCacheFileKey, Vec<CachedMotionEntry>>>>;
+
+const MAX_CACHED_MOTION_FILES: usize = 32;
+
+fn build_motion_cache_key(path: &Path) -> Option<MotionCacheFileKey> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified_secs = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    Some(MotionCacheFileKey {
+        path: path.to_path_buf(),
+        size_bytes: meta.len(),
+        modified_secs,
+    })
+}
+
+fn lookup_cached_motion(
+    cache: &SharedMotionScanCache,
+    path: &Path,
+    in_ms: u64,
+    out_ms: u64,
+) -> Option<Vec<MotionSample>> {
+    let key = build_motion_cache_key(path)?;
+    let guard = cache.lock().ok()?;
+    let entries = guard.get(&key)?;
+    for entry in entries {
+        if entry.in_ms <= in_ms && entry.out_ms >= out_ms {
+            let sliced: Vec<MotionSample> = entry
+                .samples
+                .iter()
+                .copied()
+                .filter(|s| s.timestamp_ms >= in_ms && s.timestamp_ms <= out_ms)
+                .collect();
+            if !sliced.is_empty() {
+                return Some(sliced);
+            }
+        }
+    }
+    None
+}
+
+fn store_cached_motion(
+    cache: &SharedMotionScanCache,
+    path: &Path,
+    in_ms: u64,
+    out_ms: u64,
+    samples: &[MotionSample],
+) {
+    if samples.is_empty() {
+        return;
+    }
+    let Some(key) = build_motion_cache_key(path) else {
+        return;
+    };
+    let Ok(mut guard) = cache.lock() else {
+        return;
+    };
+    if guard.len() >= MAX_CACHED_MOTION_FILES && !guard.contains_key(&key) {
+        if let Some(first_key) = guard.keys().next().cloned() {
+            guard.remove(&first_key);
+        }
+    }
+    let entries = guard.entry(key).or_default();
+    if !entries
+        .iter()
+        .any(|e| e.in_ms <= in_ms && e.out_ms >= out_ms)
+    {
+        entries.push(CachedMotionEntry {
+            in_ms,
+            out_ms,
+            samples: samples.to_vec(),
+        });
     }
 }
