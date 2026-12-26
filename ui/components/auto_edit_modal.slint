@@ -2,7 +2,7 @@
 // License: GPL-3.0-only
 
 import { Theme } from "../theme.slint";
-import { StringSelectDropdown } from "select_dropdown.slint";
+import { SelectDropdown, StringSelectDropdown } from "select_dropdown.slint";
 
 export component AutoEditModal inherits Rectangle {
     in property <bool> open: false;
@@ -15,29 +15,64 @@ export component AutoEditModal inherits Rectangle {
     in property <string> error-message: "";
 
     // User configuration state
-    in-out property <int> mode-index: 0;
-    in-out property <int> speed-index: 3; // 0=4x, 1=8x, 2=12x, 3=16x
-    in-out property <int> duration-index: 0; // 0=Auto, 1=30s, 2=60s, 3=90s, 4=120s
+    in-out property <int> mode-index: 0; // 0=Timelapse, 1=Speed Drawing
+    in-out property <float> speed-value: 16.0; // 1.0x .. 16.0x (default 16x Timelapse, 4x Speed Drawing)
+    in-out property <int> duration-secs: 0; // 0=Automática, 5..=600 seconds
     in-out property <int> sensitivity-index: 1; // 0=Suave, 1=Equilibrado, 2=Agressivo
     in-out property <bool> mute-original-audio: true;
 
     callback close-requested();
-    callback start-auto-edit(float, int, int, bool);
+    callback start-auto-edit(int, float, int, int, bool);
     callback cancel-auto-edit();
 
-    function resolved-speed() -> float {
-        if (root.speed-index == 0) { return 4.0; }
-        if (root.speed-index == 1) { return 8.0; }
-        if (root.speed-index == 2) { return 12.0; }
-        return 16.0;
+    pure function format-speed(v: float) -> string {
+        return (Math.round(v * 10.0) / 10.0) + "x";
     }
 
-    function resolved-duration-secs() -> int {
-        if (root.duration-index == 1) { return 30; }
-        if (root.duration-index == 2) { return 60; }
-        if (root.duration-index == 3) { return 90; }
-        if (root.duration-index == 4) { return 120; }
-        return 0;
+    pure function format-duration(secs: int) -> string {
+        if (secs <= 0) {
+            return "Automática";
+        }
+        if (secs < 60) {
+            return secs + "s";
+        }
+        if (secs - Math.floor(secs / 60) * 60 == 0) {
+            return Math.floor(secs / 60) + "m";
+        }
+        return Math.floor(secs / 60) + "m " + (secs - Math.floor(secs / 60) * 60) + "s";
+    }
+
+    pure function speed-preset-index() -> int {
+        if (root.mode-index == 1) {
+            if (Math.abs(root.speed-value - 2.0) < 0.05) { return 0; }
+            if (Math.abs(root.speed-value - 3.0) < 0.05) { return 1; }
+            if (Math.abs(root.speed-value - 4.0) < 0.05) { return 2; }
+            if (Math.abs(root.speed-value - 6.0) < 0.05) { return 3; }
+            if (Math.abs(root.speed-value - 8.0) < 0.05) { return 4; }
+            if (Math.abs(root.speed-value - 10.0) < 0.05) { return 5; }
+            if (Math.abs(root.speed-value - 12.0) < 0.05) { return 6; }
+            return -1;
+        }
+        if (Math.abs(root.speed-value - 4.0) < 0.05) { return 0; }
+        if (Math.abs(root.speed-value - 6.0) < 0.05) { return 1; }
+        if (Math.abs(root.speed-value - 8.0) < 0.05) { return 2; }
+        if (Math.abs(root.speed-value - 12.0) < 0.05) { return 3; }
+        if (Math.abs(root.speed-value - 16.0) < 0.05) { return 4; }
+        return -1;
+    }
+
+    pure function duration-preset-index() -> int {
+        if (root.duration-secs == 0) { return 0; }
+        if (root.duration-secs == 15) { return 1; }
+        if (root.duration-secs == 30) { return 2; }
+        if (root.duration-secs == 45) { return 3; }
+        if (root.duration-secs == 60) { return 4; }
+        if (root.duration-secs == 90) { return 5; }
+        if (root.duration-secs == 120) { return 6; }
+        if (root.duration-secs == 180) { return 7; }
+        if (root.duration-secs == 300) { return 8; }
+        if (root.duration-secs == 600) { return 9; }
+        return -1;
     }
 
     visible: root.open;
@@ -53,7 +88,7 @@ export component AutoEditModal inherits Rectangle {
     }
 
     Rectangle {
-        width: 400px;
+        width: 420px;
         height: card-layout.preferred-height;
         border-radius: Theme.radius-lg;
         background: Theme.surface-elevated;
@@ -135,7 +170,7 @@ export component AutoEditModal inherits Rectangle {
                     }
                 }
 
-                // Mode selector
+                // Mode selector (direct 1-click segmented tabs: Timelapse vs Speed Drawing)
                 VerticalLayout {
                     spacing: 5px;
                     Text {
@@ -146,47 +181,413 @@ export component AutoEditModal inherits Rectangle {
                         letter-spacing: 0.6px;
                     }
 
-                    StringSelectDropdown {
-                        options: ["Timelapse"];
-                        selected-index <=> root.mode-index;
+                    Rectangle {
+                        height: 34px;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.code-bg;
+                        border-width: Theme.border-width;
+                        border-color: Theme.border-subtle;
+
+                        HorizontalLayout {
+                            padding: 3px;
+                            spacing: 4px;
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                border-radius: Theme.radius-sm;
+                                background: root.mode-index == 0
+                                    ? Theme.surface-active
+                                    : (mode-tl-touch.has-hover ? Theme.surface-hover : transparent);
+                                border-width: root.mode-index == 0 ? Theme.border-width : 0px;
+                                border-color: Theme.timeline-focus;
+
+                                Text {
+                                    text: "Timelapse";
+                                    color: root.mode-index == 0 ? Theme.ink : Theme.ink-muted;
+                                    font-size: 11px;
+                                    font-weight: root.mode-index == 0 ? 700 : 500;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+
+                                mode-tl-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        if (root.mode-index != 0) {
+                                            root.mode-index = 0;
+                                            root.speed-value = 16.0;
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                border-radius: Theme.radius-sm;
+                                background: root.mode-index == 1
+                                    ? Theme.surface-active
+                                    : (mode-sd-touch.has-hover ? Theme.surface-hover : transparent);
+                                border-width: root.mode-index == 1 ? Theme.border-width : 0px;
+                                border-color: Theme.timeline-focus;
+
+                                Text {
+                                    text: "Speed Drawing";
+                                    color: root.mode-index == 1 ? Theme.ink : Theme.ink-muted;
+                                    font-size: 11px;
+                                    font-weight: root.mode-index == 1 ? 700 : 500;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+
+                                mode-sd-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        if (root.mode-index != 1) {
+                                            root.mode-index = 1;
+                                            root.speed-value = 4.0;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: root.mode-index == 1
+                            ? "Vídeo acelerado contínuo e fluido, sem parecer foto por foto."
+                            : "Compactação máxima com cortes rápidos estilo timelapse.";
+                        color: Theme.ink-subtle;
+                        font-size: 10px;
+                        wrap: word-wrap;
                     }
                 }
 
-                // Speed & Duration selectors side by side
-                HorizontalLayout {
-                    spacing: Theme.spacing-sm;
+                // Speed Card (dropdown presets + draggable slider + fine -/+ buttons)
+                Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface;
+                    border-width: Theme.border-width;
+                    border-color: Theme.border-subtle;
 
                     VerticalLayout {
-                        horizontal-stretch: 1;
-                        spacing: 5px;
-                        Text {
-                            text: "VELOCIDADE";
-                            color: Theme.ink-subtle;
-                            font-size: 10px;
-                            font-weight: 700;
-                            letter-spacing: 0.6px;
+                        padding: Theme.spacing-md;
+                        spacing: Theme.spacing-sm;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: "Velocidade";
+                                color: Theme.ink;
+                                font-size: 12px;
+                                font-weight: 600;
+                            }
+                            Text {
+                                text: root.format-speed(root.speed-value);
+                                color: Theme.timeline-focus;
+                                font-size: 11px;
+                                font-weight: 700;
+                            }
                         }
 
-                        StringSelectDropdown {
-                            options: ["4x", "8x", "12x", "16x"];
-                            selected-index <=> root.speed-index;
+                        SelectDropdown {
+                            options: root.mode-index == 1
+                                ? [
+                                    { label: "2.0x", detail: "Suave" },
+                                    { label: "3.0x", detail: "Natural" },
+                                    { label: "4.0x", detail: "Padrão" },
+                                    { label: "6.0x", detail: "Ágil" },
+                                    { label: "8.0x", detail: "Rápido" },
+                                    { label: "10.0x", detail: "Turbo" },
+                                    { label: "12.0x", detail: "Extremo" },
+                                ]
+                                : [
+                                    { label: "4.0x", detail: "4×" },
+                                    { label: "6.0x", detail: "6×" },
+                                    { label: "8.0x", detail: "8×" },
+                                    { label: "12.0x", detail: "12×" },
+                                    { label: "16.0x", detail: "Timelapse" },
+                                ];
+                            selected-index: root.speed-preset-index();
+                            current-label: root.format-speed(root.speed-value);
+                            selected(idx) => {
+                                if (root.mode-index == 1) {
+                                    if (idx == 0) { root.speed-value = 2.0; }
+                                    else if (idx == 1) { root.speed-value = 3.0; }
+                                    else if (idx == 2) { root.speed-value = 4.0; }
+                                    else if (idx == 3) { root.speed-value = 6.0; }
+                                    else if (idx == 4) { root.speed-value = 8.0; }
+                                    else if (idx == 5) { root.speed-value = 10.0; }
+                                    else if (idx == 6) { root.speed-value = 12.0; }
+                                } else {
+                                    if (idx == 0) { root.speed-value = 4.0; }
+                                    else if (idx == 1) { root.speed-value = 6.0; }
+                                    else if (idx == 2) { root.speed-value = 8.0; }
+                                    else if (idx == 3) { root.speed-value = 12.0; }
+                                    else if (idx == 4) { root.speed-value = 16.0; }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: Theme.spacing-xs;
+                            alignment: stretch;
+
+                            Rectangle {
+                                width: 24px;
+                                height: 24px;
+                                border-radius: Theme.radius-sm;
+                                background: ae-sp-dec.has-hover ? Theme.surface-hover : Theme.surface-active;
+                                border-width: Theme.border-width;
+                                border-color: Theme.border-strong;
+                                Image {
+                                    width: 12px;
+                                    height: 12px;
+                                    source: @image-url("../icons/minus.svg");
+                                    image-fit: contain;
+                                    colorize: Theme.ink;
+                                }
+                                ae-sp-dec := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.speed-value = max(1.0, round((root.speed-value - 0.5) * 2.0) / 2.0);
+                                    }
+                                }
+                            }
+
+                            ae-speed-track := Rectangle {
+                                horizontal-stretch: 1;
+                                height: 24px;
+                                border-radius: Theme.radius-sm;
+                                background: Theme.code-bg;
+                                border-width: Theme.border-width;
+                                border-color: ae-speed-ta.has-hover ? Theme.border-strong : Theme.border-subtle;
+                                clip: true;
+
+                                Rectangle {
+                                    x: 0px;
+                                    y: 0px;
+                                    height: parent.height;
+                                    width: parent.width * clamp((root.speed-value - 1.0) / 15.0, 0.0, 1.0);
+                                    background: Theme.timeline-focus;
+                                    opacity: 0.28;
+                                }
+
+                                Rectangle {
+                                    x: clamp(
+                                        parent.width * clamp((root.speed-value - 1.0) / 15.0, 0.0, 1.0) - 2px,
+                                        0px,
+                                        parent.width - 4px
+                                    );
+                                    y: 2px;
+                                    width: 4px;
+                                    height: parent.height - 4px;
+                                    border-radius: 2px;
+                                    background: Theme.timeline-focus;
+                                }
+
+                                ae-speed-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    pointer-event(ev) => {
+                                        if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
+                                            if (ae-speed-track.width > 1px) {
+                                                root.speed-value = clamp(
+                                                    round((1.0 + clamp(self.mouse-x / ae-speed-track.width, 0.0, 1.0) * 15.0) * 2.0) / 2.0,
+                                                    1.0,
+                                                    16.0
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                width: 24px;
+                                height: 24px;
+                                border-radius: Theme.radius-sm;
+                                background: ae-sp-inc.has-hover ? Theme.surface-hover : Theme.surface-active;
+                                border-width: Theme.border-width;
+                                border-color: Theme.border-strong;
+                                Image {
+                                    width: 12px;
+                                    height: 12px;
+                                    source: @image-url("../icons/plus.svg");
+                                    image-fit: contain;
+                                    colorize: Theme.ink;
+                                }
+                                ae-sp-inc := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.speed-value = min(16.0, round((root.speed-value + 0.5) * 2.0) / 2.0);
+                                    }
+                                }
+                            }
                         }
                     }
+                }
+
+                // Target Duration Card (dropdown presets + draggable slider + fine -/+ buttons)
+                Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface;
+                    border-width: Theme.border-width;
+                    border-color: Theme.border-subtle;
 
                     VerticalLayout {
-                        horizontal-stretch: 1;
-                        spacing: 5px;
-                        Text {
-                            text: "DURAÇÃO";
-                            color: Theme.ink-subtle;
-                            font-size: 10px;
-                            font-weight: 700;
-                            letter-spacing: 0.6px;
+                        padding: Theme.spacing-md;
+                        spacing: Theme.spacing-sm;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: "Duração";
+                                color: Theme.ink;
+                                font-size: 12px;
+                                font-weight: 600;
+                            }
+                            Text {
+                                text: root.format-duration(root.duration-secs);
+                                color: Theme.timeline-focus;
+                                font-size: 11px;
+                                font-weight: 700;
+                            }
                         }
 
-                        StringSelectDropdown {
-                            options: ["Automática", "30s", "60s", "90s", "120s"];
-                            selected-index <=> root.duration-index;
+                        SelectDropdown {
+                            options: [
+                                { label: "Automática", detail: "Sem limite" },
+                                { label: "15s", detail: "Stories" },
+                                { label: "30s", detail: "Reels / Shorts" },
+                                { label: "45s", detail: "Reels" },
+                                { label: "1m", detail: "Shorts / TikTok" },
+                                { label: "1m 30s", detail: "Reels longo" },
+                                { label: "2m", detail: "YouTube" },
+                                { label: "3m", detail: "YouTube" },
+                                { label: "5m", detail: "YouTube" },
+                                { label: "10m", detail: "YouTube longo" },
+                            ];
+                            selected-index: root.duration-preset-index();
+                            current-label: root.format-duration(root.duration-secs);
+                            selected(idx) => {
+                                if (idx == 0) { root.duration-secs = 0; }
+                                else if (idx == 1) { root.duration-secs = 15; }
+                                else if (idx == 2) { root.duration-secs = 30; }
+                                else if (idx == 3) { root.duration-secs = 45; }
+                                else if (idx == 4) { root.duration-secs = 60; }
+                                else if (idx == 5) { root.duration-secs = 90; }
+                                else if (idx == 6) { root.duration-secs = 120; }
+                                else if (idx == 7) { root.duration-secs = 180; }
+                                else if (idx == 8) { root.duration-secs = 300; }
+                                else if (idx == 9) { root.duration-secs = 600; }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: Theme.spacing-xs;
+                            alignment: stretch;
+
+                            Rectangle {
+                                width: 24px;
+                                height: 24px;
+                                border-radius: Theme.radius-sm;
+                                background: ae-dur-dec.has-hover ? Theme.surface-hover : Theme.surface-active;
+                                border-width: Theme.border-width;
+                                border-color: Theme.border-strong;
+                                Image {
+                                    width: 12px;
+                                    height: 12px;
+                                    source: @image-url("../icons/minus.svg");
+                                    image-fit: contain;
+                                    colorize: Theme.ink;
+                                }
+                                ae-dur-dec := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        if (root.duration-secs <= 5) {
+                                            root.duration-secs = 0;
+                                        } else if (root.duration-secs <= 120) {
+                                            root.duration-secs = max(5, root.duration-secs - 5);
+                                        } else {
+                                            root.duration-secs = max(120, root.duration-secs - 15);
+                                        }
+                                    }
+                                }
+                            }
+
+                            ae-dur-track := Rectangle {
+                                horizontal-stretch: 1;
+                                height: 24px;
+                                border-radius: Theme.radius-sm;
+                                background: Theme.code-bg;
+                                border-width: Theme.border-width;
+                                border-color: ae-dur-ta.has-hover ? Theme.border-strong : Theme.border-subtle;
+                                clip: true;
+
+                                Rectangle {
+                                    x: 0px;
+                                    y: 0px;
+                                    height: parent.height;
+                                    width: parent.width * clamp(root.duration-secs / 600.0, 0.0, 1.0);
+                                    background: Theme.timeline-focus;
+                                    opacity: 0.28;
+                                }
+
+                                Rectangle {
+                                    x: clamp(
+                                        parent.width * clamp(root.duration-secs / 600.0, 0.0, 1.0) - 2px,
+                                        0px,
+                                        parent.width - 4px
+                                    );
+                                    y: 2px;
+                                    width: 4px;
+                                    height: parent.height - 4px;
+                                    border-radius: 2px;
+                                    background: Theme.timeline-focus;
+                                }
+
+                                ae-dur-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    pointer-event(ev) => {
+                                        if (ev.kind == PointerEventKind.down || (ev.kind == PointerEventKind.move && self.pressed)) {
+                                            if (ae-dur-track.width > 1px) {
+                                                root.duration-secs = clamp(
+                                                    Math.round((clamp(self.mouse-x / ae-dur-track.width, 0.0, 1.0) * 600.0) / 5.0) * 5,
+                                                    0,
+                                                    600
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                width: 24px;
+                                height: 24px;
+                                border-radius: Theme.radius-sm;
+                                background: ae-dur-inc.has-hover ? Theme.surface-hover : Theme.surface-active;
+                                border-width: Theme.border-width;
+                                border-color: Theme.border-strong;
+                                Image {
+                                    width: 12px;
+                                    height: 12px;
+                                    source: @image-url("../icons/plus.svg");
+                                    image-fit: contain;
+                                    colorize: Theme.ink;
+                                }
+                                ae-dur-inc := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        if (root.duration-secs == 0) {
+                                            root.duration-secs = 15;
+                                        } else if (root.duration-secs < 120) {
+                                            root.duration-secs = min(120, root.duration-secs + 5);
+                                        } else {
+                                            root.duration-secs = min(600, root.duration-secs + 15);
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -323,8 +724,9 @@ export component AutoEditModal inherits Rectangle {
                             mouse-cursor: pointer;
                             clicked => {
                                 root.start-auto-edit(
-                                    root.resolved-speed(),
-                                    root.resolved-duration-secs(),
+                                    root.mode-index,
+                                    root.speed-value,
+                                    root.duration-secs,
                                     root.sensitivity-index,
                                     root.mute-original-audio,
                                 );
@@ -364,7 +766,7 @@ export component AutoEditModal inherits Rectangle {
                     }
 
                     Text {
-                        text: "Editando Timelapse...";
+                        text: root.mode-index == 1 ? "Editando Speed Drawing..." : "Editando Timelapse...";
                         color: Theme.ink;
                         font-size: 14px;
                         font-weight: 700;

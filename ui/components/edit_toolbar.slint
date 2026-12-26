@@ -72,7 +72,7 @@ export component EditToolbar inherits Rectangle {
                 alignment: center;
                 IconButton {
                     icon: @image-url("../icons/sparkles.svg");
-                    tooltip: "Edição Automática (Timelapse Inteligente)";
+                    tooltip: "Edição Automática (Timelapse / Speed Drawing)";
                     active: root.auto-edit-active;
                     enabled: root.has-clips && !root.is-recording;
                     clicked => { root.auto-edit-clicked(); }

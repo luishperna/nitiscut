@@ -2666,7 +2666,7 @@ pub fn wire_editor_and_export_controls(
         let session = Rc::clone(&session);
         let weak = window.as_weak();
         let tx = export_tx.clone();
-        window.on_start_auto_edit(move |speed, target_secs, sens_idx, mute_audio| {
+        window.on_start_auto_edit(move |mode_idx, speed, target_secs, sens_idx, mute_audio| {
             let (windows, original_duration_ms, base_locked) = {
                 let ed = session.borrow();
                 (
@@ -2693,9 +2693,14 @@ pub fn wire_editor_and_export_controls(
                 return;
             }
 
+            let mode = nitiscut_domain::AutoEditMode::from_index(mode_idx);
+            let default_speed = match mode {
+                nitiscut_domain::AutoEditMode::Timelapse => 16.0,
+                nitiscut_domain::AutoEditMode::SpeedDrawing => 4.0,
+            };
             let parsed_speed = match nitiscut_domain::PlaybackSpeed::new(speed) {
                 Ok(s) => s,
-                Err(_) => nitiscut_domain::PlaybackSpeed::new(16.0)
+                Err(_) => nitiscut_domain::PlaybackSpeed::new(default_speed)
                     .unwrap_or_else(|_| nitiscut_domain::PlaybackSpeed::normal()),
             };
             let target_duration = if target_secs <= 0 {
@@ -2704,7 +2709,7 @@ pub fn wire_editor_and_export_controls(
                 nitiscut_domain::AutoEditTargetDuration::FixedSeconds(target_secs as u32)
             };
             let config = nitiscut_domain::AutoEditConfig {
-                mode: nitiscut_domain::AutoEditMode::Timelapse,
+                mode,
                 speed: parsed_speed,
                 target_duration,
                 sensitivity: nitiscut_domain::AutoEditSensitivity::from_index(sens_idx),

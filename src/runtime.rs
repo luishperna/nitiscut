@@ -1655,10 +1655,10 @@ fn spawn_clip_video_decoder(
 
     let mut cmd = ffmpeg_command();
     cmd.args(["-v", "error", "-flags2", "fast"]);
-    if resolved.speed >= 6.0 {
+    if resolved.speed >= 12.0 {
         cmd.args(["-skip_frame", "nokey"]);
     } else if resolved.speed >= 2.0 {
-        cmd.args(["-skip_frame", "noref"]);
+        cmd.args(["-skip_frame", "bidir"]);
     }
     let mut child = cmd
         .args(["-ss", &seek_secs, "-i"])
@@ -4646,8 +4646,12 @@ pub fn drain_backend_events(
                             timeline: ed.timeline().clone(),
                             position_ms: ed.playhead().as_u64(),
                         });
+                        let mode_name = match plan.mode {
+                            nitiscut_domain::AutoEditMode::Timelapse => "Timelapse",
+                            nitiscut_domain::AutoEditMode::SpeedDrawing => "Speed Drawing",
+                        };
                         let label = format!(
-                            "{} → {} · {} trechos em {:.1}x",
+                            "{mode_name} · {} → {} · {} trechos em {:.1}x",
                             format_compact_duration(summary.original_duration_ms),
                             format_compact_duration(summary.resulting_duration_ms),
                             summary.segment_count,

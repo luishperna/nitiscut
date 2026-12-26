@@ -298,7 +298,7 @@ export component MainWindow inherits Window {
     callback confirm-export();
     callback cancel-export();
     callback open-export-folder();
-    callback start-auto-edit(float, int, int, bool);
+    callback start-auto-edit(int, float, int, int, bool);
     callback cancel-auto-edit();
 
     // Self-Updater Callbacks (TASK-21)
@@ -958,8 +958,8 @@ export component MainWindow inherits Window {
                 root.auto-edit-completed = false;
                 root.auto-edit-error = "";
             }
-            start-auto-edit(speed, target-secs, sens-idx, mute-audio) => {
-                root.start-auto-edit(speed, target-secs, sens-idx, mute-audio);
+            start-auto-edit(mode-idx, speed, target-secs, sens-idx, mute-audio) => {
+                root.start-auto-edit(mode-idx, speed, target-secs, sens-idx, mute-audio);
             }
             cancel-auto-edit => { root.cancel-auto-edit(); }
         }
