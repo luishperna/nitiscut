@@ -2571,66 +2571,58 @@ export component MagneticTimeline inherits Rectangle {
         }
     }
 
-    // External OS File Drag-and-Drop Overlay (shown when dragging supported media over the timeline)
+    // External OS File Drag-and-Drop Overlay (minimalist highlight over the timeline)
     if root.file-drop-active : Rectangle {
         x: 0px;
         y: 0px;
         width: parent.width;
         height: parent.height;
-        background: Theme.canvas;
-        opacity: 0.88;
-        border-width: 2px;
-        border-color: Theme.timeline-focus;
+        background: transparent;
 
+        // Subtle translucent veil so existing clips remain visible underneath
         Rectangle {
-            width: Math.min(parent.width - 32px, 420px);
-            height: 76px;
-            border-radius: Theme.radius-md;
+            width: 100%;
+            height: 100%;
+            background: Theme.canvas;
+            opacity: 0.45;
+            border-width: 1px;
+            border-color: Theme.timeline-focus;
+        }
+
+        // Compact single-line pill centered on the timeline
+        Rectangle {
+            width: drop-pill-row.preferred-width;
+            height: 34px;
+            border-radius: 17px;
             background: Theme.surface-elevated;
             border-width: 1px;
             border-color: Theme.timeline-focus;
 
-            HorizontalLayout {
+            drop-pill-row := HorizontalLayout {
                 padding-left: Theme.spacing-md;
                 padding-right: Theme.spacing-md;
-                spacing: Theme.spacing-md;
+                spacing: Theme.spacing-sm;
                 alignment: center;
 
-                Rectangle {
-                    width: 38px;
-                    height: 38px;
-                    border-radius: Theme.radius-md;
-                    background: Theme.accent-soft;
-                    border-width: 1px;
-                    border-color: Theme.timeline-focus;
-
+                VerticalLayout {
+                    alignment: center;
                     Image {
-                        width: 18px;
-                        height: 18px;
+                        width: 13px;
+                        height: 13px;
                         source: @image-url("../icons/upload.svg");
                         image-fit: contain;
                         colorize: Theme.timeline-focus;
                     }
                 }
 
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 3px;
-
-                    Text {
-                        text: "Solte na timeline para adicionar";
-                        color: Theme.ink;
-                        font-size: 13px;
-                        font-weight: 700;
-                    }
-
-                    Text {
-                        text: root.file-drop-hint != ""
-                            ? root.file-drop-hint
-                            : "Vídeos, imagens ou áudios suportados";
-                        color: Theme.ink-muted;
-                        font-size: 11px;
-                    }
+                Text {
+                    text: root.file-drop-hint != ""
+                        ? root.file-drop-hint
+                        : "Soltar na timeline";
+                    color: Theme.ink;
+                    font-size: 11px;
+                    font-weight: 600;
+                    vertical-alignment: center;
                 }
             }
         }
