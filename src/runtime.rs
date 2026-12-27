@@ -1640,7 +1640,9 @@ fn active_audio_clip_at(
 ) -> Option<(usize, PathBuf, u64, u64, f32)> {
     for (idx, audio) in timeline.audio_track.clips().iter().enumerate() {
         if !audio.muted && timeline_ms >= audio.start_ms && timeline_ms < audio.end_ms() {
-            let offset_ms = timeline_ms.saturating_sub(audio.start_ms);
+            let offset_ms = audio
+                .source_start_ms
+                .saturating_add(timeline_ms.saturating_sub(audio.start_ms));
             let remaining_ms = audio.end_ms().saturating_sub(timeline_ms);
             return Some((
                 idx,
@@ -5908,5 +5910,40 @@ fn clean_domain_error_message(err: &DomainError) -> String {
     match err {
         DomainError::PortFailure(msg) => msg.clone(),
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod runtime_audio_tests {
+    use super::active_audio_clip_at;
+    use nitiscut_domain::{AudioClip, Timeline};
+    use std::path::PathBuf;
+
+    #[test]
+    fn active_audio_clip_includes_source_start_ms_after_split_and_trim() {
+        let mut tl = Timeline::default();
+        let clip = AudioClip::new(PathBuf::from("music.mpeg"), 0, 30_000, false).unwrap();
+        let id = clip.id;
+        tl.audio_track.add_clip(clip);
+        let (_, right_id) = tl.audio_track.split_clip(id, 12_000).unwrap();
+
+        // Playback at 12.5s enters the second half -> must seek to 12.5s in source file (not 0.5s!)
+        let (idx, _, offset_ms, remaining_ms, _) = active_audio_clip_at(&tl, 12_500).unwrap();
+        assert_eq!(idx, 1);
+        assert_eq!(offset_ms, 12_500);
+        assert_eq!(remaining_ms, 17_500);
+
+        // Moving the second half to start at 2s on timeline still preserves its 12s source offset
+        if let Some(right) = tl.audio_track.clip_mut(right_id) {
+            right.start_ms = 2_000;
+        }
+        let (_, _, moved_offset_ms, _, _) = active_audio_clip_at(&tl, 2_500).unwrap();
+        // Clip 0 covers [0..12s) first, so remove clip 0 to test clip 1 at 2.5s
+        assert_eq!(moved_offset_ms, 2_500);
+        tl.audio_track.remove_clip(id).unwrap();
+        let (idx2, _, moved_offset_ms, rem2, _) = active_audio_clip_at(&tl, 2_500).unwrap();
+        assert_eq!(idx2, 0);
+        assert_eq!(moved_offset_ms, 12_500);
+        assert_eq!(rem2, 17_500);
     }
 }
