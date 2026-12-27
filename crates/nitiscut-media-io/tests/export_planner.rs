@@ -506,3 +506,81 @@ fn real_ffmpeg_export_matches_selected_resolution_fps_and_codec() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn skips_cpu_crop_and_scale_when_4k_clip_already_matches_preset_at_identity_zoom() {
+    use nitiscut_media_io::exporter::{build_export_plan_with_probes, MediaStreamInfo};
+    use std::collections::HashMap;
+
+    let src = PathBuf::from("miniature_4k60.mp4");
+    let mut timeline = Timeline::new();
+    let id = timeline
+        .base_track
+        .append_clip(VideoClip::new(src.clone(), 0, 10_000).unwrap());
+    let c = timeline.base_track.clip_mut(id).unwrap();
+    c.speed = PlaybackSpeed::new(16.0).unwrap();
+    c.muted = true;
+
+    let mut probes = HashMap::new();
+    probes.insert(
+        src,
+        Some(MediaStreamInfo {
+            width: 3840,
+            height: 2160,
+            fps: 60.0,
+            codec_name: "h264".to_owned(),
+            has_audio: true,
+        }),
+    );
+
+    let plan = build_export_plan_with_probes(
+        &timeline,
+        &ExportPreset::youtube_4k_60(),
+        Path::new("out_4k60.mp4"),
+        &[true],
+        &probes,
+    )
+    .unwrap();
+
+    assert_eq!(plan.strategy, ExportStrategy::FilterComplex);
+    let fc_idx = plan
+        .args
+        .iter()
+        .position(|a| a == "-filter_complex")
+        .expect("filter_complex flag");
+    let fc = &plan.args[fc_idx + 1];
+
+    assert!(fc.contains("setpts=(PTS-STARTPTS)/16.000,fps=60,setsar=1"));
+    assert!(
+        !fc.contains("crop="),
+        "must skip CPU crop when 4K source matches 4K preset at 1.0x zoom"
+    );
+    assert!(
+        !fc.contains("scale="),
+        "must skip CPU scale when 4K source matches 4K preset at 1.0x zoom"
+    );
+}
+
+#[test]
+fn audio_only_second_pass_stream_copies_video_without_reencoding() {
+    use nitiscut_media_io::exporter::build_audio_mix_stream_copy_plan;
+
+    let voice = AudioClip::new(PathBuf::from("voiceover.wav"), 1_000, 4_000, true).unwrap();
+    let plan = build_audio_mix_stream_copy_plan(
+        Path::new("merged_4k60.mp4"),
+        &[voice],
+        &ExportPreset::youtube_4k_60(),
+        Path::new("final_4k60.mp4"),
+    );
+
+    assert!(plan.args.windows(2).any(|w| w == ["-c:v", "copy"]));
+    assert!(plan.args.windows(2).any(|w| w == ["-c:a", "aac"]));
+    let fc_idx = plan
+        .args
+        .iter()
+        .position(|a| a == "-filter_complex")
+        .expect("filter_complex flag");
+    let fc = &plan.args[fc_idx + 1];
+    assert!(fc.contains("adelay=1000|1000"));
+    assert!(fc.contains("amix=inputs=2"));
+}

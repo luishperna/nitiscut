@@ -12,13 +12,13 @@ pub use binaries::{
 };
 pub use exporter::{build_export_plan, ExportPlan, ExportStrategy, FfmpegExporter};
 pub use motion_scanner::{
-    build_motion_scan_args, FfmpegMotionScanner, DEFAULT_SCAN_FPS, DEFAULT_SCAN_HEIGHT,
-    DEFAULT_SCAN_WIDTH,
+    build_motion_scan_args, recommended_scan_worker_count, FfmpegMotionScanner, DEFAULT_SCAN_FPS,
+    DEFAULT_SCAN_HEIGHT, DEFAULT_SCAN_WIDTH,
 };
 pub use recorder::{
-    build_recorder_args, detect_hardware_encoder, detect_hardware_hevc_encoder,
-    select_best_encoder, warm_up_hardware_encoder, FfmpegRecorder, HardwareEncoder,
-    HardwareHevcEncoder,
+    active_encoder_label, build_recorder_args, detect_hardware_encoder,
+    detect_hardware_hevc_encoder, select_best_encoder, warm_up_hardware_encoder, FfmpegRecorder,
+    HardwareEncoder, HardwareHevcEncoder,
 };
 pub use voiceover::{write_wav_pcm16, CpalVoiceoverRecorder};
 

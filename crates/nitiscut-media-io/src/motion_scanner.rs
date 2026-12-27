@@ -31,12 +31,14 @@ const ANCHOR_REFRESH_SAMPLES: usize = 4;
 const MIN_PARALLEL_CLIP_MS: u64 = 90_000;
 /// Minimum duration (ms) per parallel scan chunk.
 const MIN_CHUNK_MS: u64 = 45_000;
-/// Minimum clip duration (ms) to use ultra-fast keyframe-only scanning.
-const MIN_KEYFRAME_SCAN_MS: u64 = 120_000;
+/// Minimum clip duration (ms) to use ultra-fast keyframe-only scanning for a standalone clip.
+const MIN_KEYFRAME_SCAN_MS: u64 = 30_000;
+/// Minimum clip duration (ms) to attempt keyframe-only scanning inside a long multi-take batch.
+const MIN_BATCH_KEYFRAME_SCAN_MS: u64 = 8_000;
 /// Maximum average spacing (ms) between keyframes before falling back to dense `fps` scan.
 const MAX_KEYFRAME_GAP_MS: u64 = 6_000;
 /// Upper bound on concurrent FFmpeg scan workers to avoid I/O and CPU oversubscription.
-const MAX_SCAN_WORKERS: usize = 6;
+const MAX_SCAN_WORKERS: usize = 8;
 
 /// Fast local [`MediaMotionScanner`] backed by an `ffmpeg` raw grayscale pipe.
 #[derive(Debug, Clone, Copy)]
@@ -219,11 +221,17 @@ pub fn parse_showinfo_pts_ms(line: &str) -> Option<u64> {
     Some((secs.max(0.0) * 1000.0).round() as u64)
 }
 
-fn default_worker_count() -> usize {
+/// Recommended number of concurrent FFmpeg motion-scan workers for this CPU.
+#[must_use]
+pub fn recommended_scan_worker_count() -> usize {
     std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(4)
         .clamp(2, MAX_SCAN_WORKERS)
+}
+
+fn default_worker_count() -> usize {
+    recommended_scan_worker_count()
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -490,6 +498,41 @@ impl FfmpegMotionScanner {
 
         on_scanned_ms(duration_ms);
         Ok(Some(samples))
+    }
+
+    /// Scans a single clip as part of an externally parallelized multi-take batch
+    /// (avoids spawning nested chunk workers per clip while enabling keyframe-only fast scan
+    /// for takes `>= 8s` when `batch_is_long` is true).
+    #[allow(clippy::too_many_arguments)]
+    pub fn scan_clip_for_batch(
+        &self,
+        source_path: &Path,
+        in_ms: u64,
+        out_ms: u64,
+        sample_fps: u32,
+        batch_is_long: bool,
+        cancel: &AtomicBool,
+        on_scanned_ms: &mut dyn FnMut(u64),
+    ) -> Result<Vec<MotionSample>, DomainError> {
+        let duration_ms = out_ms.saturating_sub(in_ms);
+        if duration_ms == 0 {
+            return Ok(Vec::new());
+        }
+
+        let prefer_keyframes = duration_ms >= MIN_KEYFRAME_SCAN_MS
+            || (batch_is_long && duration_ms >= MIN_BATCH_KEYFRAME_SCAN_MS);
+
+        self.scan_single_chunk(
+            source_path,
+            ChunkScanSpec {
+                in_ms,
+                out_ms,
+                sample_fps,
+                prefer_keyframes,
+            },
+            cancel,
+            on_scanned_ms,
+        )
     }
 
     fn scan_single_chunk(

@@ -37,6 +37,23 @@ impl HardwareHevcEncoder {
         }
     }
 
+    /// Whether this backend uses dedicated GPU hardware acceleration.
+    #[must_use]
+    pub const fn is_hardware(self) -> bool {
+        !matches!(self, Self::SoftwareX265)
+    }
+
+    /// Human-readable accelerator label for UI status and diagnostics.
+    #[must_use]
+    pub const fn display_label(self) -> &'static str {
+        match self {
+            Self::Nvenc => "GPU · NVIDIA NVENC (HEVC)",
+            Self::QuickSync => "GPU · Intel QuickSync (HEVC)",
+            Self::Amf => "GPU · AMD AMF (HEVC)",
+            Self::SoftwareX265 => "CPU · libx265 (software)",
+        }
+    }
+
     /// High-throughput encoding arguments for fast HEVC MP4 export with universal `hvc1` tag.
     #[must_use]
     pub const fn export_preset_args(self) -> &'static [&'static str] {
@@ -82,6 +99,23 @@ impl HardwareEncoder {
             Self::QuickSync => "h264_qsv",
             Self::Amf => "h264_amf",
             Self::SoftwareX264 => "libx264",
+        }
+    }
+
+    /// Whether this backend uses dedicated GPU hardware acceleration.
+    #[must_use]
+    pub const fn is_hardware(self) -> bool {
+        !matches!(self, Self::SoftwareX264)
+    }
+
+    /// Human-readable accelerator label for UI status and diagnostics.
+    #[must_use]
+    pub const fn display_label(self) -> &'static str {
+        match self {
+            Self::Nvenc => "GPU · NVIDIA NVENC (H.264)",
+            Self::QuickSync => "GPU · Intel QuickSync (H.264)",
+            Self::Amf => "GPU · AMD AMF (H.264)",
+            Self::SoftwareX264 => "CPU · libx264 (software)",
         }
     }
 
@@ -143,7 +177,7 @@ pub fn detect_hardware_encoder(ffmpeg_binary: &Path) -> HardwareEncoder {
                     "-f",
                     "lavfi",
                     "-i",
-                    "color=c=black:s=256x256:d=0.05",
+                    "color=c=black:s=256x256:r=30:d=0.1",
                     "-pix_fmt",
                     "yuv420p",
                     "-c:v",
@@ -158,9 +192,18 @@ pub fn detect_hardware_encoder(ffmpeg_binary: &Path) -> HardwareEncoder {
                 .is_ok_and(|s| s.success());
 
             if ok {
+                tracing::info!(
+                    encoder = candidate.ffmpeg_name(),
+                    "detected H.264 hardware encoder"
+                );
                 return candidate;
             }
+            tracing::debug!(
+                encoder = candidate.ffmpeg_name(),
+                "H.264 hardware encoder unavailable"
+            );
         }
+        tracing::info!("falling back to software libx264 encoder");
         HardwareEncoder::SoftwareX264
     })
 }
@@ -182,7 +225,7 @@ pub fn detect_hardware_hevc_encoder(ffmpeg_binary: &Path) -> HardwareHevcEncoder
                     "-f",
                     "lavfi",
                     "-i",
-                    "color=c=black:s=256x256:d=0.05",
+                    "color=c=black:s=256x256:r=30:d=0.1",
                     "-pix_fmt",
                     "yuv420p",
                     "-c:v",
@@ -197,11 +240,34 @@ pub fn detect_hardware_hevc_encoder(ffmpeg_binary: &Path) -> HardwareHevcEncoder
                 .is_ok_and(|s| s.success());
 
             if ok {
+                tracing::info!(
+                    encoder = candidate.ffmpeg_name(),
+                    "detected HEVC hardware encoder"
+                );
                 return candidate;
             }
+            tracing::debug!(
+                encoder = candidate.ffmpeg_name(),
+                "HEVC hardware encoder unavailable"
+            );
         }
+        tracing::info!("falling back to software libx265 encoder");
         HardwareHevcEncoder::SoftwareX265
     })
+}
+
+/// Returns a human-readable label describing the active encoder for `codec`
+/// (uses the cached probe result if already warmed up, without blocking if not yet probed).
+#[must_use]
+pub fn active_encoder_label(codec: nitiscut_domain::VideoCodec) -> &'static str {
+    match codec {
+        nitiscut_domain::VideoCodec::H264 => DETECTED_ENCODER
+            .get()
+            .map_or("Detectando GPU...", |enc| enc.display_label()),
+        nitiscut_domain::VideoCodec::Hevc => DETECTED_HEVC_ENCODER
+            .get()
+            .map_or("Detectando GPU...", |enc| enc.display_label()),
+    }
 }
 
 /// Warms up hardware encoder detection on a background thread so the first recorded take

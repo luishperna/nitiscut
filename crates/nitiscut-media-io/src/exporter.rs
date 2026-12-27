@@ -5,8 +5,8 @@ use crate::recorder::{
     detect_hardware_encoder, detect_hardware_hevc_encoder, HardwareEncoder, HardwareHevcEncoder,
 };
 use nitiscut_domain::{
-    DomainError, ExportPreset, ExportReport, MediaExporter, OverlayContent, Timeline, VideoClip,
-    VideoCodec,
+    AudioClip, DomainError, ExportPreset, ExportReport, MediaExporter, OverlayContent, Timeline,
+    VideoClip, VideoCodec,
 };
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const FILTER_COMPLEX_CHUNK_SIZE: usize = 24;
+const FILTER_COMPLEX_CHUNK_SIZE: usize = 10;
+const GPU_PARALLEL_CHUNK_WORKERS: usize = 2;
 
 /// Technical metadata probed from a media file via `ffprobe` to validate `-c copy` safety.
 #[derive(Debug, Clone, PartialEq)]
@@ -272,8 +273,10 @@ pub fn build_export_plan_with_audio_flags(
         preset,
         output_path,
         clip_has_audio,
+        None,
         HardwareEncoder::SoftwareX264,
         HardwareHevcEncoder::SoftwareX265,
+        true,
     ))
 }
 
@@ -372,13 +375,47 @@ fn build_stream_copy_plan(timeline: &Timeline, output_path: &Path) -> ExportPlan
     }
 }
 
+/// Builds an [`ExportPlan`] with optional probed stream metadata so clips that already match
+/// the preset resolution at `1.0x` zoom skip redundant CPU `crop`/`scale` passes.
+pub fn build_export_plan_with_probes(
+    timeline: &Timeline,
+    preset: &ExportPreset,
+    output_path: &Path,
+    clip_has_audio: &[bool],
+    probe_cache: &HashMap<PathBuf, Option<MediaStreamInfo>>,
+) -> Result<ExportPlan, DomainError> {
+    if timeline.base_track.is_empty() {
+        return Err(DomainError::EmptyTimeline);
+    }
+
+    if timeline.can_export_with_stream_copy(preset)
+        && can_safely_stream_copy(timeline.base_track.clips(), preset, probe_cache)
+    {
+        return Ok(build_stream_copy_plan(timeline, output_path));
+    }
+
+    Ok(build_filter_complex_plan(
+        timeline,
+        preset,
+        output_path,
+        clip_has_audio,
+        Some(probe_cache),
+        HardwareEncoder::SoftwareX264,
+        HardwareHevcEncoder::SoftwareX265,
+        true,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_filter_complex_plan(
     timeline: &Timeline,
     preset: &ExportPreset,
     output_path: &Path,
     clip_has_audio: &[bool],
+    probe_cache: Option<&HashMap<PathBuf, Option<MediaStreamInfo>>>,
     hw_encoder: HardwareEncoder,
     hw_hevc_encoder: HardwareHevcEncoder,
+    faststart: bool,
 ) -> ExportPlan {
     let mut args: Vec<String> = vec!["-y".to_owned()];
     let mut filter_parts: Vec<String> = Vec::new();
@@ -445,11 +482,30 @@ fn build_filter_complex_plan(
 
         // Video chain: ALWAYS run `setpts` + `fps` BEFORE `crop`/`scale`/`rotate` so sped-up
         // timelapses (e.g. 4h at 16x -> 17m) drop 93%+ skipped frames before expensive scaling!
-        // When centered with zoom >= 1.0, crop FIRST (zero-copy) and scale AFTER with `bilinear`
-        // so 16:9 -> 9:16 vertical exports never upscale discarded side pixels.
+        // When the source already matches the exact preset resolution at 1.0x zoom with no pan or
+        // rotation, skip CPU `crop`/`scale` completely to keep 4K60 throughput GPU-bound.
         if base_visible {
             if let Some(i) = input_idx {
-                if needs_canvas_composite {
+                let probed_info = probe_cache
+                    .and_then(|cache| cache.get(&clip.source_path))
+                    .and_then(Option::as_ref);
+                let exact_resolution_match = !needs_canvas_composite
+                    && (zoom - 1.0).abs() <= 0.0005
+                    && probed_info.is_some_and(|info| info.width == out_w && info.height == out_h);
+
+                if exact_resolution_match {
+                    let same_speed = (speed - 1.0).abs() <= 0.001;
+                    let same_fps = probed_info
+                        .is_some_and(|info| (info.fps - f64::from(preset.fps)).abs() <= 0.5);
+                    if same_speed && same_fps {
+                        filter_parts.push(format!("[{i}:v]setpts=PTS-STARTPTS,setsar=1[{v_out}]"));
+                    } else {
+                        filter_parts.push(format!(
+                            "[{i}:v]setpts=(PTS-STARTPTS)/{speed:.3},fps={fps},setsar=1[{v_out}]",
+                            fps = preset.fps
+                        ));
+                    }
+                } else if needs_canvas_composite {
                     // Composite over a black canvas so the video can be zoomed out (<100%), rotated, or freely positioned
                     let rotate_clause = if has_rotation {
                         let rad = rot_deg.to_radians();
@@ -679,6 +735,74 @@ fn build_filter_complex_plan(
         "aac".to_owned(),
         "-b:a".to_owned(),
         format!("{}k", preset.audio_bitrate_kbps),
+    ]);
+    if faststart {
+        args.extend(["-movflags".to_owned(), "+faststart".to_owned()]);
+    }
+    args.push(output_path.to_string_lossy().into_owned());
+
+    ExportPlan {
+        strategy: ExportStrategy::FilterComplex,
+        args,
+        concat_manifest: None,
+    }
+}
+
+/// Builds an audio-only mix plan that stream-copies (`-c:v copy`) an already-rendered video
+/// while mixing external audio/voiceover tracks (`RF08`, `RF10`) into AAC without re-encoding video.
+#[must_use]
+pub fn build_audio_mix_stream_copy_plan(
+    base_video_path: &Path,
+    audio_clips: &[AudioClip],
+    preset: &ExportPreset,
+    output_path: &Path,
+) -> ExportPlan {
+    let mut args: Vec<String> = vec![
+        "-y".to_owned(),
+        "-i".to_owned(),
+        base_video_path.to_string_lossy().into_owned(),
+    ];
+    let mut filter_parts: Vec<String> = Vec::new();
+    let mut mix_inputs = String::from("[0:a]");
+
+    for (idx, audio) in audio_clips.iter().enumerate() {
+        let input_idx = idx + 1;
+        args.push("-i".to_owned());
+        args.push(audio.source_path.to_string_lossy().into_owned());
+
+        let start_s = audio.source_start_ms as f64 / 1000.0;
+        let dur_s = audio.duration_ms() as f64 / 1000.0;
+        let delay_ms = audio.start_ms;
+        let gain = if audio.muted {
+            0.0
+        } else {
+            audio.volume.value()
+        };
+        let pad = format!("a_ext{idx}");
+        filter_parts.push(format!(
+            "[{input_idx}:a]atrim=start={start_s:.3}:duration={dur_s:.3},asetpts=PTS-STARTPTS,adelay={delay_ms}|{delay_ms},volume={gain:.3}[{pad}]"
+        ));
+        let _ = write!(mix_inputs, "[{pad}]");
+    }
+
+    let total_inputs = 1 + audio_clips.len();
+    filter_parts.push(format!(
+        "{mix_inputs}amix=inputs={total_inputs}:duration=longest:normalize=0[a_mix]"
+    ));
+
+    args.extend([
+        "-filter_complex".to_owned(),
+        filter_parts.join(";"),
+        "-map".to_owned(),
+        "0:v:0".to_owned(),
+        "-map".to_owned(),
+        "[a_mix]".to_owned(),
+        "-c:v".to_owned(),
+        "copy".to_owned(),
+        "-c:a".to_owned(),
+        "aac".to_owned(),
+        "-b:a".to_owned(),
+        format!("{}k", preset.audio_bitrate_kbps),
         "-movflags".to_owned(),
         "+faststart".to_owned(),
         output_path.to_string_lossy().into_owned(),
@@ -771,6 +895,7 @@ impl FfmpegExporter {
                 preset,
                 output_path,
                 &clip_has_audio,
+                &probe_cache,
                 hw_encoder,
                 hw_hevc_encoder,
                 cancel,
@@ -786,8 +911,10 @@ impl FfmpegExporter {
                 preset,
                 output_path,
                 &clip_has_audio,
+                Some(&probe_cache),
                 hw_encoder,
                 hw_hevc_encoder,
+                true,
             )
         };
 
@@ -814,6 +941,7 @@ impl FfmpegExporter {
         preset: &ExportPreset,
         output_path: &Path,
         clip_has_audio: &[bool],
+        probe_cache: &HashMap<PathBuf, Option<MediaStreamInfo>>,
         hw_encoder: HardwareEncoder,
         hw_hevc_encoder: HardwareHevcEncoder,
         cancel: &AtomicBool,
@@ -822,20 +950,39 @@ impl FfmpegExporter {
     where
         F: FnMut(f32),
     {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::{mpsc, Mutex};
+
         let clips = timeline.base_track.clips();
-        let has_overlays_or_ext_audio = timeline
+        let has_visible_overlays = timeline
             .overlay_layers_bottom_to_top()
             .iter()
-            .any(|l| l.visible && !l.is_empty())
-            || !timeline.audio_track.is_empty();
+            .any(|l| l.visible && !l.is_empty());
+        let has_ext_audio = !timeline.audio_track.is_empty();
+        let needs_final_pass = has_visible_overlays || has_ext_audio;
 
         let chunk_count = clips.len().div_ceil(FILTER_COMPLEX_CHUNK_SIZE);
-        let base_weight = if has_overlays_or_ext_audio {
+        let base_weight = if has_visible_overlays {
             0.70_f32
+        } else if has_ext_audio {
+            0.88_f32
         } else {
             0.94_f32
         };
-        let mut chunk_paths: Vec<PathBuf> = Vec::with_capacity(chunk_count);
+
+        let is_hw_gpu = match preset.video_codec {
+            VideoCodec::H264 => hw_encoder.is_hardware(),
+            VideoCodec::Hevc => hw_hevc_encoder.is_hardware(),
+        };
+        let worker_count = if is_hw_gpu && chunk_count >= 2 {
+            GPU_PARALLEL_CHUNK_WORKERS.min(chunk_count)
+        } else {
+            1
+        };
+
+        let chunk_paths: Vec<PathBuf> = (0..chunk_count)
+            .map(|idx| output_path.with_extension(format!("nitiscut_chunk_{idx:03}.mp4")))
+            .collect();
 
         let cleanup = |paths: &[PathBuf], extra: Option<&Path>| {
             for p in paths {
@@ -846,95 +993,143 @@ impl FfmpegExporter {
             }
         };
 
-        for (chunk_idx, clip_chunk) in clips.chunks(FILTER_COMPLEX_CHUNK_SIZE).enumerate() {
-            if cancel.load(Ordering::Acquire) {
-                cleanup(&chunk_paths, None);
-                return Err(DomainError::PortFailure(
-                    "Exportação cancelada pelo usuário.".to_owned(),
-                ));
+        let chunk_cancel = AtomicBool::new(false);
+        let next_chunk = AtomicUsize::new(0);
+        let first_err: Mutex<Option<DomainError>> = Mutex::new(None);
+        let (prog_tx, prog_rx) = mpsc::channel::<(usize, f32)>();
+
+        std::thread::scope(|scope| {
+            for _ in 0..worker_count {
+                let tx = prog_tx.clone();
+                let next_ref = &next_chunk;
+                let err_ref = &first_err;
+                let local_cancel = &chunk_cancel;
+                let paths_ref = &chunk_paths;
+
+                scope.spawn(move || loop {
+                    if cancel.load(Ordering::Acquire) || local_cancel.load(Ordering::Acquire) {
+                        local_cancel.store(true, Ordering::Release);
+                        break;
+                    }
+                    let chunk_idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                    if chunk_idx >= chunk_count {
+                        break;
+                    }
+
+                    let start_i = chunk_idx * FILTER_COMPLEX_CHUNK_SIZE;
+                    let end_i = (start_i + FILTER_COMPLEX_CHUNK_SIZE).min(clips.len());
+                    let clip_chunk = &clips[start_i..end_i];
+                    let chunk_audio_flags =
+                        &clip_has_audio[start_i..end_i.min(clip_has_audio.len())];
+
+                    let mut sub_tl = Timeline::new();
+                    sub_tl.base_track.visible = timeline.base_track.visible;
+                    for c in clip_chunk {
+                        sub_tl.base_track.append_clip(c.clone());
+                    }
+
+                    let chunk_path = &paths_ref[chunk_idx];
+                    let chunk_plan = build_filter_complex_plan(
+                        &sub_tl,
+                        preset,
+                        chunk_path,
+                        chunk_audio_flags,
+                        Some(probe_cache),
+                        hw_encoder,
+                        hw_hevc_encoder,
+                        false,
+                    );
+
+                    let mut chunk_cb = |p: f32| {
+                        if cancel.load(Ordering::Acquire) {
+                            local_cancel.store(true, Ordering::Release);
+                        }
+                        let _ = tx.send((chunk_idx, p.clamp(0.0, 1.0)));
+                    };
+
+                    if let Err(err) = self.run_export_plan(
+                        chunk_plan,
+                        sub_tl.total_duration_ms(),
+                        chunk_path,
+                        local_cancel,
+                        &mut chunk_cb,
+                    ) {
+                        if let Ok(mut guard) = err_ref.lock() {
+                            if guard.is_none() {
+                                *guard = Some(err);
+                            }
+                        }
+                        local_cancel.store(true, Ordering::Release);
+                        break;
+                    }
+                    let _ = tx.send((chunk_idx, 1.0));
+                });
             }
+            drop(prog_tx);
 
-            let start_i = chunk_idx * FILTER_COMPLEX_CHUNK_SIZE;
-            let end_i = (start_i + clip_chunk.len()).min(clip_has_audio.len());
-            let chunk_audio_flags = &clip_has_audio[start_i..end_i];
-
-            let mut sub_tl = Timeline::new();
-            sub_tl.base_track.visible = timeline.base_track.visible;
-            for c in clip_chunk {
-                sub_tl.base_track.append_clip(c.clone());
+            let mut per_chunk_prog = vec![0.0_f32; chunk_count];
+            while let Ok((chunk_idx, p)) = prog_rx.recv() {
+                if cancel.load(Ordering::Acquire) {
+                    chunk_cancel.store(true, Ordering::Release);
+                }
+                if let Some(slot) = per_chunk_prog.get_mut(chunk_idx) {
+                    *slot = slot.max(p);
+                }
+                let avg = per_chunk_prog.iter().sum::<f32>() / chunk_count as f32;
+                on_progress((avg * base_weight).clamp(0.0, 0.99));
             }
+        });
 
-            let chunk_path =
-                output_path.with_extension(format!("nitiscut_chunk_{chunk_idx:03}.mp4"));
-            let chunk_plan = build_filter_complex_plan(
-                &sub_tl,
-                preset,
-                &chunk_path,
-                chunk_audio_flags,
-                hw_encoder,
-                hw_hevc_encoder,
-            );
-
-            let chunk_base = (chunk_idx as f32 / chunk_count as f32) * base_weight;
-            let chunk_span = base_weight / chunk_count as f32;
-            let mut chunk_cb = |p: f32| {
-                on_progress((chunk_base + p * chunk_span).clamp(0.0, 0.99));
-            };
-
-            if let Err(err) = self.run_export_plan(
-                chunk_plan,
-                sub_tl.total_duration_ms(),
-                &chunk_path,
-                cancel,
-                &mut chunk_cb,
-            ) {
-                cleanup(&chunk_paths, Some(&chunk_path));
-                return Err(err);
-            }
-            chunk_paths.push(chunk_path);
+        if cancel.load(Ordering::Acquire) {
+            cleanup(&chunk_paths, None);
+            return Err(DomainError::PortFailure(
+                "Exportação cancelada pelo usuário.".to_owned(),
+            ));
+        }
+        if let Some(err) = first_err.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            cleanup(&chunk_paths, None);
+            return Err(err);
         }
 
         // Concatenate rendered chunks losslessly with -f concat -c copy
-        let merged_base_path = if has_overlays_or_ext_audio {
+        let merged_base_path = if needs_final_pass {
             output_path.with_extension("nitiscut_base_merged.mp4")
         } else {
             output_path.to_path_buf()
         };
 
-        let mut concat_tl = Timeline::new();
-        for p in &chunk_paths {
-            if let Ok(c) = VideoClip::new(p.clone(), 0, 1_000) {
-                concat_tl.base_track.append_clip(c);
-            }
-        }
         // Build direct concat manifest without inpoint/outpoint so full chunks are joined cleanly
         let mut manifest = String::new();
         for p in &chunk_paths {
             let escaped = p.to_string_lossy().replace('\'', "'\\''");
             let _ = writeln!(manifest, "file '{escaped}'");
         }
+        let mut concat_args = vec![
+            "-y".to_owned(),
+            "-f".to_owned(),
+            "concat".to_owned(),
+            "-safe".to_owned(),
+            "0".to_owned(),
+            "-i".to_owned(),
+            "concat_list.txt".to_owned(),
+            "-c".to_owned(),
+            "copy".to_owned(),
+        ];
+        if !needs_final_pass {
+            concat_args.extend(["-movflags".to_owned(), "+faststart".to_owned()]);
+        }
+        concat_args.push(merged_base_path.to_string_lossy().into_owned());
         let concat_plan = ExportPlan {
             strategy: ExportStrategy::StreamCopy,
-            args: vec![
-                "-y".to_owned(),
-                "-f".to_owned(),
-                "concat".to_owned(),
-                "-safe".to_owned(),
-                "0".to_owned(),
-                "-i".to_owned(),
-                "concat_list.txt".to_owned(),
-                "-c".to_owned(),
-                "copy".to_owned(),
-                "-movflags".to_owned(),
-                "+faststart".to_owned(),
-                merged_base_path.to_string_lossy().into_owned(),
-            ],
+            args: concat_args,
             concat_manifest: Some(manifest),
         };
 
         let mut concat_cb = |p: f32| {
-            let target = if has_overlays_or_ext_audio {
+            let target = if has_visible_overlays {
                 0.75
+            } else if has_ext_audio {
+                0.93
             } else {
                 0.99
             };
@@ -949,7 +1144,7 @@ impl FfmpegExporter {
         ) {
             cleanup(
                 &chunk_paths,
-                has_overlays_or_ext_audio.then_some(merged_base_path.as_path()),
+                needs_final_pass.then_some(merged_base_path.as_path()),
             );
             return Err(err);
         }
@@ -957,7 +1152,7 @@ impl FfmpegExporter {
         // Remove individual chunks as soon as merged base exists
         cleanup(&chunk_paths, None);
 
-        if has_overlays_or_ext_audio {
+        if has_visible_overlays {
             let mut final_tl = Timeline::new();
             let total_ms = timeline.total_duration_ms().max(100);
             if let Ok(base_clip) = VideoClip::new(merged_base_path.clone(), 0, total_ms) {
@@ -975,19 +1170,53 @@ impl FfmpegExporter {
                 final_tl.audio_track.add_clip(audio.clone());
             }
 
+            let mut merged_probe: HashMap<PathBuf, Option<MediaStreamInfo>> = HashMap::new();
+            merged_probe.insert(
+                merged_base_path.clone(),
+                Some(MediaStreamInfo {
+                    width: preset.width,
+                    height: preset.height,
+                    fps: f64::from(preset.fps),
+                    codec_name: match preset.video_codec {
+                        VideoCodec::H264 => "h264".to_owned(),
+                        VideoCodec::Hevc => "hevc".to_owned(),
+                    },
+                    has_audio: true,
+                }),
+            );
+
             let final_plan = build_filter_complex_plan(
                 &final_tl,
                 preset,
                 output_path,
                 &[true],
+                Some(&merged_probe),
                 hw_encoder,
                 hw_hevc_encoder,
+                true,
             );
             let mut final_cb = |p: f32| {
                 on_progress((0.75 + p * 0.24).clamp(0.0, 0.99));
             };
             let res =
                 self.run_export_plan(final_plan, total_ms, output_path, cancel, &mut final_cb);
+            let _ = std::fs::remove_file(&merged_base_path);
+            res?;
+        } else if has_ext_audio {
+            // Audio-only second pass: stream-copy the already-encoded 4K60 video (`-c:v copy`)
+            // and mix only the audio tracks to avoid re-encoding the entire video twice!
+            let total_ms = timeline.total_duration_ms().max(100);
+            let audio_mix_plan = build_audio_mix_stream_copy_plan(
+                &merged_base_path,
+                timeline.audio_track.clips(),
+                preset,
+                output_path,
+            );
+            let mut mix_cb = |p: f32| {
+                on_progress((0.93 + p * 0.06).clamp(0.0, 0.99));
+            };
+            let res =
+                self.run_export_plan(audio_mix_plan, total_ms, output_path, cancel, &mut mix_cb);
             let _ = std::fs::remove_file(&merged_base_path);
             res?;
         }
