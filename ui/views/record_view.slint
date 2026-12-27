@@ -312,9 +312,11 @@ export component RecordControlsBar inherits Rectangle {
                 }
 
                 Rectangle {
-                    height: 4px;
-                    border-radius: 2px;
+                    height: 6px;
+                    border-radius: 3px;
                     background: Theme.code-bg;
+                    border-width: Theme.border-width;
+                    border-color: Theme.border-subtle;
                     clip: true;
 
                     Rectangle {
@@ -324,7 +326,7 @@ export component RecordControlsBar inherits Rectangle {
                         width: root.mic-enabled ? parent.width * Math.clamp(root.audio-level, 0.0, 1.0) : 0px;
                         background: root.audio-level > 0.85
                             ? Theme.rec
-                            : (root.audio-level > 0.55 ? Theme.standby : Theme.ink-muted);
+                            : (root.audio-level > 0.55 ? Theme.standby : Theme.highlight);
                     }
                 }
             }
@@ -351,9 +353,11 @@ export component RecordControlsBar inherits Rectangle {
                 }
 
                 Rectangle {
-                    height: 4px;
-                    border-radius: 2px;
+                    height: 6px;
+                    border-radius: 3px;
                     background: Theme.code-bg;
+                    border-width: Theme.border-width;
+                    border-color: Theme.border-subtle;
                     clip: true;
 
                     Rectangle {
@@ -592,7 +596,7 @@ export component RecordInspectorContent inherits VerticalLayout {
             }
 
             if root.camera-profiles.length == 0 : Text {
-                text: "Detectando resoluções suportadas pela câmera...";
+                text: "Conecte uma câmera para listar resoluções e FPS suportados.";
                 color: Theme.ink-subtle;
                 font-size: 11px;
                 wrap: word-wrap;

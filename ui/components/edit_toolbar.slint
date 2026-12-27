@@ -7,10 +7,12 @@ import { ShortcutState } from "shortcuts.slint";
 
 component ToolbarDivider inherits VerticalLayout {
     alignment: center;
+    padding-left: 4px;
+    padding-right: 4px;
     Rectangle {
         width: Theme.border-width;
         height: 18px;
-        background: Theme.border-subtle;
+        background: Theme.border-strong;
     }
 }
 
