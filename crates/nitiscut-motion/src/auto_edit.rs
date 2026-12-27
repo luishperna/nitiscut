@@ -560,13 +560,18 @@ fn best_subwindow(
 }
 
 fn mean_score_in_range(samples: &[MotionSample], in_ms: u64, out_ms: u64) -> f32 {
+    if samples.is_empty() || out_ms <= in_ms {
+        return 0.0;
+    }
+    let start_idx = samples.partition_point(|s| s.timestamp_ms < in_ms);
     let mut sum = 0.0_f32;
     let mut count = 0usize;
-    for sample in samples {
-        if sample.timestamp_ms >= in_ms && sample.timestamp_ms < out_ms {
-            sum += sample.combined_score();
-            count += 1;
+    for sample in &samples[start_idx..] {
+        if sample.timestamp_ms >= out_ms {
+            break;
         }
+        sum += sample.combined_score();
+        count += 1;
     }
     if count == 0 {
         0.0
