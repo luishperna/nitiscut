@@ -254,14 +254,14 @@ impl ExportViewModel {
         )
     }
 
-    /// Returns a human-readable hint indicating whether `-c copy` or `filter_complex` will run.
+    /// Returns a human-readable hint indicating whether lossless stream-copy or full render will run.
     #[must_use]
     pub fn strategy_hint(&self, timeline: &Timeline) -> &'static str {
         let preset = self.active_preset();
         if timeline.can_export_with_stream_copy(&preset) {
-            "FFmpeg -c copy (se o vídeo original coincidir) ou re-encode automático"
+            "Cópia direta sem perda (se compatível) ou renderização automática"
         } else {
-            "FFmpeg filter_complex (Composição e re-encode MP4)"
+            "Renderização completa em MP4 (com efeitos, cortes e camadas)"
         }
     }
 }

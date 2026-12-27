@@ -90,7 +90,7 @@ fn inspector_state_reflects_single_and_batch_selection_and_export_strategy_hint(
     let mut export_vm = ExportViewModel::default();
     assert_eq!(
         export_vm.strategy_hint(editor.timeline()),
-        "FFmpeg -c copy (se o vídeo original coincidir) ou re-encode automático"
+        "Cópia direta sem perda (se compatível) ou renderização automática"
     );
 
     // Select all (batch mode RF04) & apply 2x speed + 9:16 crop
@@ -114,7 +114,7 @@ fn inspector_state_reflects_single_and_batch_selection_and_export_strategy_hint(
     export_vm.fps_index = 0; // 60fps
     assert_eq!(
         export_vm.strategy_hint(editor.timeline()),
-        "FFmpeg filter_complex (Composição e re-encode MP4)"
+        "Renderização completa em MP4 (com efeitos, cortes e camadas)"
     );
 }
 
