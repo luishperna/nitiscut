@@ -31,7 +31,8 @@ use nitiscut_media_io::{
 };
 use nitiscut_motion::{build_auto_edit_plan, MotionDetector};
 use nitiscut_ui::export_vm::{
-    classify_dropped_media_path, DroppedMediaKind, ExportCommand, ExportViewModel,
+    classify_dropped_media_path, extract_export_file_stem, DroppedMediaKind, ExportCommand,
+    ExportViewModel,
 };
 use nitiscut_ui::record_vm::{RecordCommand, RecordViewModel};
 use nitiscut_ui::{
@@ -3462,9 +3463,9 @@ fn run_project_export_and_voiceover_worker(
                                 let weak_ren = weak.clone();
                                 let display_name = target.name.clone();
                                 let dir_str = target.root_dir.to_string_lossy().into_owned();
-                                let exp_str = preferred_export_path_for_project(&target)
-                                    .to_string_lossy()
-                                    .into_owned();
+                                let exp_path = preferred_export_path_for_project(&target);
+                                let exp_str = exp_path.to_string_lossy().into_owned();
+                                let exp_stem = extract_export_file_stem(&exp_path);
                                 let _ = slint::invoke_from_event_loop(move || {
                                     if let Some(win) = weak_ren.upgrade() {
                                         win.set_active_project_name(SharedString::from(
@@ -3472,6 +3473,7 @@ fn run_project_export_and_voiceover_worker(
                                         ));
                                         win.set_active_project_dir(SharedString::from(dir_str));
                                         win.set_export_output_path(SharedString::from(exp_str));
+                                        win.set_export_file_name(SharedString::from(exp_stem));
                                     }
                                 });
                                 if let Some(entry) = cached_projects
@@ -5358,9 +5360,12 @@ fn run_project_export_and_voiceover_worker(
                                             output = %final_output_str,
                                             "ffmpeg export completed successfully"
                                         );
+                                        let final_stem =
+                                            extract_export_file_stem(Path::new(&final_output_str));
                                         win.set_export_output_path(SharedString::from(
                                             final_output_str,
                                         ));
+                                        win.set_export_file_name(SharedString::from(final_stem));
                                         win.set_export_progress(1.0);
                                         win.set_export_eta_label(SharedString::new());
                                         win.set_export_completed(true);
@@ -5616,11 +5621,13 @@ pub fn drain_backend_events(
                 ));
                 window.set_last_saved_label(SharedString::new());
                 window.set_last_saved_is_ok(false);
+                let pref_export = preferred_export_path_for_project(&project);
                 window.set_export_output_path(SharedString::from(
-                    preferred_export_path_for_project(&project)
-                        .to_string_lossy()
-                        .as_ref(),
+                    pref_export.to_string_lossy().as_ref(),
                 ));
+                window.set_export_file_name(SharedString::from(extract_export_file_stem(
+                    &pref_export,
+                )));
                 window.set_active_mode(target_mode);
                 window.set_timeline_reveal_seq(window.get_timeline_reveal_seq().wrapping_add(1));
 
