@@ -48,10 +48,10 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-const EDITOR_PREVIEW_W: u32 = 960;
-const EDITOR_PREVIEW_H: u32 = 540;
-const EDITOR_REELS_W: u32 = 304;
-const EDITOR_REELS_H: u32 = 540;
+const EDITOR_PREVIEW_W: u32 = 1280;
+const EDITOR_PREVIEW_H: u32 = 720;
+const EDITOR_REELS_W: u32 = 406;
+const EDITOR_REELS_H: u32 = 720;
 const EDITOR_PLAYBACK_FPS: u64 = 24;
 const PIP_PREVIEW_W: u32 = 320;
 const PIP_PREVIEW_H: u32 = 180;
@@ -1536,7 +1536,7 @@ fn run_ffmpeg_single_frame(
             "-frames:v",
             "1",
             "-sws_flags",
-            "fast_bilinear",
+            "bilinear",
             "-vf",
             vf,
             "-f",
@@ -1679,10 +1679,21 @@ fn spawn_clip_video_decoder(
 
     let mut cmd = ffmpeg_command();
     cmd.args(["-v", "error", "-flags2", "fast"]);
-    if resolved.speed >= 12.0 {
-        cmd.args(["-skip_frame", "nokey"]);
+    if resolved.speed >= 4.0 {
+        // High-speed timelapse/speed-drawing preview: skip non-keyframes at the demuxer level
+        // (`-discard nokey`) and decoder level so 4K/60fps sources avoid reading ~95% of disk bytes.
+        cmd.args([
+            "-discard",
+            "nokey",
+            "-skip_frame",
+            "nokey",
+            "-skip_loop_filter",
+            "all",
+        ]);
     } else if resolved.speed >= 2.0 {
-        cmd.args(["-skip_frame", "bidir"]);
+        cmd.args(["-skip_frame", "bidir", "-skip_loop_filter", "all"]);
+    } else {
+        cmd.args(["-hwaccel", "auto"]);
     }
     let mut child = cmd
         .args(["-ss", &seek_secs, "-i"])
@@ -1694,7 +1705,7 @@ fn spawn_clip_video_decoder(
             "-t",
             &dur_secs,
             "-sws_flags",
-            "fast_bilinear",
+            "bilinear",
             "-vf",
             &vf,
             "-f",
@@ -2059,11 +2070,12 @@ fn run_editor_player(
                         frame_index += 1;
                         let elapsed_ms = started.elapsed().as_millis() as u64;
 
-                        // Pre-warm the next clip's FFmpeg decoder ~1.2s before this clip ends
-                        // to eliminate inter-clip stutter.
+                        // Pre-warm the next clip's FFmpeg decoder ~3.0s before this clip ends
+                        // (so short 1–3s auto-edited takes immediately pre-load the next cut
+                        // without inter-clip stutter).
                         if preloaded_next.is_none()
                             && resolved.clip_end_ms < total_ms
-                            && remaining_ms.saturating_sub(elapsed_ms) <= 1_200
+                            && remaining_ms.saturating_sub(elapsed_ms) <= 3_000
                         {
                             if let Some(next_resolved) =
                                 resolve_clip_at(&timeline, resolved.clip_end_ms)
