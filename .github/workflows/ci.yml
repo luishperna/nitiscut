@@ -6,12 +6,16 @@ on:
     paths-ignore:
       - "**.md"
       - "docs/**"
+      - "website/**"
+      - ".github/workflows/pages.yml"
       - "LICENSE"
   pull_request:
     branches: ["main"]
     paths-ignore:
       - "**.md"
       - "docs/**"
+      - "website/**"
+      - ".github/workflows/pages.yml"
       - "LICENSE"
 
 concurrency:
