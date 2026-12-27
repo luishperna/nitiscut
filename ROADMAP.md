@@ -268,6 +268,19 @@ Wave 8 (Qualidade MVP)  : TASK-14 (Testes de Integração, CI/Qualidade & README
 
 ---
 
+## EPIC 12 — Importação de Áudio por URL
+
+### `TASK-23`: Importar Áudio por URL (YouTube, SoundCloud, TikTok, Links Diretos & Spotify via YouTube Music)
+- **Objetivo:** Permitir importar músicas e efeitos sonoros na trilha de áudio (`RF08`) a partir de uma URL (YouTube, YouTube Music, SoundCloud, TikTok, Bandcamp, links diretos `.mp3`/`.wav`/`.m4a` e links de faixa do Spotify resolvidos via metadados públicos no YouTube Music), baixando o arquivo localmente para a pasta `audios/` do projeto (zero formato proprietário, edição 100% offline após o download), acessível por um popover no ícone de música da `EditToolbar` (`Do computador` | `Por URL`).
+- **Crates afetadas:** `crates/nitiscut-domain`, `crates/nitiscut-media-io`, `crates/nitiscut-ui`, `ui/`, `src/audio_url.rs`, `src/runtime.rs`, `src/main.rs`.
+- **Critérios de Aceite:**
+  - Domínio puro (`nitiscut-domain`) valida/classifica URLs (`YouTube`, `SoundCloud`, `Spotify`, `DirectAudioFile`, `SupportedPlatform`), rejeita esquemas inseguros e playlists do Spotify com mensagens claras, e sanitiza nomes de arquivo locais.
+  - `nitiscut-media-io` resolve `yt-dlp` (variável de ambiente, pasta do executável, pasta gerenciada de ferramentas ou `PATH`), constrói argumentos seguros (`--`, `--no-playlist`, `--ffmpeg-location`) e interpreta progresso/título com testes unitários determinísticos.
+  - Runtime baixa links diretos via `ureq` ou invoca `yt-dlp` + `ffmpeg` (baixando `yt-dlp` sob demanda na primeira execução caso ausente), salva em `<projeto>/audios/`, suporta cancelamento imediato e adiciona o clipe na trilha de áudio na posição da agulha com extração de waveform.
+  - UI reutiliza o ícone `music.svg` na `EditToolbar` com popover flutuante (`Do computador` / `Por URL`) e modal de importação por URL com progresso/cancelamento usando exclusivamente tokens de `ui/theme.slint`.
+
+---
+
 ## Matriz de Rastreabilidade (`RF01` – `RF10`)
 
 | Requisito | Descrição Resumida | Tasks Responsáveis |
