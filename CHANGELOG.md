@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-27
+
+### Fixed
+- **Audio Edge Trim Stability:** replaced incremental handle-relative deltas on audio trim handles (and overlay left trim) with absolute cursor-time trimming so dragging left or right edges never oscillates back and forth.
+- **Magnetic Snapping & Visual Alignment Guide:** added zoom-aware magnetic snapping with a full-height vertical alignment guide for playhead scrubbing, audio clip dragging (both start and end edges), and audio edge trimming against `0:00`, video take cuts, the exact end of the video, the playhead, and adjacent audio clips (hold `Shift` to bypass snapping).
+- **Direct Split at End of Video:** clicking the scissors button when the playhead is aligned to the end of the video now automatically splits an underlying unlocked audio clip and selects the trailing tail for instant deletion.
+
 ## [0.3.0] - 2026-12-27
 
 ### Added
@@ -126,7 +133,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Magnetic timeline (`RF01`) with progressive video filmstrips, audio waveforms, drag-and-drop reordering, edge trimming, interactive Text/Image/PiP overlays (`RF05`–`RF07`), batch clip editing (`RF04`), and synchronized live voiceover (`RF08`, `RF10`).
 - Signed GitHub Releases self-updater verified with Ed25519 signatures and SHA-256 checksums (`TASK-21`).
 
-[Unreleased]: https://github.com/luishperna/nitiscut/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/luishperna/nitiscut/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/luishperna/nitiscut/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/luishperna/nitiscut/compare/v0.2.8...v0.3.0
 [0.2.8]: https://github.com/luishperna/nitiscut/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/luishperna/nitiscut/compare/v0.2.6...v0.2.7
