@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-27
+
+### Added
+- **Editable Export Filename:** added an inline **Nome do arquivo** input (with automatic `.mp4` suffix and filename sanitization) directly in the Export modal so you can export multiple named versions without overwriting previous files.
+
+### Fixed
+- **Persistent Export Destination Folder:** selecting a custom export folder now persists in local settings and is reused automatically across subsequent exports, projects, and app restarts (falling back cleanly to the project's `exports/` folder if the directory no longer exists).
+
 ## [0.3.2] - 2026-12-27
 
 ### Fixed
@@ -134,7 +142,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Magnetic timeline (`RF01`) with progressive video filmstrips, audio waveforms, drag-and-drop reordering, edge trimming, interactive Text/Image/PiP overlays (`RF05`–`RF07`), batch clip editing (`RF04`), and synchronized live voiceover (`RF08`, `RF10`).
 - Signed GitHub Releases self-updater verified with Ed25519 signatures and SHA-256 checksums (`TASK-21`).
 
-[Unreleased]: https://github.com/luishperna/nitiscut/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/luishperna/nitiscut/compare/v0.3.3...HEAD
+[0.3.3]: https://github.com/luishperna/nitiscut/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/luishperna/nitiscut/compare/v0.3.0...v0.3.2
 [0.3.0]: https://github.com/luishperna/nitiscut/compare/v0.2.8...v0.3.0
 [0.2.8]: https://github.com/luishperna/nitiscut/compare/v0.2.7...v0.2.8
