@@ -16,7 +16,47 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const FILTER_COMPLEX_CHUNK_SIZE: usize = 10;
+/// Smaller chunk size for 4K exports so FFmpeg never opens 10+ simultaneous 4K GPU decoders
+/// and overflows VRAM into slow shared system memory.
+const FILTER_COMPLEX_CHUNK_SIZE_4K: usize = 4;
 const GPU_PARALLEL_CHUNK_WORKERS: usize = 2;
+
+/// Returns the safe `filter_complex` chunk size and parallel worker count for a preset.
+///
+/// 4K presets use smaller chunks and a single GPU encoder worker to prevent VRAM exhaustion
+/// and PCIe thrashing on 4-8 GB GPUs.
+fn chunk_execution_policy(
+    preset: &ExportPreset,
+    is_hw_gpu: bool,
+    chunk_count: usize,
+) -> (usize, usize) {
+    let is_4k = preset.width >= 3840 || preset.height >= 2160;
+    let chunk_size = if is_4k {
+        FILTER_COMPLEX_CHUNK_SIZE_4K
+    } else {
+        FILTER_COMPLEX_CHUNK_SIZE
+    };
+    let worker_count = if !is_4k && is_hw_gpu && chunk_count >= 2 {
+        GPU_PARALLEL_CHUNK_WORKERS.min(chunk_count)
+    } else {
+        1
+    };
+    (chunk_size, worker_count)
+}
+
+/// Computes source-duration-weighted progress across chunks (`0.0..=1.0`).
+fn weighted_chunk_progress(per_chunk_prog: &[f32], chunk_weights: &[f64]) -> f32 {
+    let total_weight: f64 = chunk_weights.iter().sum::<f64>();
+    if total_weight <= 0.0 {
+        return 0.0;
+    }
+    let done_weight: f64 = per_chunk_prog
+        .iter()
+        .zip(chunk_weights.iter())
+        .map(|(&p, &w)| f64::from(p.clamp(0.0, 1.0)) * w)
+        .sum();
+    (done_weight / total_weight).clamp(0.0, 1.0) as f32
+}
 
 /// Technical metadata probed from a media file via `ffprobe` to validate `-c copy` safety.
 #[derive(Debug, Clone, PartialEq)]
@@ -886,10 +926,15 @@ impl FfmpegExporter {
 
         let hw_encoder = detect_hardware_encoder(&self.ffmpeg_binary);
         let hw_hevc_encoder = detect_hardware_hevc_encoder(&self.ffmpeg_binary);
+        let is_hw_gpu = match preset.video_codec {
+            VideoCodec::H264 => hw_encoder.is_hardware(),
+            VideoCodec::Hevc => hw_hevc_encoder.is_hardware(),
+        };
+        let (chunk_size, _) = chunk_execution_policy(preset, is_hw_gpu, 1);
 
         // For long timelines with many cuts in FilterComplex mode, render the base track in
-        // bounded chunks so FFmpeg never opens dozens of simultaneous decoders or exhausts RAM.
-        if !safe_stream_copy && timeline.base_track.len() > FILTER_COMPLEX_CHUNK_SIZE {
+        // bounded chunks so FFmpeg never opens dozens of simultaneous decoders or exhausts RAM/VRAM.
+        if !safe_stream_copy && timeline.base_track.len() > chunk_size {
             return self.export_chunked_filter_complex(
                 timeline,
                 preset,
@@ -961,23 +1006,32 @@ impl FfmpegExporter {
         let has_ext_audio = !timeline.audio_track.is_empty();
         let needs_final_pass = has_visible_overlays || has_ext_audio;
 
-        let chunk_count = clips.len().div_ceil(FILTER_COMPLEX_CHUNK_SIZE);
+        let is_hw_gpu = match preset.video_codec {
+            VideoCodec::H264 => hw_encoder.is_hardware(),
+            VideoCodec::Hevc => hw_hevc_encoder.is_hardware(),
+        };
+        let (chunk_size, _) = chunk_execution_policy(preset, is_hw_gpu, 1);
+        let chunk_count = clips.len().div_ceil(chunk_size);
+        let (_, worker_count) = chunk_execution_policy(preset, is_hw_gpu, chunk_count);
+
+        let chunk_weights: Vec<f64> = (0..chunk_count)
+            .map(|idx| {
+                let start_i = idx * chunk_size;
+                let end_i = (start_i + chunk_size).min(clips.len());
+                clips[start_i..end_i]
+                    .iter()
+                    .map(VideoClip::source_duration_ms)
+                    .sum::<u64>()
+                    .max(1) as f64
+            })
+            .collect();
+
         let base_weight = if has_visible_overlays {
             0.70_f32
         } else if has_ext_audio {
             0.88_f32
         } else {
             0.94_f32
-        };
-
-        let is_hw_gpu = match preset.video_codec {
-            VideoCodec::H264 => hw_encoder.is_hardware(),
-            VideoCodec::Hevc => hw_hevc_encoder.is_hardware(),
-        };
-        let worker_count = if is_hw_gpu && chunk_count >= 2 {
-            GPU_PARALLEL_CHUNK_WORKERS.min(chunk_count)
-        } else {
-            1
         };
 
         let chunk_paths: Vec<PathBuf> = (0..chunk_count)
@@ -1016,8 +1070,8 @@ impl FfmpegExporter {
                         break;
                     }
 
-                    let start_i = chunk_idx * FILTER_COMPLEX_CHUNK_SIZE;
-                    let end_i = (start_i + FILTER_COMPLEX_CHUNK_SIZE).min(clips.len());
+                    let start_i = chunk_idx * chunk_size;
+                    let end_i = (start_i + chunk_size).min(clips.len());
                     let clip_chunk = &clips[start_i..end_i];
                     let chunk_audio_flags =
                         &clip_has_audio[start_i..end_i.min(clip_has_audio.len())];
@@ -1075,8 +1129,8 @@ impl FfmpegExporter {
                 if let Some(slot) = per_chunk_prog.get_mut(chunk_idx) {
                     *slot = slot.max(p);
                 }
-                let avg = per_chunk_prog.iter().sum::<f32>() / chunk_count as f32;
-                on_progress((avg * base_weight).clamp(0.0, 0.99));
+                let weighted = weighted_chunk_progress(&per_chunk_prog, &chunk_weights);
+                on_progress((weighted * base_weight).clamp(0.0, 0.99));
             }
         });
 
@@ -1384,5 +1438,39 @@ impl MediaExporter for FfmpegExporter {
     ) -> Result<ExportReport, DomainError> {
         let cancel = AtomicBool::new(false);
         self.export_with_progress(timeline, preset, output_path, &cancel, |_| {})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn four_k_presets_use_vram_safe_chunks_and_single_gpu_worker() {
+        assert_eq!(
+            chunk_execution_policy(&ExportPreset::youtube_4k_60(), true, 6),
+            (FILTER_COMPLEX_CHUNK_SIZE_4K, 1)
+        );
+        assert_eq!(
+            chunk_execution_policy(&ExportPreset::vertical_4k_60(), true, 6),
+            (FILTER_COMPLEX_CHUNK_SIZE_4K, 1)
+        );
+        assert_eq!(
+            chunk_execution_policy(&ExportPreset::youtube_1080p_60(), true, 6),
+            (FILTER_COMPLEX_CHUNK_SIZE, GPU_PARALLEL_CHUNK_WORKERS)
+        );
+    }
+
+    #[test]
+    fn weighted_chunk_progress_reflects_chunk_duration_not_chunk_count() {
+        // Chunk 0 is 10s, Chunk 1 is 90s -> finishing Chunk 0 should report 10%, not 50%.
+        let prog = weighted_chunk_progress(&[1.0, 0.0], &[10_000.0, 90_000.0]);
+        assert!((prog - 0.10).abs() < 0.001, "expected 0.10, got {prog}");
+
+        let half_second = weighted_chunk_progress(&[1.0, 0.5], &[10_000.0, 90_000.0]);
+        assert!(
+            (half_second - 0.55).abs() < 0.001,
+            "expected 0.55, got {half_second}"
+        );
     }
 }
