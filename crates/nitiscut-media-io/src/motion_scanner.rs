@@ -38,7 +38,7 @@ const MIN_BATCH_KEYFRAME_SCAN_MS: u64 = 8_000;
 /// Maximum average spacing (ms) between keyframes before falling back to dense `fps` scan.
 const MAX_KEYFRAME_GAP_MS: u64 = 6_000;
 /// Upper bound on concurrent FFmpeg scan workers to avoid I/O and CPU oversubscription.
-const MAX_SCAN_WORKERS: usize = 8;
+const MAX_SCAN_WORKERS: usize = 6;
 
 /// Fast local [`MediaMotionScanner`] backed by an `ffmpeg` raw grayscale pipe.
 #[derive(Debug, Clone, Copy)]
@@ -480,6 +480,20 @@ impl FfmpegMotionScanner {
             }
 
             frame_index += 1;
+            // Early abort if keyframes are clearly too sparse (avoids scanning 100% of the chunk
+            // only to discard it and freeze the progress bar during dense fallback).
+            if frame_index >= 3 && last_rel_ms > frame_index.saturating_mul(MAX_KEYFRAME_GAP_MS) {
+                tracing::info!(
+                    path = %source_path.display(),
+                    frame_index,
+                    last_rel_ms,
+                    "detected sparse keyframes early; switching to dense scan"
+                );
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stderr_thread.join();
+                return Ok(None);
+            }
             on_scanned_ms(last_rel_ms.min(duration_ms));
         }
 
@@ -501,6 +515,37 @@ impl FfmpegMotionScanner {
 
         on_scanned_ms(duration_ms);
         Ok(Some(samples))
+    }
+
+    /// Scans a single chronological chunk (used by external unified worker pools across
+    /// multiple clips so long takes are parallelized alongside short takes).
+    #[allow(clippy::too_many_arguments)]
+    pub fn scan_chunk_for_pool(
+        &self,
+        source_path: &Path,
+        in_ms: u64,
+        out_ms: u64,
+        sample_fps: u32,
+        prefer_keyframes: bool,
+        cancel: &AtomicBool,
+        on_scanned_ms: &mut dyn FnMut(u64),
+    ) -> Result<Vec<MotionSample>, DomainError> {
+        let duration_ms = out_ms.saturating_sub(in_ms);
+        if duration_ms == 0 {
+            return Ok(Vec::new());
+        }
+
+        self.scan_single_chunk(
+            source_path,
+            ChunkScanSpec {
+                in_ms,
+                out_ms,
+                sample_fps,
+                prefer_keyframes,
+            },
+            cancel,
+            on_scanned_ms,
+        )
     }
 
     /// Scans a single clip as part of an externally parallelized multi-take batch
@@ -525,14 +570,12 @@ impl FfmpegMotionScanner {
         let prefer_keyframes = duration_ms >= MIN_KEYFRAME_SCAN_MS
             || (batch_is_long && duration_ms >= MIN_BATCH_KEYFRAME_SCAN_MS);
 
-        self.scan_single_chunk(
+        self.scan_chunk_for_pool(
             source_path,
-            ChunkScanSpec {
-                in_ms,
-                out_ms,
-                sample_fps,
-                prefer_keyframes,
-            },
+            in_ms,
+            out_ms,
+            sample_fps,
+            prefer_keyframes,
             cancel,
             on_scanned_ms,
         )
@@ -555,6 +598,9 @@ impl FfmpegMotionScanner {
             )? {
                 return Ok(samples);
             }
+            // Keyframe scan fell back to dense scan: reset this chunk's reported progress
+            // so the caller tracks the real dense-scan progress instead of freezing.
+            on_scanned_ms(0);
         }
 
         let sw_req = ScanRequest {
@@ -653,7 +699,7 @@ impl MediaMotionScanner for FfmpegMotionScanner {
             let mut per_chunk_ms = vec![0u64; chunk_count];
             while let Ok((chunk_idx, ms)) = prog_rx.recv() {
                 if let Some(slot) = per_chunk_ms.get_mut(chunk_idx) {
-                    *slot = (*slot).max(ms);
+                    *slot = ms;
                 }
                 let total_done: u64 = per_chunk_ms.iter().sum();
                 on_scanned_ms(total_done.min(duration_ms));

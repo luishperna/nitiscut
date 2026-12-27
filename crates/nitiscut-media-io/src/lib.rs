@@ -12,8 +12,8 @@ pub use binaries::{
 };
 pub use exporter::{build_export_plan, ExportPlan, ExportStrategy, FfmpegExporter};
 pub use motion_scanner::{
-    build_motion_scan_args, recommended_scan_worker_count, FfmpegMotionScanner, DEFAULT_SCAN_FPS,
-    DEFAULT_SCAN_HEIGHT, DEFAULT_SCAN_WIDTH,
+    build_motion_scan_args, plan_scan_chunks, recommended_scan_worker_count, FfmpegMotionScanner,
+    DEFAULT_SCAN_FPS, DEFAULT_SCAN_HEIGHT, DEFAULT_SCAN_WIDTH,
 };
 pub use recorder::{
     active_encoder_label, build_recorder_args, detect_hardware_encoder,
