@@ -15,6 +15,7 @@ export component ExportModal inherits Rectangle {
     in-out property <int> selected-codec-index: 0;
     in property <string> output-path: "nitiscut_export.mp4";
     in property <string> strategy-hint: "FFmpeg -c copy (se o vídeo original coincidir) ou re-encode automático";
+    in property <string> encoder-label: "Detectando GPU...";
     in property <bool> is-exporting: false;
     in property <bool> is-picking-path: false;
     in property <bool> export-completed: false;
@@ -377,12 +378,39 @@ export component ExportModal inherits Rectangle {
                     }
                 }
 
-                Text {
-                    min-width: 0px;
-                    text: root.strategy-hint;
-                    color: Theme.ink-muted;
-                    font-size: 10px;
-                    overflow: elide;
+                HorizontalLayout {
+                    spacing: Theme.spacing-sm;
+                    alignment: space-between;
+
+                    Text {
+                        min-width: 0px;
+                        horizontal-stretch: 1;
+                        text: root.strategy-hint;
+                        color: Theme.ink-muted;
+                        font-size: 10px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    if root.encoder-label != "" : Rectangle {
+                        height: 20px;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.code-bg;
+                        border-width: Theme.border-width;
+                        border-color: Theme.border-strong;
+
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            Text {
+                                text: root.encoder-label;
+                                color: Theme.ink-muted;
+                                font-size: 10px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
                 }
             }
 

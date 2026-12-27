@@ -21,8 +21,10 @@ use nitiscut_domain::{
 };
 use nitiscut_editor::EditorSession;
 use nitiscut_media_io::{
-    ffmpeg_command, ffprobe_command, warm_up_hardware_encoder, CpalVoiceoverRecorder,
-    FfmpegExporter, FfmpegMotionScanner, FfmpegRecorder, DEFAULT_SCAN_FPS,
+    active_encoder_label, detect_hardware_encoder, detect_hardware_hevc_encoder, ffmpeg_command,
+    ffprobe_command, recommended_scan_worker_count, resolve_ffmpeg_binary,
+    warm_up_hardware_encoder, CpalVoiceoverRecorder, FfmpegExporter, FfmpegMotionScanner,
+    FfmpegRecorder, DEFAULT_SCAN_FPS,
 };
 use nitiscut_motion::{build_auto_edit_plan, MotionDetector};
 use nitiscut_ui::export_vm::{
@@ -307,7 +309,7 @@ impl AppRuntime {
 
         // 4. Projects Manager, Export (FFmpeg) & Synchronized Voiceover (RF10) Worker Thread
         {
-            let weak = window_weak;
+            let weak = window_weak.clone();
             let stop = Arc::clone(&shutdown);
             let rec_tx = record_cmd_tx.clone();
             let self_tx = export_cmd_tx.clone();
@@ -331,6 +333,25 @@ impl AppRuntime {
 
         // Trigger initial scan of saved projects for the Projects Hub landing screen
         let _ = export_cmd_tx.try_send(ExportCommand::RefreshProjects);
+
+        // Pre-warm hardware encoder detection at app startup and display active GPU/CPU accelerator in Export Modal
+        {
+            let weak_hw = window_weak.clone();
+            let _ = thread::Builder::new()
+                .name("nitiscut-hw-probe-ui".to_owned())
+                .spawn(move || {
+                    let ffmpeg_bin = resolve_ffmpeg_binary();
+                    let h264_enc = detect_hardware_encoder(&ffmpeg_bin);
+                    let hevc_enc = detect_hardware_hevc_encoder(&ffmpeg_bin);
+                    tracing::info!(?h264_enc, ?hevc_enc, "hardware encoder probe pre-warmed");
+                    let label = h264_enc.display_label().to_owned();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = weak_hw.upgrade() {
+                            win.set_export_encoder_label(SharedString::from(label));
+                        }
+                    });
+                });
+        }
 
         Ok((
             Self {
@@ -4243,112 +4264,434 @@ fn run_project_export_and_voiceover_worker(
                             .sum::<u64>()
                             .max(1);
                         let started_at = Instant::now();
-                        let mut scanned_before_ms: u64 = 0;
-                        let mut samples_per_clip = Vec::with_capacity(total_clips);
-                        let mut last_ui_push = Instant::now()
-                            .checked_sub(Duration::from_millis(500))
-                            .unwrap_or_else(Instant::now);
+
+                        // 1. Resolve cached takes upfront so only uncached clips hit FFmpeg.
+                        let mut samples_slots: Vec<Option<Vec<MotionSample>>> =
+                            vec![None; total_clips];
+                        let mut uncached_indices: Vec<usize> = Vec::new();
+                        let mut initial_done_ms: u64 = 0;
 
                         for (idx, win_clip) in windows.iter().enumerate() {
-                            if cancel_flag.load(Ordering::Relaxed)
-                                || stop_flag.load(Ordering::Relaxed)
-                            {
-                                let _ = slint::invoke_from_event_loop(move || {
-                                    if let Some(win) = weak_ui.upgrade() {
-                                        win.set_is_auto_editing(false);
-                                        win.set_auto_edit_progress(0.0);
-                                    }
-                                });
-                                return;
-                            }
-
                             if let Some(cached) = lookup_cached_motion(
                                 &scan_cache,
                                 &win_clip.source_path,
                                 win_clip.in_ms,
                                 win_clip.out_ms,
                             ) {
-                                samples_per_clip.push(cached);
-                                scanned_before_ms =
-                                    scanned_before_ms.saturating_add(win_clip.raw_duration_ms());
-                                continue;
+                                samples_slots[idx] = Some(cached);
+                                initial_done_ms =
+                                    initial_done_ms.saturating_add(win_clip.raw_duration_ms());
+                            } else {
+                                uncached_indices.push(idx);
                             }
+                        }
 
-                            let clip_num = idx + 1;
-                            let mut on_progress = |clip_scanned_ms: u64| {
-                                if stop_flag.load(Ordering::Relaxed) {
-                                    cancel_flag.store(true, Ordering::Release);
-                                    return;
+                        // 1b. Consolidate multiple cuts from the SAME source file into a single
+                        //     parallel scan of [min_in, max_out] whenever >= 4 takes share a file
+                        //     and cover >= 35% of that span (avoids spawning 500+ FFmpeg processes
+                        //     on the same 3h file).
+                        let mut by_source: HashMap<PathBuf, Vec<usize>> = HashMap::new();
+                        for &idx in &uncached_indices {
+                            by_source
+                                .entry(windows[idx].source_path.clone())
+                                .or_default()
+                                .push(idx);
+                        }
+                        let mut consolidated_groups: Vec<(PathBuf, u64, u64, Vec<usize>)> =
+                            Vec::new();
+                        let mut pending_indices: Vec<usize> = Vec::new();
+                        for (path, indices) in by_source {
+                            if indices.len() >= 4 {
+                                let min_in = indices
+                                    .iter()
+                                    .map(|&i| windows[i].in_ms)
+                                    .min()
+                                    .unwrap_or(0);
+                                let max_out = indices
+                                    .iter()
+                                    .map(|&i| windows[i].out_ms)
+                                    .max()
+                                    .unwrap_or(min_in);
+                                let span_ms = max_out.saturating_sub(min_in).max(1);
+                                let covered_ms: u64 = indices
+                                    .iter()
+                                    .map(|&i| windows[i].raw_duration_ms())
+                                    .sum();
+                                if covered_ms.saturating_mul(100) / span_ms >= 35 {
+                                    consolidated_groups.push((path, min_in, max_out, indices));
+                                    continue;
                                 }
-                                let now = Instant::now();
-                                if now.duration_since(last_ui_push) < Duration::from_millis(120) {
-                                    return;
-                                }
-                                last_ui_push = now;
+                            }
+                            pending_indices.extend(indices);
+                        }
+                        pending_indices.sort_unstable();
 
-                                let global_done = scanned_before_ms.saturating_add(clip_scanned_ms);
-                                // Reserve final 5% for temporal segmentation & stratified selection
-                                let frac = ((global_done as f64 / total_raw_ms as f64) * 0.95)
-                                    .clamp(0.0, 0.95)
-                                    as f32;
-                                let elapsed_secs = started_at.elapsed().as_secs_f64();
-                                let eta_label = if frac >= 0.04 && elapsed_secs >= 1.2 {
-                                    let est_total = elapsed_secs / f64::from(frac);
-                                    let rem = (est_total - elapsed_secs).max(1.0).round() as u64;
-                                    format_eta_remaining(rem)
-                                } else {
-                                    "Calculando tempo...".to_owned()
-                                };
-                                let stage =
-                                    format!("Analisando take {clip_num} de {total_clips}...");
-                                let w = weak_ui.clone();
-                                let _ = slint::invoke_from_event_loop(move || {
-                                    if let Some(win) = w.upgrade() {
-                                        win.set_auto_edit_progress(frac);
-                                        win.set_auto_edit_eta_label(SharedString::from(eta_label));
-                                        win.set_auto_edit_stage_label(SharedString::from(stage));
+                        let mut scan_err: Option<String> = None;
+
+                        if !consolidated_groups.is_empty() {
+                            let mut last_ui_push = Instant::now()
+                                .checked_sub(Duration::from_millis(500))
+                                .unwrap_or_else(Instant::now);
+
+                            for (src_path, min_in, max_out, group_indices) in consolidated_groups {
+                                if cancel_flag.load(Ordering::Relaxed)
+                                    || stop_flag.load(Ordering::Relaxed)
+                                {
+                                    break;
+                                }
+                                let span_ms = max_out.saturating_sub(min_in).max(1);
+                                let group_covered_ms: u64 = group_indices
+                                    .iter()
+                                    .map(|&i| windows[i].raw_duration_ms())
+                                    .sum();
+                                let group_count = group_indices.len();
+
+                                let mut on_group_progress = |scanned_ms: u64| {
+                                    if stop_flag.load(Ordering::Relaxed) {
+                                        cancel_flag.store(true, Ordering::Release);
+                                        return;
                                     }
-                                });
-                            };
+                                    let now = Instant::now();
+                                    if now.duration_since(last_ui_push) < Duration::from_millis(120)
+                                    {
+                                        return;
+                                    }
+                                    last_ui_push = now;
 
-                            match scanner.scan_clip_motion(
-                                &win_clip.source_path,
-                                win_clip.in_ms,
-                                win_clip.out_ms,
-                                DEFAULT_SCAN_FPS,
-                                &cancel_flag,
-                                &mut on_progress,
-                            ) {
-                                Ok(samples) => {
-                                    store_cached_motion(
-                                        &scan_cache,
-                                        &win_clip.source_path,
-                                        win_clip.in_ms,
-                                        win_clip.out_ms,
-                                        &samples,
-                                    );
-                                    samples_per_clip.push(samples);
-                                    scanned_before_ms = scanned_before_ms
-                                        .saturating_add(win_clip.raw_duration_ms());
-                                }
-                                Err(err) => {
-                                    let was_cancelled = cancel_flag.load(Ordering::Relaxed)
-                                        || stop_flag.load(Ordering::Relaxed);
-                                    let msg = if was_cancelled {
-                                        String::new()
+                                    let mapped_ms = ((scanned_ms as f64 / span_ms as f64)
+                                        .clamp(0.0, 1.0)
+                                        * group_covered_ms as f64)
+                                        .round()
+                                        as u64;
+                                    let global_done = initial_done_ms.saturating_add(mapped_ms);
+                                    let frac = ((global_done as f64 / total_raw_ms as f64) * 0.95)
+                                        .clamp(0.0, 0.95)
+                                        as f32;
+                                    let elapsed_secs = started_at.elapsed().as_secs_f64();
+                                    let eta_label = if frac >= 0.04 && elapsed_secs >= 1.2 {
+                                        let est_total = elapsed_secs / f64::from(frac);
+                                        let rem =
+                                            (est_total - elapsed_secs).max(1.0).round() as u64;
+                                        format_eta_remaining(rem)
                                     } else {
-                                        err.to_string()
+                                        "Calculando tempo...".to_owned()
                                     };
+                                    let stage = format!(
+                                        "Analisando vídeo base ({group_count} takes em paralelo)..."
+                                    );
+                                    let w = weak_ui.clone();
                                     let _ = slint::invoke_from_event_loop(move || {
-                                        if let Some(win) = weak_ui.upgrade() {
-                                            win.set_is_auto_editing(false);
-                                            win.set_auto_edit_progress(0.0);
-                                            win.set_auto_edit_error(SharedString::from(msg));
+                                        if let Some(win) = w.upgrade() {
+                                            win.set_auto_edit_progress(frac);
+                                            win.set_auto_edit_eta_label(SharedString::from(
+                                                eta_label,
+                                            ));
+                                            win.set_auto_edit_stage_label(SharedString::from(
+                                                stage,
+                                            ));
                                         }
                                     });
-                                    return;
+                                };
+
+                                match scanner.scan_clip_motion(
+                                    &src_path,
+                                    min_in,
+                                    max_out,
+                                    DEFAULT_SCAN_FPS,
+                                    &cancel_flag,
+                                    &mut on_group_progress,
+                                ) {
+                                    Ok(all_samples) => {
+                                        store_cached_motion(
+                                            &scan_cache,
+                                            &src_path,
+                                            min_in,
+                                            max_out,
+                                            &all_samples,
+                                        );
+                                        for &idx in &group_indices {
+                                            let w = &windows[idx];
+                                            let start_pos = all_samples
+                                                .partition_point(|s| s.timestamp_ms < w.in_ms);
+                                            let end_pos = all_samples
+                                                .partition_point(|s| s.timestamp_ms <= w.out_ms);
+                                            samples_slots[idx] =
+                                                Some(all_samples[start_pos..end_pos].to_vec());
+                                        }
+                                        initial_done_ms =
+                                            initial_done_ms.saturating_add(group_covered_ms);
+                                    }
+                                    Err(err) => {
+                                        scan_err = Some(err.to_string());
+                                        break;
+                                    }
                                 }
                             }
+                        }
+
+                        // 2. Scan remaining uncached clips: parallel worker pool across takes when
+                        //    multiple takes are pending, or single-clip internal chunking when 1.
+                        if scan_err.is_none()
+                            && !cancel_flag.load(Ordering::Relaxed)
+                            && !stop_flag.load(Ordering::Relaxed)
+                            && !pending_indices.is_empty()
+                        {
+                            scan_err = if pending_indices.len() <= 1 {
+                            let mut last_ui_push = Instant::now()
+                                .checked_sub(Duration::from_millis(500))
+                                .unwrap_or_else(Instant::now);
+                            let mut err_out: Option<String> = None;
+
+                            for &idx in &pending_indices {
+                                if cancel_flag.load(Ordering::Relaxed)
+                                    || stop_flag.load(Ordering::Relaxed)
+                                {
+                                    break;
+                                }
+                                let win_clip = &windows[idx];
+                                let clip_num = idx + 1;
+                                let mut on_progress = |clip_scanned_ms: u64| {
+                                    if stop_flag.load(Ordering::Relaxed) {
+                                        cancel_flag.store(true, Ordering::Release);
+                                        return;
+                                    }
+                                    let now = Instant::now();
+                                    if now.duration_since(last_ui_push) < Duration::from_millis(120)
+                                    {
+                                        return;
+                                    }
+                                    last_ui_push = now;
+
+                                    let global_done =
+                                        initial_done_ms.saturating_add(clip_scanned_ms);
+                                    let frac = ((global_done as f64 / total_raw_ms as f64) * 0.95)
+                                        .clamp(0.0, 0.95)
+                                        as f32;
+                                    let elapsed_secs = started_at.elapsed().as_secs_f64();
+                                    let eta_label = if frac >= 0.04 && elapsed_secs >= 1.2 {
+                                        let est_total = elapsed_secs / f64::from(frac);
+                                        let rem =
+                                            (est_total - elapsed_secs).max(1.0).round() as u64;
+                                        format_eta_remaining(rem)
+                                    } else {
+                                        "Calculando tempo...".to_owned()
+                                    };
+                                    let stage =
+                                        format!("Analisando take {clip_num} de {total_clips}...");
+                                    let w = weak_ui.clone();
+                                    let _ = slint::invoke_from_event_loop(move || {
+                                        if let Some(win) = w.upgrade() {
+                                            win.set_auto_edit_progress(frac);
+                                            win.set_auto_edit_eta_label(SharedString::from(
+                                                eta_label,
+                                            ));
+                                            win.set_auto_edit_stage_label(SharedString::from(
+                                                stage,
+                                            ));
+                                        }
+                                    });
+                                };
+
+                                match scanner.scan_clip_motion(
+                                    &win_clip.source_path,
+                                    win_clip.in_ms,
+                                    win_clip.out_ms,
+                                    DEFAULT_SCAN_FPS,
+                                    &cancel_flag,
+                                    &mut on_progress,
+                                ) {
+                                    Ok(samples) => {
+                                        store_cached_motion(
+                                            &scan_cache,
+                                            &win_clip.source_path,
+                                            win_clip.in_ms,
+                                            win_clip.out_ms,
+                                            &samples,
+                                        );
+                                        samples_slots[idx] = Some(samples);
+                                    }
+                                    Err(err) => {
+                                        err_out = Some(err.to_string());
+                                        break;
+                                    }
+                                }
+                            }
+                            err_out
+                        } else {
+                            use std::sync::atomic::AtomicUsize;
+
+                            let batch_is_long = total_raw_ms >= 90_000;
+                            let worker_count =
+                                recommended_scan_worker_count().min(pending_indices.len());
+                            let next_job = AtomicUsize::new(0);
+                            let completed_takes =
+                                AtomicUsize::new(total_clips.saturating_sub(pending_indices.len()));
+                            let shared_slots: Mutex<Vec<Option<Vec<MotionSample>>>> =
+                                Mutex::new(samples_slots);
+                            let first_error: Mutex<Option<String>> = Mutex::new(None);
+                            let (prog_tx, prog_rx) = std::sync::mpsc::channel::<(usize, u64)>();
+
+                            std::thread::scope(|scope| {
+                                for _ in 0..worker_count {
+                                    let tx = prog_tx.clone();
+                                    let next_ref = &next_job;
+                                    let done_ref = &completed_takes;
+                                    let pending_ref = &pending_indices;
+                                    let windows_ref = &windows;
+                                    let slots_ref = &shared_slots;
+                                    let err_ref = &first_error;
+                                    let cancel_ref = &cancel_flag;
+                                    let stop_ref = &stop_flag;
+                                    let cache_ref = &scan_cache;
+
+                                    scope.spawn(move || loop {
+                                        if cancel_ref.load(Ordering::Relaxed)
+                                            || stop_ref.load(Ordering::Relaxed)
+                                        {
+                                            cancel_ref.store(true, Ordering::Release);
+                                            break;
+                                        }
+                                        let job_pos = next_ref.fetch_add(1, Ordering::Relaxed);
+                                        let Some(&clip_idx) = pending_ref.get(job_pos) else {
+                                            break;
+                                        };
+                                        let win_clip = &windows_ref[clip_idx];
+                                        let clip_dur = win_clip.raw_duration_ms();
+                                        let mut last_sent = Instant::now()
+                                            .checked_sub(Duration::from_millis(200))
+                                            .unwrap_or_else(Instant::now);
+
+                                        let mut on_clip_progress = |scanned_ms: u64| {
+                                            if stop_ref.load(Ordering::Relaxed) {
+                                                cancel_ref.store(true, Ordering::Release);
+                                                return;
+                                            }
+                                            let now = Instant::now();
+                                            if now.duration_since(last_sent)
+                                                >= Duration::from_millis(100)
+                                                || scanned_ms >= clip_dur
+                                            {
+                                                last_sent = now;
+                                                let _ = tx.send((clip_idx, scanned_ms));
+                                            }
+                                        };
+
+                                        match scanner.scan_clip_for_batch(
+                                            &win_clip.source_path,
+                                            win_clip.in_ms,
+                                            win_clip.out_ms,
+                                            DEFAULT_SCAN_FPS,
+                                            batch_is_long,
+                                            cancel_ref,
+                                            &mut on_clip_progress,
+                                        ) {
+                                            Ok(samples) => {
+                                                store_cached_motion(
+                                                    cache_ref,
+                                                    &win_clip.source_path,
+                                                    win_clip.in_ms,
+                                                    win_clip.out_ms,
+                                                    &samples,
+                                                );
+                                                if let Ok(mut guard) = slots_ref.lock() {
+                                                    guard[clip_idx] = Some(samples);
+                                                }
+                                                done_ref.fetch_add(1, Ordering::Relaxed);
+                                                let _ = tx.send((clip_idx, clip_dur));
+                                            }
+                                            Err(err) => {
+                                                if let Ok(mut guard) = err_ref.lock() {
+                                                    if guard.is_none() {
+                                                        *guard = Some(err.to_string());
+                                                    }
+                                                }
+                                                cancel_ref.store(true, Ordering::Release);
+                                                break;
+                                            }
+                                        }
+                                    });
+                                }
+                                drop(prog_tx);
+
+                                let mut per_clip_ms = vec![0u64; total_clips];
+                                for (idx, win_clip) in windows.iter().enumerate() {
+                                    if !pending_indices.contains(&idx) {
+                                        per_clip_ms[idx] = win_clip.raw_duration_ms();
+                                    }
+                                }
+                                let mut last_ui_push = Instant::now()
+                                    .checked_sub(Duration::from_millis(500))
+                                    .unwrap_or_else(Instant::now);
+
+                                while let Ok((clip_idx, ms)) = prog_rx.recv() {
+                                    if let Some(slot) = per_clip_ms.get_mut(clip_idx) {
+                                        *slot = (*slot).max(ms);
+                                    }
+                                    let now = Instant::now();
+                                    if now.duration_since(last_ui_push) < Duration::from_millis(120)
+                                    {
+                                        continue;
+                                    }
+                                    last_ui_push = now;
+
+                                    let global_done: u64 = per_clip_ms.iter().sum();
+                                    let frac = ((global_done as f64 / total_raw_ms as f64) * 0.95)
+                                        .clamp(0.0, 0.95)
+                                        as f32;
+                                    let elapsed_secs = started_at.elapsed().as_secs_f64();
+                                    let eta_label = if frac >= 0.04 && elapsed_secs >= 1.2 {
+                                        let est_total = elapsed_secs / f64::from(frac);
+                                        let rem =
+                                            (est_total - elapsed_secs).max(1.0).round() as u64;
+                                        format_eta_remaining(rem)
+                                    } else {
+                                        "Calculando tempo...".to_owned()
+                                    };
+                                    let done_count = completed_takes
+                                        .load(Ordering::Relaxed)
+                                        .saturating_add(1)
+                                        .min(total_clips);
+                                    let stage = format!(
+                                        "Analisando take {done_count} de {total_clips} ({worker_count}x paralelo)..."
+                                    );
+                                    let w = weak_ui.clone();
+                                    let _ = slint::invoke_from_event_loop(move || {
+                                        if let Some(win) = w.upgrade() {
+                                            win.set_auto_edit_progress(frac);
+                                            win.set_auto_edit_eta_label(SharedString::from(
+                                                eta_label,
+                                            ));
+                                            win.set_auto_edit_stage_label(SharedString::from(
+                                                stage,
+                                            ));
+                                        }
+                                    });
+                                }
+                            });
+
+                            samples_slots = shared_slots
+                                .into_inner()
+                                .unwrap_or_else(|e| e.into_inner());
+                            first_error.into_inner().unwrap_or_else(|e| e.into_inner())
+                        };
+                        }
+
+                        if let Some(err_msg) = scan_err {
+                            let was_cancelled = cancel_flag.load(Ordering::Relaxed)
+                                || stop_flag.load(Ordering::Relaxed);
+                            let msg = if was_cancelled {
+                                String::new()
+                            } else {
+                                err_msg
+                            };
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(win) = weak_ui.upgrade() {
+                                    win.set_is_auto_editing(false);
+                                    win.set_auto_edit_progress(0.0);
+                                    win.set_auto_edit_error(SharedString::from(msg));
+                                }
+                            });
+                            return;
                         }
 
                         if cancel_flag.load(Ordering::Relaxed) || stop_flag.load(Ordering::Relaxed)
@@ -4361,6 +4704,11 @@ fn run_project_export_and_voiceover_worker(
                             });
                             return;
                         }
+
+                        let samples_per_clip: Vec<Vec<MotionSample>> = samples_slots
+                            .into_iter()
+                            .map(|slot| slot.unwrap_or_default())
+                            .collect();
 
                         {
                             let w = weak_ui.clone();
@@ -4461,6 +4809,16 @@ fn run_project_export_and_voiceover_worker(
                             output = %final_output.display(),
                             "starting mp4 export with selected options"
                         );
+
+                        {
+                            let enc_label = active_encoder_label(preset.video_codec).to_owned();
+                            let w_enc = weak_ui.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(win) = w_enc.upgrade() {
+                                    win.set_export_encoder_label(SharedString::from(enc_label));
+                                }
+                            });
+                        }
 
                         let result = exporter_clone.export_with_progress(
                             &timeline,
@@ -5050,14 +5408,10 @@ fn lookup_cached_motion(
     let entries = guard.get(&key)?;
     for entry in entries {
         if entry.in_ms <= in_ms && entry.out_ms >= out_ms {
-            let sliced: Vec<MotionSample> = entry
-                .samples
-                .iter()
-                .copied()
-                .filter(|s| s.timestamp_ms >= in_ms && s.timestamp_ms <= out_ms)
-                .collect();
-            if !sliced.is_empty() {
-                return Some(sliced);
+            let start_pos = entry.samples.partition_point(|s| s.timestamp_ms < in_ms);
+            let end_pos = entry.samples.partition_point(|s| s.timestamp_ms <= out_ms);
+            if end_pos > start_pos {
+                return Some(entry.samples[start_pos..end_pos].to_vec());
             }
         }
     }

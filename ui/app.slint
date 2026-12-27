@@ -174,7 +174,8 @@ export component MainWindow inherits Window {
     in-out property <int> export-fps-index: 0;
     in-out property <int> export-codec-index: 0;
     in-out property <string> export-output-path: "nitiscut_export.mp4";
-    in-out property <string> export-strategy-hint: "FFmpeg -c copy (se o vÃƒÆ’Ã‚Â­deo original coincidir) ou re-encode automÃƒÆ’Ã‚Â¡tico";
+    in-out property <string> export-strategy-hint: "FFmpeg -c copy (se o vídeo original coincidir) ou re-encode automático";
+    in-out property <string> export-encoder-label: "Detectando GPU...";
     in-out property <bool> is-exporting: false;
     in-out property <bool> is-picking-export-path: false;
     in-out property <bool> export-completed: false;
@@ -949,6 +950,7 @@ export component MainWindow inherits Window {
             selected-codec-index <=> root.export-codec-index;
             output-path: root.export-output-path;
             strategy-hint: root.export-strategy-hint;
+            encoder-label: root.export-encoder-label;
             is-exporting: root.is-exporting;
             is-picking-path: root.is-picking-export-path;
             export-completed: root.export-completed;
