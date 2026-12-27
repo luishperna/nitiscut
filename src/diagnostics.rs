@@ -1,24 +1,81 @@
-//! Persistent diagnostic file logging and hardware/RAM telemetry.
+//! Persistent, subsystem-separated diagnostic file logging and hardware/RAM telemetry.
 //!
-//! In Windows release builds (`windows_subsystem = "windows"`), stdout/stderr are detached.
-//! Writing structured `tracing` logs directly to `%LOCALAPPDATA%\NitisCut\logs\` with
-//! immediate flush guarantees every hardware detail, FFmpeg command, stderr warning, and
-//! progress heartbeat is captured on disk for post-mortem troubleshooting.
+//! Each app session creates a timestamped directory under `%LOCALAPPDATA%\NitisCut\logs\`
+//! (retaining the 10 most recent sessions) and automatically routes `tracing` events by
+//! target into dedicated, lazily-created log files so logs never mix together:
+//! - `system.log`    — startup, hardware/GPU/RAM/FFmpeg, UI modes, power guard, general errors
+//! - `export.log`    — FFmpeg export probing, dynamic policy, per-chunk progress, stderr, heartbeats
+//! - `auto_edit.log` — Auto-Edit motion scanning, cache hits, worker pool, plan results
+//! - `updater.log`   — GitHub Releases check, Ed25519/SHA-256 verification, installer launch
+//! - `capture.log`   — camera/microphone lifecycle, motion auto-cut recording, live voiceover
 
 use nitiscut_media_io::{
     background_command, detect_hardware_encoder, detect_hardware_hevc_encoder,
     resolve_ffmpeg_binary, resolve_ffprobe_binary,
 };
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use tracing::Metadata;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::EnvFilter;
 
-const MAX_RETAINED_LOGS: usize = 10;
+const MAX_RETAINED_SESSIONS: usize = 10;
 
-/// Returns the standard per-user directory where NitisCut writes diagnostic `.log` files.
+static ACTIVE_SESSION_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Logical subsystem buckets mapped to separate `.log` files inside each session folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LogCategory {
+    /// App lifecycle, hardware snapshot, projects, UI modes, power guard, general events.
+    System,
+    /// Video export pipeline, probing, chunks, FFmpeg stderr and heartbeats.
+    Export,
+    /// Automatic editing, motion scanning, cache hits, and segment planning.
+    AutoEdit,
+    /// Self-updater checks, Ed25519/SHA-256 validation, download and installer launch.
+    Updater,
+    /// Camera/microphone hardware, motion recording, and voiceover recording.
+    Capture,
+}
+
+impl LogCategory {
+    /// Filename inside the active session log directory.
+    #[must_use]
+    pub const fn file_name(self) -> &'static str {
+        match self {
+            Self::System => "system.log",
+            Self::Export => "export.log",
+            Self::AutoEdit => "auto_edit.log",
+            Self::Updater => "updater.log",
+            Self::Capture => "capture.log",
+        }
+    }
+
+    /// Maps a `tracing` target string to its dedicated log category.
+    #[must_use]
+    pub fn from_target(target: &str) -> Self {
+        let t = target.to_ascii_lowercase();
+        if t.contains("updater") {
+            Self::Updater
+        } else if t.contains("exporter") || t.contains("::export") {
+            Self::Export
+        } else if t.contains("motion_scanner")
+            || t.contains("nitiscut_motion")
+            || t.contains("auto_edit")
+        {
+            Self::AutoEdit
+        } else if t.contains("capture") || t.contains("recorder") || t.contains("voiceover") {
+            Self::Capture
+        } else {
+            Self::System
+        }
+    }
+}
+
+/// Returns the standard per-user root directory where NitisCut stores diagnostic log sessions.
 #[must_use]
 pub fn logs_dir() -> PathBuf {
     #[cfg(target_os = "windows")]
@@ -37,6 +94,12 @@ pub fn logs_dir() -> PathBuf {
             .join("logs");
     }
     PathBuf::from("nitiscut_logs")
+}
+
+/// Returns the current app session's log directory (falling back to [`logs_dir`]).
+#[must_use]
+pub fn active_session_dir() -> PathBuf {
+    ACTIVE_SESSION_DIR.get().cloned().unwrap_or_else(logs_dir)
 }
 
 /// Snapshot of physical system RAM usage.
@@ -107,28 +170,55 @@ pub fn system_memory_snapshot() -> Option<SystemMemorySnapshot> {
     None
 }
 
+struct RoutedFiles {
+    session_dir: PathBuf,
+    open_files: Mutex<HashMap<LogCategory, File>>,
+}
+
+impl RoutedFiles {
+    fn write_to(&self, category: LogCategory, buf: &[u8]) {
+        let Ok(mut map) = self.open_files.lock() else {
+            return;
+        };
+        if let std::collections::hash_map::Entry::Vacant(slot) = map.entry(category) {
+            let path = self.session_dir.join(category.file_name());
+            if let Ok(file) = OpenOptions::new().create(true).append(true).open(&path) {
+                slot.insert(file);
+            }
+        }
+        if let Some(file) = map.get_mut(&category) {
+            let _ = file.write_all(buf);
+            let _ = file.flush();
+        }
+    }
+
+    fn flush_category(&self, category: LogCategory) {
+        if let Ok(mut map) = self.open_files.lock() {
+            if let Some(file) = map.get_mut(&category) {
+                let _ = file.flush();
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
-struct TeeLogMaker {
-    file: Option<Arc<Mutex<File>>>,
+struct RoutedLogMaker {
+    files: Arc<RoutedFiles>,
     also_stderr: bool,
 }
 
-struct TeeLogWriter {
-    file: Option<Arc<Mutex<File>>>,
+struct RoutedLogWriter {
+    files: Arc<RoutedFiles>,
+    category: LogCategory,
     also_stderr: bool,
 }
 
-impl Write for TeeLogWriter {
+impl Write for RoutedLogWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if self.also_stderr {
             let _ = io::stderr().write_all(buf);
         }
-        if let Some(ref f) = self.file {
-            if let Ok(mut guard) = f.lock() {
-                let _ = guard.write_all(buf);
-                let _ = guard.flush();
-            }
-        }
+        self.files.write_to(self.category, buf);
         Ok(buf.len())
     }
 
@@ -136,72 +226,82 @@ impl Write for TeeLogWriter {
         if self.also_stderr {
             let _ = io::stderr().flush();
         }
-        if let Some(ref f) = self.file {
-            if let Ok(mut guard) = f.lock() {
-                let _ = guard.flush();
-            }
-        }
+        self.files.flush_category(self.category);
         Ok(())
     }
 }
 
-impl<'a> MakeWriter<'a> for TeeLogMaker {
-    type Writer = TeeLogWriter;
+impl<'a> MakeWriter<'a> for RoutedLogMaker {
+    type Writer = RoutedLogWriter;
 
     fn make_writer(&'a self) -> Self::Writer {
-        TeeLogWriter {
-            file: self.file.clone(),
+        RoutedLogWriter {
+            files: Arc::clone(&self.files),
+            category: LogCategory::System,
+            also_stderr: self.also_stderr,
+        }
+    }
+
+    fn make_writer_for(&'a self, meta: &Metadata<'_>) -> Self::Writer {
+        RoutedLogWriter {
+            files: Arc::clone(&self.files),
+            category: LogCategory::from_target(meta.target()),
             also_stderr: self.also_stderr,
         }
     }
 }
 
-fn prune_old_logs(dir: &Path, keep: usize) {
-    let Ok(entries) = fs::read_dir(dir) else {
+fn prune_old_sessions(root: &Path, keep: usize) {
+    let Ok(entries) = fs::read_dir(root) else {
         return;
     };
-    let mut logs: Vec<(std::time::SystemTime, PathBuf)> = entries
+    let mut items: Vec<(std::time::SystemTime, PathBuf, bool)> = entries
         .filter_map(Result::ok)
         .map(|e| e.path())
         .filter(|p| {
-            p.is_file()
-                && p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with("nitiscut_") && n.ends_with(".log"))
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            (p.is_dir() && name.starts_with("session_"))
+                || (p.is_file() && name.starts_with("nitiscut_") && name.ends_with(".log"))
         })
         .map(|p| {
+            let is_dir = p.is_dir();
             let mtime = fs::metadata(&p)
                 .and_then(|m| m.modified())
                 .unwrap_or(std::time::UNIX_EPOCH);
-            (mtime, p)
+            (mtime, p, is_dir)
         })
         .collect();
 
-    logs.sort_by_key(|a| std::cmp::Reverse(a.0));
-    for (_, old_path) in logs.into_iter().skip(keep) {
-        let _ = fs::remove_file(old_path);
+    items.sort_by_key(|a| std::cmp::Reverse(a.0));
+    for (_, old_path, is_dir) in items.into_iter().skip(keep) {
+        if is_dir {
+            let _ = fs::remove_dir_all(old_path);
+        } else {
+            let _ = fs::remove_file(old_path);
+        }
     }
 }
 
-/// Initializes global `tracing` logging to a timestamped file under [`logs_dir`]
-/// (plus stderr in debug builds) and returns the active log file path.
+/// Initializes global `tracing` logging routed by subsystem into a timestamped session folder
+/// under [`logs_dir`] (plus stderr in debug builds) and returns the active session directory.
 pub fn init_logging() -> Option<PathBuf> {
-    let dir = logs_dir();
-    let _ = fs::create_dir_all(&dir);
-    prune_old_logs(&dir, MAX_RETAINED_LOGS.saturating_sub(1));
+    let root = logs_dir();
+    let _ = fs::create_dir_all(&root);
+    prune_old_sessions(&root, MAX_RETAINED_SESSIONS.saturating_sub(1));
 
     let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
-    let log_path = dir.join(format!("nitiscut_{stamp}.log"));
-    let file_handle = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)
-        .ok()
-        .map(|f| Arc::new(Mutex::new(f)));
+    let session_dir = root.join(format!("session_{stamp}"));
+    let created = fs::create_dir_all(&session_dir).is_ok();
+    if created {
+        let _ = ACTIVE_SESSION_DIR.set(session_dir.clone());
+    }
 
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    let maker = TeeLogMaker {
-        file: file_handle.clone(),
+    let maker = RoutedLogMaker {
+        files: Arc::new(RoutedFiles {
+            session_dir: session_dir.clone(),
+            open_files: Mutex::new(HashMap::new()),
+        }),
         also_stderr: cfg!(debug_assertions),
     };
 
@@ -212,11 +312,14 @@ pub fn init_logging() -> Option<PathBuf> {
         .with_writer(maker)
         .init();
 
-    if file_handle.is_some() {
-        tracing::info!(log_file = %log_path.display(), "diagnostic file logging initialized");
-        Some(log_path)
+    if created {
+        tracing::info!(
+            session_dir = %session_dir.display(),
+            "subsystem-separated diagnostic logging initialized (system/export/auto_edit/updater/capture)"
+        );
+        Some(session_dir)
     } else {
-        tracing::warn!(dir = %dir.display(), "could not create diagnostic log file");
+        tracing::warn!(dir = %session_dir.display(), "could not create diagnostic log session directory");
         None
     }
 }
@@ -292,22 +395,101 @@ pub fn log_hardware_diagnostics() {
     }
 }
 
-/// Logs current system RAM usage with a contextual stage tag (used before/after exports).
-pub fn log_memory_checkpoint(stage: &str) {
-    if let Some(mem) = system_memory_snapshot() {
-        tracing::info!(
+/// Logs current system RAM usage routed to the specified subsystem log file.
+pub fn log_memory_checkpoint(category: LogCategory, stage: &str) {
+    let Some(mem) = system_memory_snapshot() else {
+        return;
+    };
+    match category {
+        LogCategory::Export => tracing::info!(
+            target: "nitiscut::export",
             stage,
             ram_total_mb = mem.total_mb,
             ram_avail_mb = mem.available_mb,
             ram_load_pct = mem.load_percent,
             "memory checkpoint"
-        );
+        ),
+        LogCategory::AutoEdit => tracing::info!(
+            target: "nitiscut::auto_edit",
+            stage,
+            ram_total_mb = mem.total_mb,
+            ram_avail_mb = mem.available_mb,
+            ram_load_pct = mem.load_percent,
+            "memory checkpoint"
+        ),
+        LogCategory::Updater => tracing::info!(
+            target: "nitiscut::updater",
+            stage,
+            ram_total_mb = mem.total_mb,
+            ram_avail_mb = mem.available_mb,
+            ram_load_pct = mem.load_percent,
+            "memory checkpoint"
+        ),
+        LogCategory::Capture => tracing::info!(
+            target: "nitiscut::capture",
+            stage,
+            ram_total_mb = mem.total_mb,
+            ram_avail_mb = mem.available_mb,
+            ram_load_pct = mem.load_percent,
+            "memory checkpoint"
+        ),
+        LogCategory::System => tracing::info!(
+            stage,
+            ram_total_mb = mem.total_mb,
+            ram_avail_mb = mem.available_mb,
+            ram_load_pct = mem.load_percent,
+            "memory checkpoint"
+        ),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn routes_targets_to_distinct_subsystem_log_files() {
+        assert_eq!(
+            LogCategory::from_target("nitis_cut::updater"),
+            LogCategory::Updater
+        );
+        assert_eq!(
+            LogCategory::from_target("nitiscut::updater"),
+            LogCategory::Updater
+        );
+        assert_eq!(
+            LogCategory::from_target("nitiscut_media_io::exporter"),
+            LogCategory::Export
+        );
+        assert_eq!(
+            LogCategory::from_target("nitiscut::export"),
+            LogCategory::Export
+        );
+        assert_eq!(
+            LogCategory::from_target("nitiscut_media_io::motion_scanner"),
+            LogCategory::AutoEdit
+        );
+        assert_eq!(
+            LogCategory::from_target("nitiscut_motion::auto_edit"),
+            LogCategory::AutoEdit
+        );
+        assert_eq!(
+            LogCategory::from_target("nitiscut::auto_edit"),
+            LogCategory::AutoEdit
+        );
+        assert_eq!(
+            LogCategory::from_target("nitiscut_media_io::recorder"),
+            LogCategory::Capture
+        );
+        assert_eq!(
+            LogCategory::from_target("nitiscut_capture::video"),
+            LogCategory::Capture
+        );
+        assert_eq!(
+            LogCategory::from_target("nitis_cut::diagnostics"),
+            LogCategory::System
+        );
+    }
 
     #[test]
     fn logs_dir_ends_with_logs_folder() {

@@ -2320,6 +2320,12 @@ fn finalize_take_into_project(
                 let dur = probe_video_duration_ms(&path)
                     .or_else(|| started.map(|t| (t.elapsed().as_millis() as u64).max(500)))
                     .unwrap_or(1_000);
+                tracing::info!(
+                    target: "nitiscut::capture",
+                    path = %path.display(),
+                    duration_ms = dur,
+                    "recorded take finalized and saved"
+                );
                 let _ = ui_tx.try_send(BackendUiEvent::TakeRecorded {
                     output_path: path.clone(),
                     duration_ms: dur,
@@ -2342,9 +2348,9 @@ fn finalize_take_into_project(
             Err(err) => {
                 let msg = err.to_string();
                 if msg.contains("no frames") {
-                    tracing::debug!(error = %err, "take finalized with no frames");
+                    tracing::debug!(target: "nitiscut::capture", error = %err, "take finalized with no frames");
                 } else {
-                    tracing::error!(error = %err, "failed finalizing recorded take");
+                    tracing::error!(target: "nitiscut::capture", error = %err, "failed finalizing recorded take");
                     let _ = ui_tx.try_send(BackendUiEvent::RecordingNotice {
                         message: format!("Falha ao salvar take: {msg}"),
                         is_ok: false,
@@ -2381,7 +2387,7 @@ fn run_capture_orchestrator(
     let mut detector = match MotionDetector::new(MotionConfig::default()) {
         Ok(d) => d,
         Err(err) => {
-            tracing::error!(error = %err, "failed to initialize motion detector");
+            tracing::error!(target: "nitiscut::capture", error = %err, "failed to initialize motion detector");
             return;
         }
     };
@@ -2458,21 +2464,28 @@ fn run_capture_orchestrator(
                                     }
                                     Ok(_) => {}
                                     Err(err) => {
-                                        tracing::warn!(error = %err, "could not query camera profiles");
+                                        tracing::warn!(target: "nitiscut::capture", error = %err, "could not query camera profiles");
                                     }
                                 }
                             }
 
                             camera_active = true;
+                            tracing::info!(
+                                target: "nitiscut::capture",
+                                profile = ?active_profile,
+                                cameras_found = camera_devices.len(),
+                                mics_found = mic_devices.len(),
+                                "activating camera and microphone"
+                            );
                             if let Err(err) = video_source.start(active_profile) {
-                                tracing::warn!(error = %err, "could not start camera on Record mode entry");
+                                tracing::warn!(target: "nitiscut::capture", error = %err, "could not start camera on Record mode entry");
                                 let _ = ui_tx.try_send(BackendUiEvent::RecordingNotice {
                                     message: format!("Erro na câmera: {err}"),
                                     is_ok: false,
                                 });
                             }
                             if let Err(err) = audio_source.start() {
-                                tracing::warn!(error = %err, "could not start microphone on Record mode entry");
+                                tracing::warn!(target: "nitiscut::capture", error = %err, "could not start microphone on Record mode entry");
                                 let _ = ui_tx.try_send(BackendUiEvent::RecordingNotice {
                                     message: format!("Erro no microfone: {err}"),
                                     is_ok: false,
@@ -2499,7 +2512,7 @@ fn run_capture_orchestrator(
                                     win.set_motion_level(0.0);
                                 }
                             });
-                            tracing::info!("camera & microphone powered OFF to save memory");
+                            tracing::info!(target: "nitiscut::capture", "camera & microphone powered OFF to save memory");
                         }
                     }
                     RecordCommand::SetActiveProject(ws) => {
@@ -2520,7 +2533,7 @@ fn run_capture_orchestrator(
                                     is_ok: false,
                                 });
                             }
-                            tracing::info!("recording session stopped by user; staying in Record mode");
+                            tracing::info!(target: "nitiscut::capture", "recording session stopped by user; staying in Record mode");
                         } else {
                             let Some(ws) = active_project.as_ref() else {
                                 let _ = ui_tx.try_send(BackendUiEvent::RecordingNotice {
@@ -2541,7 +2554,7 @@ fn run_capture_orchestrator(
                                     .unwrap_or(active_profile);
                                 if let Some(path) = allocate_take_path(&active_project, &mut next_take_index) {
                                     if let Err(err) = recorder.start_recording(&path, rec_profile, audio_source.is_enabled()) {
-                                        tracing::error!(error = %err, "failed starting manual recording take");
+                                        tracing::error!(target: "nitiscut::capture", error = %err, "failed starting manual recording take");
                                         recording_armed = false;
                                         recording_keep_awake.take();
                                         let weak_ui = weak.clone();
@@ -2557,11 +2570,18 @@ fn run_capture_orchestrator(
                                             is_ok: false,
                                         });
                                     } else {
+                                        tracing::info!(
+                                            target: "nitiscut::capture",
+                                            path = %path.display(),
+                                            profile = ?rec_profile,
+                                            mic_enabled = audio_source.is_enabled(),
+                                            "manual recording take started"
+                                        );
                                         take_started_at = Some(Instant::now());
                                     }
                                 }
                             } else {
-                                tracing::info!("motion auto-cut armed: waiting for motion to record takes");
+                                tracing::info!(target: "nitiscut::capture", "motion auto-cut armed: waiting for motion to record takes");
                             }
                         }
                     }
@@ -2585,7 +2605,7 @@ fn run_capture_orchestrator(
                             let _ = video_source.stop();
                             last_frame_dims = None;
                             if let Err(err) = video_source.start(profile) {
-                                tracing::warn!(error = %err, ?profile, "could not switch camera profile");
+                                tracing::warn!(target: "nitiscut::capture", error = %err, ?profile, "could not switch camera profile");
                             }
                         }
                     }
@@ -2605,7 +2625,7 @@ fn run_capture_orchestrator(
                                 let _ = video_source.stop();
                                 last_frame_dims = None;
                                 if let Err(err) = video_source.start(profile) {
-                                    tracing::warn!(error = %err, ?profile, "could not switch camera profile");
+                                    tracing::warn!(target: "nitiscut::capture", error = %err, ?profile, "could not switch camera profile");
                                 }
                             }
                         }
@@ -2632,7 +2652,7 @@ fn run_capture_orchestrator(
                         }
                         if was_active {
                             if let Err(err) = video_source.start(active_profile) {
-                                tracing::warn!(error = %err, idx, "could not switch camera device");
+                                tracing::warn!(target: "nitiscut::capture", error = %err, idx, "could not switch camera device");
                                 let _ = ui_tx.try_send(BackendUiEvent::RecordingNotice {
                                     message: format!("Erro ao trocar câmera: {err}"),
                                     is_ok: false,
@@ -2646,7 +2666,7 @@ fn run_capture_orchestrator(
                         if camera_active {
                             let _ = audio_source.stop();
                             if let Err(err) = audio_source.start() {
-                                tracing::warn!(error = %err, idx, "could not switch mic device");
+                                tracing::warn!(target: "nitiscut::capture", error = %err, idx, "could not switch mic device");
                                 let _ = ui_tx.try_send(BackendUiEvent::RecordingNotice {
                                     message: format!("Erro ao trocar microfone: {err}"),
                                     is_ok: false,
@@ -2675,12 +2695,19 @@ fn run_capture_orchestrator(
                                     .unwrap_or(active_profile);
                                 if let Some(path) = allocate_take_path(&active_project, &mut next_take_index) {
                                     if let Err(err) = recorder.start_recording(&path, rec_profile, audio_source.is_enabled()) {
-                                        tracing::error!(error = %err, "failed starting motion-triggered take");
+                                        tracing::error!(target: "nitiscut::capture", error = %err, "failed starting motion-triggered take");
                                         let _ = ui_tx.try_send(BackendUiEvent::RecordingNotice {
                                             message: format!("Erro ao gravar: {err}"),
                                             is_ok: false,
                                         });
                                     } else {
+                                        tracing::info!(
+                                            target: "nitiscut::capture",
+                                            path = %path.display(),
+                                            profile = ?rec_profile,
+                                            mic_enabled = audio_source.is_enabled(),
+                                            "motion-triggered take started"
+                                        );
                                         take_started_at = Some(Instant::now());
                                         for pre_frame in detector.drain_pre_roll() {
                                             let _ = recorder.push_video_frame(&pre_frame);
@@ -2776,7 +2803,7 @@ fn run_capture_orchestrator(
                             }
                         }
                         if let Some(err_msg) = write_failed {
-                            tracing::error!(error = %err_msg, "recording video write failed");
+                            tracing::error!(target: "nitiscut::capture", error = %err_msg, "recording video write failed");
                             recording_armed = false;
                             recording_keep_awake.take();
                             post_roll_buffer.clear();
@@ -3585,7 +3612,7 @@ fn run_project_export_and_voiceover_worker(
                 open_folder_in_file_manager(&projects_root);
             }
             Ok(ExportCommand::OpenLogsInExplorer) => {
-                let dir = crate::diagnostics::logs_dir();
+                let dir = crate::diagnostics::active_session_dir();
                 let _ = std::fs::create_dir_all(&dir);
                 open_folder_in_file_manager(&dir);
             }
@@ -3810,7 +3837,7 @@ fn run_project_export_and_voiceover_worker(
                     }
                 };
                 if let Err(err) = voiceover.start(&vo_path) {
-                    tracing::error!(error = %err, "failed to start live voiceover (RF10)");
+                    tracing::error!(target: "nitiscut::capture", error = %err, path = %vo_path.display(), "failed to start live voiceover (RF10)");
                     let _ = ui_tx.try_send(BackendUiEvent::RecordingNotice {
                         message: format!("Erro na narração: {err}"),
                         is_ok: false,
@@ -3825,6 +3852,12 @@ fn run_project_export_and_voiceover_worker(
                         }
                     });
                 } else {
+                    tracing::info!(
+                        target: "nitiscut::capture",
+                        path = %vo_path.display(),
+                        start_ms,
+                        "live voiceover recording started (RF10)"
+                    );
                     voiceover_keep_awake.replace(power.acquire_display("voiceover"));
                     // Spawn a lightweight VU poller while voiceover is recording
                     let vu_handle = voiceover.level_handle();
@@ -3874,6 +3907,13 @@ fn run_project_export_and_voiceover_worker(
                     editor_playing.store(false, Ordering::Release);
                     match voiceover.stop() {
                         Ok(recorded) => {
+                            tracing::info!(
+                                target: "nitiscut::capture",
+                                path = %recorded.output_path.display(),
+                                start_ms = active_vo_start_ms,
+                                duration_ms = recorded.duration_ms,
+                                "live voiceover finalized"
+                            );
                             let vo_path = recorded.output_path.clone();
                             let _ = ui_tx.try_send(BackendUiEvent::VoiceoverFinalized {
                                 output_path: recorded.output_path,
@@ -3889,7 +3929,7 @@ fn run_project_export_and_voiceover_worker(
                             );
                         }
                         Err(err) => {
-                            tracing::error!(error = %err, "failed to finalize live voiceover");
+                            tracing::error!(target: "nitiscut::capture", error = %err, "failed to finalize live voiceover");
                             let _ = ui_tx.try_send(BackendUiEvent::RecordingNotice {
                                 message: format!("Erro ao salvar narração: {err}"),
                                 is_ok: false,
@@ -4303,6 +4343,7 @@ fn run_project_export_and_voiceover_worker(
                     .name("nitiscut-auto-edit".to_owned())
                     .spawn(move || {
                         let _keep_awake = power_auto.acquire_system("auto_edit");
+                        let auto_edit_started = Instant::now();
                         let scanner = FfmpegMotionScanner::default();
                         let total_clips = windows.len();
                         let total_raw_ms: u64 = windows
@@ -4310,6 +4351,23 @@ fn run_project_export_and_voiceover_worker(
                             .map(SourceClipWindow::raw_duration_ms)
                             .sum::<u64>()
                             .max(1);
+
+                        crate::diagnostics::log_memory_checkpoint(
+                            crate::diagnostics::LogCategory::AutoEdit,
+                            "auto_edit_start",
+                        );
+                        tracing::info!(
+                            target: "nitiscut::auto_edit",
+                            total_clips,
+                            total_raw_ms,
+                            original_duration_ms,
+                            mode = ?config.mode,
+                            speed = config.speed.value(),
+                            target_duration = ?config.target_duration,
+                            sensitivity = ?config.sensitivity,
+                            mute_audio = config.mute_original_audio,
+                            "starting automatic edit analysis"
+                        );
 
                         // 1. Resolve cached takes upfront so only uncached clips hit FFmpeg.
                         let mut samples_slots: Vec<Option<Vec<MotionSample>>> =
@@ -4380,6 +4438,17 @@ fn run_project_export_and_voiceover_worker(
                         }
                         pending_indices.sort_unstable();
 
+                        tracing::info!(
+                            target: "nitiscut::auto_edit",
+                            cached_clips = total_clips.saturating_sub(uncached_indices.len()),
+                            uncached_clips = uncached_indices.len(),
+                            cached_ms = cached_done_ms,
+                            uncached_ms = uncached_total_ms,
+                            consolidated_groups = consolidated_groups.len(),
+                            pending_clips = pending_indices.len(),
+                            "auto-edit scan plan prepared"
+                        );
+
                         let mut scan_err: Option<String> = None;
 
                         if !consolidated_groups.is_empty() {
@@ -4399,6 +4468,15 @@ fn run_project_export_and_voiceover_worker(
                                     .map(|&i| windows[i].raw_duration_ms())
                                     .sum();
                                 let group_count = group_indices.len();
+                                tracing::info!(
+                                    target: "nitiscut::auto_edit",
+                                    source = %src_path.display(),
+                                    group_count,
+                                    min_in_ms = min_in,
+                                    max_out_ms = max_out,
+                                    span_ms,
+                                    "scanning consolidated take group"
+                                );
 
                                 let mut on_group_progress = |scanned_ms: u64| {
                                     if stop_flag.load(Ordering::Relaxed) {
@@ -4609,6 +4687,13 @@ fn run_project_export_and_voiceover_worker(
                             }
 
                             let worker_count = max_workers.min(jobs.len()).max(1);
+                            tracing::info!(
+                                target: "nitiscut::auto_edit",
+                                jobs_count = jobs.len(),
+                                worker_count,
+                                batch_is_long,
+                                "launching parallel auto-edit scan pool"
+                            );
                             let next_job = AtomicUsize::new(0);
                             let completed_takes =
                                 AtomicUsize::new(total_clips.saturating_sub(pending_indices.len()));
@@ -4802,6 +4887,24 @@ fn run_project_export_and_voiceover_worker(
                         if let Some(err_msg) = scan_err {
                             let was_cancelled = cancel_flag.load(Ordering::Relaxed)
                                 || stop_flag.load(Ordering::Relaxed);
+                            if was_cancelled {
+                                tracing::info!(
+                                    target: "nitiscut::auto_edit",
+                                    elapsed_ms = auto_edit_started.elapsed().as_millis() as u64,
+                                    "auto-edit cancelled during scan"
+                                );
+                            } else {
+                                tracing::error!(
+                                    target: "nitiscut::auto_edit",
+                                    elapsed_ms = auto_edit_started.elapsed().as_millis() as u64,
+                                    error = %err_msg,
+                                    "auto-edit scan failed"
+                                );
+                            }
+                            crate::diagnostics::log_memory_checkpoint(
+                                crate::diagnostics::LogCategory::AutoEdit,
+                                "auto_edit_end",
+                            );
                             let msg = if was_cancelled {
                                 String::new()
                             } else {
@@ -4819,6 +4922,15 @@ fn run_project_export_and_voiceover_worker(
 
                         if cancel_flag.load(Ordering::Relaxed) || stop_flag.load(Ordering::Relaxed)
                         {
+                            tracing::info!(
+                                target: "nitiscut::auto_edit",
+                                elapsed_ms = auto_edit_started.elapsed().as_millis() as u64,
+                                "auto-edit cancelled by user"
+                            );
+                            crate::diagnostics::log_memory_checkpoint(
+                                crate::diagnostics::LogCategory::AutoEdit,
+                                "auto_edit_end",
+                            );
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(win) = weak_ui.upgrade() {
                                     win.set_is_auto_editing(false);
@@ -4855,6 +4967,20 @@ fn run_project_export_and_voiceover_worker(
                             original_duration_ms,
                         ) {
                             Ok(plan) => {
+                                tracing::info!(
+                                    target: "nitiscut::auto_edit",
+                                    elapsed_ms = auto_edit_started.elapsed().as_millis() as u64,
+                                    generated_segments = plan.segments.len(),
+                                    original_duration_ms = plan.original_duration_ms,
+                                    resulting_duration_ms = plan.resulting_duration_ms,
+                                    applied_speed = plan.applied_speed.value(),
+                                    mute_audio = plan.mute_audio,
+                                    "auto-edit plan completed"
+                                );
+                                crate::diagnostics::log_memory_checkpoint(
+                                    crate::diagnostics::LogCategory::AutoEdit,
+                                    "auto_edit_end",
+                                );
                                 let _ = ui_tx_auto.send(BackendUiEvent::AutoEditCompleted {
                                     clip_ids,
                                     windows,
@@ -4862,6 +4988,16 @@ fn run_project_export_and_voiceover_worker(
                                 });
                             }
                             Err(err) => {
+                                tracing::error!(
+                                    target: "nitiscut::auto_edit",
+                                    elapsed_ms = auto_edit_started.elapsed().as_millis() as u64,
+                                    error = %err,
+                                    "auto-edit plan build failed"
+                                );
+                                crate::diagnostics::log_memory_checkpoint(
+                                    crate::diagnostics::LogCategory::AutoEdit,
+                                    "auto_edit_end",
+                                );
                                 let msg = err.to_string();
                                 let _ = slint::invoke_from_event_loop(move || {
                                     if let Some(win) = weak_ui.upgrade() {
@@ -4918,7 +5054,11 @@ fn run_project_export_and_voiceover_worker(
                     .name("nitiscut-export-render".to_owned())
                     .spawn(move || {
                         let _keep_awake = power_export.acquire_system("export");
-                        crate::diagnostics::log_memory_checkpoint("export_start");
+                        let export_started = Instant::now();
+                        crate::diagnostics::log_memory_checkpoint(
+                            crate::diagnostics::LogCategory::Export,
+                            "export_start",
+                        );
                         let weak_prog = weak_ui.clone();
                         let eta_estimator = RefCell::new(EtaEstimator::new(1.0, Instant::now()));
                         let last_reported = std::cell::Cell::new(-1_i32);
@@ -4926,6 +5066,7 @@ fn run_project_export_and_voiceover_worker(
                         let combined_cancel = AtomicBool::new(false);
 
                         tracing::info!(
+                            target: "nitiscut::export",
                             preset = preset.name,
                             width = preset.width,
                             height = preset.height,
@@ -4985,13 +5126,23 @@ fn run_project_export_and_voiceover_worker(
 
                         let was_cancelled = cancel_flag.load(Ordering::Acquire)
                             || combined_cancel.load(Ordering::Acquire);
-                        crate::diagnostics::log_memory_checkpoint("export_end");
+                        let export_elapsed_ms = export_started.elapsed().as_millis() as u64;
+                        crate::diagnostics::log_memory_checkpoint(
+                            crate::diagnostics::LogCategory::Export,
+                            "export_end",
+                        );
 
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(win) = weak_ui.upgrade() {
                                 win.set_is_exporting(false);
                                 match result {
                                     Ok(_report) => {
+                                        tracing::info!(
+                                            target: "nitiscut::export",
+                                            elapsed_ms = export_elapsed_ms,
+                                            output = %final_output_str,
+                                            "ffmpeg export completed successfully"
+                                        );
                                         win.set_export_output_path(SharedString::from(
                                             final_output_str,
                                         ));
@@ -5009,10 +5160,19 @@ fn run_project_export_and_voiceover_worker(
                                         ));
                                         win.set_export_completed(false);
                                         if was_cancelled {
-                                            tracing::info!("ffmpeg export cancelled by user");
+                                            tracing::info!(
+                                                target: "nitiscut::export",
+                                                elapsed_ms = export_elapsed_ms,
+                                                "ffmpeg export cancelled by user"
+                                            );
                                             win.set_export_error(SharedString::new());
                                         } else {
-                                            tracing::error!(error = %err, "ffmpeg export failed");
+                                            tracing::error!(
+                                                target: "nitiscut::export",
+                                                elapsed_ms = export_elapsed_ms,
+                                                error = %err,
+                                                "ffmpeg export failed"
+                                            );
                                             let friendly = match err {
                                                 nitiscut_domain::DomainError::PortFailure(msg) => {
                                                     msg
