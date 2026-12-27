@@ -218,3 +218,32 @@ fn dropped_media_classifier_handles_videos_images_audio_and_rejects_unknown() {
         None
     );
 }
+
+#[test]
+fn export_filename_helpers_preserve_folder_and_sanitize_name() {
+    use nitiscut_ui::export_vm::{build_export_output_path, extract_export_file_stem};
+
+    let current = PathBuf::from("C:/Exports/Projeto_export.mp4");
+    assert_eq!(extract_export_file_stem(&current), "Projeto_export");
+
+    assert_eq!(
+        build_export_output_path(&current, "Pintura v2"),
+        PathBuf::from("C:/Exports/Pintura v2.mp4")
+    );
+    assert_eq!(
+        build_export_output_path(&current, "Meu Video.MP4"),
+        PathBuf::from("C:/Exports/Meu Video.mp4")
+    );
+    assert_eq!(
+        build_export_output_path(&current, "  video: final/reels?  "),
+        PathBuf::from("C:/Exports/video final reels.mp4")
+    );
+    assert_eq!(
+        build_export_output_path(&current, "   "),
+        PathBuf::from("C:/Exports/nitiscut_export.mp4")
+    );
+    assert_eq!(
+        build_export_output_path(&current, "CON"),
+        PathBuf::from("C:/Exports/nitiscut_export.mp4")
+    );
+}

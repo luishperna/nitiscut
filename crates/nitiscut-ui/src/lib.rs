@@ -10,7 +10,10 @@ pub mod timeline_vm;
 
 use crossbeam_channel::Sender;
 use editor_vm::build_inspector_state;
-use export_vm::{classify_dropped_media_path, DroppedMediaKind, ExportCommand, ExportViewModel};
+use export_vm::{
+    build_export_output_path, classify_dropped_media_path, extract_export_file_stem,
+    DroppedMediaKind, ExportCommand, ExportViewModel,
+};
 use nitiscut_domain::{
     snap_position_ms, snap_range_ms, AspectRatio, CropFrame, DomainEvent, MotionState,
     OverlayContent, OverlayItem, OverlayPosition, PlaybackSpeed, TimecodeMs, VolumeLevel,
@@ -2757,6 +2760,12 @@ pub fn wire_editor_and_export_controls(
             let res_idx = win.get_export_resolution_index();
             let fps_idx = win.get_export_fps_index();
             let codec_idx = win.get_export_codec_index();
+            let current_path = PathBuf::from(win.get_export_output_path().as_str());
+            if win.get_export_file_name().trim().is_empty() {
+                win.set_export_file_name(SharedString::from(extract_export_file_stem(
+                    &current_path,
+                )));
+            }
             let mut evm = export_vm.borrow_mut();
             evm.is_vertical = vertical;
             evm.resolution_index = res_idx;
@@ -2787,6 +2796,19 @@ pub fn wire_editor_and_export_controls(
                 win.set_export_strategy_hint(SharedString::from(
                     evm.strategy_hint(session.borrow().timeline()),
                 ));
+            }
+        });
+    }
+
+    {
+        let weak = window.as_weak();
+        window.on_export_file_name_changed(move |raw_name| {
+            if let Some(win) = weak.upgrade() {
+                let current_path = PathBuf::from(win.get_export_output_path().as_str());
+                let updated = build_export_output_path(&current_path, raw_name.as_str());
+                win.set_export_output_path(SharedString::from(updated.to_string_lossy().as_ref()));
+                win.set_export_completed(false);
+                win.set_export_error(SharedString::new());
             }
         });
     }
@@ -2940,11 +2962,22 @@ pub fn wire_editor_and_export_controls(
                 win.set_export_eta_label(SharedString::from("Calculando tempo..."));
                 let raw = win.get_export_output_path().to_string();
                 let trimmed = raw.trim();
-                if trimmed.is_empty() {
+                let base_path = if trimmed.is_empty() {
                     evm.output_path.clone()
                 } else {
                     PathBuf::from(trimmed)
-                }
+                };
+                let custom_name = win.get_export_file_name().to_string();
+                let final_path = if custom_name.trim().is_empty() {
+                    base_path
+                } else {
+                    build_export_output_path(&base_path, &custom_name)
+                };
+                win.set_export_output_path(SharedString::from(
+                    final_path.to_string_lossy().as_ref(),
+                ));
+                win.set_export_file_name(SharedString::from(extract_export_file_stem(&final_path)));
+                final_path
             } else {
                 evm.output_path.clone()
             };

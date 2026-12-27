@@ -14,6 +14,7 @@ export component ExportModal inherits Rectangle {
     // 0 = H.264 (MP4), 1 = H.265 / HEVC (MP4)
     in-out property <int> selected-codec-index: 0;
     in property <string> output-path: "nitiscut_export.mp4";
+    in-out property <string> output-file-name: "nitiscut_export";
     in property <string> strategy-hint: "FFmpeg -c copy (se o vídeo original coincidir) ou re-encode automático";
     in property <string> encoder-label: "Detectando GPU...";
     in property <bool> is-exporting: false;
@@ -25,6 +26,7 @@ export component ExportModal inherits Rectangle {
 
     callback close-requested();
     callback export-config-changed(bool, int, int, int);
+    callback export-file-name-changed(string);
     callback pick-output-path();
     callback start-export(bool, int, int, int);
     callback cancel-export();
@@ -315,12 +317,86 @@ export component ExportModal inherits Rectangle {
                 }
             }
 
+            // Output Filename Input (rename exported file for versions/variants)
+            VerticalLayout {
+                spacing: 5px;
+
+                Text {
+                    text: "NOME DO ARQUIVO";
+                    color: Theme.ink-subtle;
+                    font-size: 10px;
+                    font-weight: 700;
+                    letter-spacing: 0.6px;
+                }
+
+                Rectangle {
+                    height: 34px;
+                    border-radius: Theme.radius-sm;
+                    background: Theme.code-bg;
+                    border-width: Theme.border-width;
+                    border-color: export-name-input.has-focus ? Theme.timeline-focus : Theme.border-strong;
+                    opacity: root.is-exporting ? 0.65 : 1.0;
+                    clip: true;
+
+                    if root.output-file-name == "" : Text {
+                        x: Theme.spacing-md;
+                        y: 0px;
+                        width: parent.width - 64px;
+                        height: parent.height;
+                        text: "Nome do vídeo (ex.: pintura_v2)";
+                        color: Theme.ink-subtle;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    export-name-input := TextInput {
+                        x: Theme.spacing-md;
+                        y: 0px;
+                        width: parent.width - 64px;
+                        height: parent.height;
+                        text <=> root.output-file-name;
+                        read-only: root.is-exporting;
+                        color: Theme.ink;
+                        font-size: 11px;
+                        font-weight: 600;
+                        selection-background-color: Theme.timeline-focus;
+                        selection-foreground-color: Theme.accent-ink;
+                        vertical-alignment: center;
+                        single-line: true;
+                        edited => {
+                            root.export-file-name-changed(self.text);
+                        }
+                    }
+
+                    Rectangle {
+                        x: parent.width - 48px;
+                        y: 5px;
+                        width: 42px;
+                        height: parent.height - 10px;
+                        border-radius: Theme.radius-sm;
+                        background: Theme.surface;
+                        border-width: Theme.border-width;
+                        border-color: Theme.border-subtle;
+
+                        Text {
+                            text: ".mp4";
+                            color: Theme.ink-muted;
+                            font-size: 10px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
             // Output Path Picker & Strategy Summary
             VerticalLayout {
                 spacing: 5px;
 
                 Text {
-                    text: "ARQUIVO DE DESTINO";
+                    text: "PASTA E CAMINHO DE DESTINO";
                     color: Theme.ink-subtle;
                     font-size: 10px;
                     font-weight: 700;

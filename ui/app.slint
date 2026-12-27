@@ -190,6 +190,7 @@ export component MainWindow inherits Window {
     in-out property <int> export-fps-index: 0;
     in-out property <int> export-codec-index: 0;
     in-out property <string> export-output-path: "nitiscut_export.mp4";
+    in-out property <string> export-file-name: "nitiscut_export";
     in-out property <string> export-strategy-hint: "Cópia direta sem perda (se compatível) ou renderização automática";
     in-out property <string> export-encoder-label: "Detectando GPU...";
     in-out property <bool> is-exporting: false;
@@ -325,6 +326,7 @@ export component MainWindow inherits Window {
     // Voiceover, Export & Auto-Edit Callbacks (TASK-12, TASK-22)
     callback toggle-voiceover();
     callback export-config-changed(bool, int, int, int);
+    callback export-file-name-changed(string);
     callback pick-export-path();
     callback confirm-export(bool, int, int, int);
     callback cancel-export();
@@ -984,6 +986,7 @@ export component MainWindow inherits Window {
             selected-fps-index <=> root.export-fps-index;
             selected-codec-index <=> root.export-codec-index;
             output-path: root.export-output-path;
+            output-file-name <=> root.export-file-name;
             strategy-hint: root.export-strategy-hint;
             encoder-label: root.export-encoder-label;
             is-exporting: root.is-exporting;
@@ -996,6 +999,9 @@ export component MainWindow inherits Window {
             close-requested => { root.export-modal-open = false; }
             export-config-changed(vert, res, fps, codec) => {
                 root.export-config-changed(vert, res, fps, codec);
+            }
+            export-file-name-changed(name) => {
+                root.export-file-name-changed(name);
             }
             pick-output-path => { root.pick-export-path(); }
             start-export(vert, res, fps, codec) => {

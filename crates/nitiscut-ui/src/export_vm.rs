@@ -275,3 +275,81 @@ impl ExportViewModel {
         }
     }
 }
+
+/// Extracts the editable filename stem (without `.mp4`) from an export output path.
+#[must_use]
+pub fn extract_export_file_stem(path: &Path) -> String {
+    let raw = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("nitiscut_export");
+    raw.to_owned()
+}
+
+/// Builds a safe `.mp4` export output path by combining the parent directory of `current_path`
+/// with a sanitized stem derived from `raw_file_name` (stripping any redundant `.mp4` suffix).
+#[must_use]
+pub fn build_export_output_path(current_path: &Path, raw_file_name: &str) -> PathBuf {
+    let trimmed = raw_file_name.trim();
+    let without_ext =
+        if trimmed.len() >= 4 && trimmed[trimmed.len() - 4..].eq_ignore_ascii_case(".mp4") {
+            &trimmed[..trimmed.len() - 4]
+        } else {
+            trimmed
+        };
+
+    let cleaned: String = without_ext
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let stem = collapsed.trim_matches(|c| c == '.' || c == ' ');
+    let safe_stem = if stem.is_empty() || is_windows_reserved_stem(stem) {
+        "nitiscut_export"
+    } else {
+        stem
+    };
+    let file_name = format!("{safe_stem}.mp4");
+
+    match current_path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.join(file_name),
+        _ => PathBuf::from(file_name),
+    }
+}
+
+fn is_windows_reserved_stem(stem: &str) -> bool {
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
