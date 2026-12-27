@@ -468,6 +468,49 @@ fn save_projects_root(dir: &Path) {
     write_settings_json(&map);
 }
 
+fn load_last_export_dir() -> Option<PathBuf> {
+    let map = load_settings_json();
+    let dir_str = map.get("last_export_dir")?.as_str()?.trim();
+    if dir_str.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(dir_str);
+    path.is_dir().then_some(path)
+}
+
+fn save_last_export_dir(dir: &Path) {
+    if dir.as_os_str().is_empty() {
+        return;
+    }
+    let mut map = load_settings_json();
+    map.insert(
+        "last_export_dir".to_owned(),
+        serde_json::Value::String(dir.to_string_lossy().into_owned()),
+    );
+    write_settings_json(&map);
+}
+
+fn resolve_export_path_with_saved_dir(
+    project: &ProjectWorkspace,
+    saved_dir: Option<&Path>,
+) -> PathBuf {
+    let default_path = project.default_export_path();
+    let Some(dir) = saved_dir.filter(|d| d.is_dir()) else {
+        return default_path;
+    };
+    let file_name = default_path
+        .file_name()
+        .filter(|n| !n.is_empty())
+        .map(std::ffi::OsStr::to_os_string)
+        .unwrap_or_else(|| std::ffi::OsString::from("nitiscut_export.mp4"));
+    dir.join(file_name)
+}
+
+fn preferred_export_path_for_project(project: &ProjectWorkspace) -> PathBuf {
+    let saved = load_last_export_dir();
+    resolve_export_path_with_saved_dir(project, saved.as_deref())
+}
+
 /// Loads persisted custom keyboard shortcuts once at startup from `settings.json`.
 pub fn load_saved_shortcuts() -> std::collections::BTreeMap<String, crate::shortcuts::SavedShortcut>
 {
@@ -3419,8 +3462,9 @@ fn run_project_export_and_voiceover_worker(
                                 let weak_ren = weak.clone();
                                 let display_name = target.name.clone();
                                 let dir_str = target.root_dir.to_string_lossy().into_owned();
-                                let exp_str =
-                                    target.default_export_path().to_string_lossy().into_owned();
+                                let exp_str = preferred_export_path_for_project(&target)
+                                    .to_string_lossy()
+                                    .into_owned();
                                 let _ = slint::invoke_from_event_loop(move || {
                                     if let Some(win) = weak_ren.upgrade() {
                                         win.set_active_project_name(SharedString::from(
@@ -4469,6 +4513,7 @@ fn run_project_export_and_voiceover_worker(
                             .unwrap_or_else(|| std::ffi::OsString::from("nitiscut_export.mp4"));
 
                         let picked_str = dialog.pick_folder().map(|folder| {
+                            save_last_export_dir(&folder);
                             let mut dest = folder.join(&file_name);
                             if dest.extension().is_none() {
                                 dest.set_extension("mp4");
@@ -5572,7 +5617,9 @@ pub fn drain_backend_events(
                 window.set_last_saved_label(SharedString::new());
                 window.set_last_saved_is_ok(false);
                 window.set_export_output_path(SharedString::from(
-                    project.default_export_path().to_string_lossy().as_ref(),
+                    preferred_export_path_for_project(&project)
+                        .to_string_lossy()
+                        .as_ref(),
                 ));
                 window.set_active_mode(target_mode);
                 window.set_timeline_reveal_seq(window.get_timeline_reveal_seq().wrapping_add(1));
@@ -5917,7 +5964,7 @@ fn clean_domain_error_message(err: &DomainError) -> String {
 mod runtime_audio_tests {
     use super::active_audio_clip_at;
     use nitiscut_domain::{AudioClip, Timeline};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn active_audio_clip_includes_source_start_ms_after_split_and_trim() {
@@ -5945,5 +5992,25 @@ mod runtime_audio_tests {
         assert_eq!(idx2, 0);
         assert_eq!(moved_offset_ms, 12_500);
         assert_eq!(rem2, 17_500);
+    }
+
+    #[test]
+    fn preferred_export_path_reuses_saved_export_directory_when_available() {
+        use super::resolve_export_path_with_saved_dir;
+        use nitiscut_domain::ProjectWorkspace;
+
+        let project =
+            ProjectWorkspace::from_name(Path::new("C:/Projects"), "Pintura Mini").unwrap();
+        let existing_dir = std::env::temp_dir();
+
+        let with_saved = resolve_export_path_with_saved_dir(&project, Some(&existing_dir));
+        assert_eq!(with_saved, existing_dir.join("Pintura Mini_export.mp4"));
+
+        let missing_dir = existing_dir.join("nitiscut_definitely_nonexistent_dir_99999");
+        let with_missing = resolve_export_path_with_saved_dir(&project, Some(&missing_dir));
+        assert_eq!(with_missing, project.default_export_path());
+
+        let with_none = resolve_export_path_with_saved_dir(&project, None);
+        assert_eq!(with_none, project.default_export_path());
     }
 }
