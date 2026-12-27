@@ -2642,10 +2642,15 @@ pub fn wire_editor_and_export_controls(
         let weak = window.as_weak();
         let tx = export_tx.clone();
         window.on_pick_export_path(move || {
-            let current = weak
-                .upgrade()
-                .map(|w| PathBuf::from(w.get_export_output_path().as_str()))
-                .unwrap_or_else(|| PathBuf::from("nitiscut_export.mp4"));
+            let current = if let Some(w) = weak.upgrade() {
+                if w.get_is_picking_export_path() {
+                    return;
+                }
+                w.set_is_picking_export_path(true);
+                PathBuf::from(w.get_export_output_path().as_str())
+            } else {
+                PathBuf::from("nitiscut_export.mp4")
+            };
             if let Some(sender) = &tx {
                 let _ = sender.try_send(ExportCommand::PickExportPath {
                     current_path: current,
@@ -2848,8 +2853,15 @@ pub fn wire_editor_and_export_controls(
     }
 
     {
+        let weak = window.as_weak();
         let tx = export_tx.clone();
         window.on_open_project(move |idx| {
+            if let Some(win) = weak.upgrade() {
+                if win.get_is_opening_project() {
+                    return;
+                }
+                win.set_is_opening_project(true);
+            }
             if let Some(sender) = &tx {
                 let _ = sender.try_send(ExportCommand::OpenProject {
                     index: idx.max(0) as usize,

@@ -16,6 +16,7 @@ export component ExportModal inherits Rectangle {
     in property <string> output-path: "nitiscut_export.mp4";
     in property <string> strategy-hint: "FFmpeg -c copy (se o vídeo original coincidir) ou re-encode automático";
     in property <bool> is-exporting: false;
+    in property <bool> is-picking-path: false;
     in property <bool> export-completed: false;
     in property <float> export-progress: 0.0;
     in property <string> export-eta-label: "Calculando tempo...";
@@ -63,10 +64,10 @@ export component ExportModal inherits Rectangle {
     visible: root.open;
     background: Theme.shadow;
 
-    // Backdrop click to close (only when not actively rendering)
+    // Backdrop click to close (only when not actively rendering or picking folder)
     TouchArea {
         clicked => {
-            if (!root.is-exporting) {
+            if (!root.is-exporting && !root.is-picking-path) {
                 root.close-requested();
             }
         }
@@ -147,18 +148,18 @@ export component ExportModal inherits Rectangle {
                     width: 26px;
                     height: 26px;
                     border-radius: Theme.radius-sm;
-                    background: !root.is-exporting && close-t.has-hover ? Theme.surface-hover : transparent;
-                    opacity: root.is-exporting ? 0.4 : 1.0;
+                    background: !root.is-exporting && !root.is-picking-path && close-t.has-hover ? Theme.surface-hover : transparent;
+                    opacity: root.is-exporting || root.is-picking-path ? 0.4 : 1.0;
                     Image {
                         width: 14px;
                         height: 14px;
                         source: @image-url("../icons/x.svg");
                         image-fit: contain;
-                        colorize: !root.is-exporting && close-t.has-hover ? Theme.ink : Theme.ink-muted;
+                        colorize: !root.is-exporting && !root.is-picking-path && close-t.has-hover ? Theme.ink : Theme.ink-muted;
                     }
                     close-t := TouchArea {
-                        enabled: !root.is-exporting;
-                        mouse-cursor: root.is-exporting ? default : pointer;
+                        enabled: !root.is-exporting && !root.is-picking-path;
+                        mouse-cursor: root.is-exporting || root.is-picking-path ? default : pointer;
                         clicked => { root.close-requested(); }
                     }
                 }
@@ -350,16 +351,16 @@ export component ExportModal inherits Rectangle {
                         }
 
                         Rectangle {
-                            width: 82px;
+                            width: 96px;
                             height: 24px;
                             border-radius: Theme.radius-sm;
-                            background: pick-t.has-hover && !root.is-exporting ? Theme.surface-hover : Theme.surface-elevated;
+                            background: pick-t.has-hover && !root.is-exporting && !root.is-picking-path ? Theme.surface-hover : Theme.surface-elevated;
                             border-width: Theme.border-width;
                             border-color: Theme.border-strong;
-                            opacity: root.is-exporting ? 0.5 : 1.0;
+                            opacity: root.is-exporting || root.is-picking-path ? 0.5 : 1.0;
 
                             Text {
-                                text: "Salvar como...";
+                                text: root.is-picking-path ? "Abrindo..." : "Alterar pasta...";
                                 color: Theme.ink;
                                 font-size: 10px;
                                 font-weight: 600;
@@ -368,8 +369,8 @@ export component ExportModal inherits Rectangle {
                             }
 
                             pick-t := TouchArea {
-                                enabled: !root.is-exporting;
-                                mouse-cursor: root.is-exporting ? default : pointer;
+                                enabled: !root.is-exporting && !root.is-picking-path;
+                                mouse-cursor: root.is-exporting || root.is-picking-path ? default : pointer;
                                 clicked => { root.pick-output-path(); }
                             }
                         }
@@ -526,9 +527,10 @@ export component ExportModal inherits Rectangle {
                     height: 32px;
                     min-width: 88px;
                     border-radius: Theme.radius-sm;
-                    background: cancel-t.has-hover ? Theme.surface-hover : Theme.surface;
+                    background: !root.is-picking-path && cancel-t.has-hover ? Theme.surface-hover : Theme.surface;
                     border-width: Theme.border-width;
                     border-color: Theme.border-strong;
+                    opacity: root.is-picking-path ? 0.5 : 1.0;
 
                     Text {
                         text: "Fechar";
@@ -540,7 +542,8 @@ export component ExportModal inherits Rectangle {
                     }
 
                     cancel-t := TouchArea {
-                        mouse-cursor: pointer;
+                        enabled: !root.is-picking-path;
+                        mouse-cursor: root.is-picking-path ? default : pointer;
                         clicked => { root.close-requested(); }
                     }
                 }
@@ -549,11 +552,11 @@ export component ExportModal inherits Rectangle {
                     height: 32px;
                     min-width: 132px;
                     border-radius: Theme.radius-sm;
-                    background: root.is-exporting ? Theme.surface-active : (go-t.has-hover ? Theme.accent-hover : Theme.accent);
+                    background: root.is-exporting || root.is-picking-path ? Theme.surface-active : (go-t.has-hover ? Theme.accent-hover : Theme.accent);
 
                     Text {
                         text: root.is-exporting ? "Exportando..." : "Exportar MP4";
-                        color: root.is-exporting ? Theme.ink-muted : Theme.accent-ink;
+                        color: root.is-exporting || root.is-picking-path ? Theme.ink-muted : Theme.accent-ink;
                         font-size: 12px;
                         font-weight: 700;
                         horizontal-alignment: center;
@@ -561,8 +564,8 @@ export component ExportModal inherits Rectangle {
                     }
 
                     go-t := TouchArea {
-                        enabled: !root.is-exporting;
-                        mouse-cursor: root.is-exporting ? default : pointer;
+                        enabled: !root.is-exporting && !root.is-picking-path;
+                        mouse-cursor: root.is-exporting || root.is-picking-path ? default : pointer;
                         clicked => {
                             root.start-export(
                                 root.is-vertical,

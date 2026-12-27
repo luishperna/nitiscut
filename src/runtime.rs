@@ -2884,8 +2884,21 @@ fn spawn_parallel_clip_filmstrips(
                 let preview_stop = Arc::clone(&stop);
                 let preview_gen = Arc::clone(&current_gen);
 
-                if let Some(filmstrip) =
-                    extract_clip_filmstrip_progressive(&path, dur, &is_cancelled, move |preview| {
+                let effective_dur = if dur == 0 {
+                    probe_video_duration_ms(&path).unwrap_or(5_000)
+                } else {
+                    dur
+                };
+                if let Some(cached) = load_cached_clip_filmstrip(&path, effective_dur) {
+                    let _ = send_filmstrip_event(&ui_tx, path, cached, &stop, &current_gen, gen_id);
+                    continue;
+                }
+
+                if let Some(filmstrip) = extract_clip_filmstrip_progressive(
+                    &path,
+                    effective_dur,
+                    &is_cancelled,
+                    move |preview| {
                         let _ = send_filmstrip_event(
                             &preview_tx,
                             preview_path.clone(),
@@ -2894,8 +2907,8 @@ fn spawn_parallel_clip_filmstrips(
                             &preview_gen,
                             gen_id,
                         );
-                    })
-                {
+                    },
+                ) {
                     if !send_filmstrip_event(&ui_tx, path, filmstrip, &stop, &current_gen, gen_id) {
                         break;
                     }
@@ -3014,7 +3027,7 @@ fn load_project_and_notify(
     let gen_id = project_load_gen.fetch_add(1, Ordering::AcqRel) + 1;
 
     let mut takes: Vec<(PathBuf, u64, Option<SharedPixelBuffer<Rgb8Pixel>>)> = Vec::new();
-    let mut cached_strips: Vec<(PathBuf, SharedPixelBuffer<Rgb8Pixel>)> = Vec::new();
+    let cached_strips: Vec<(PathBuf, SharedPixelBuffer<Rgb8Pixel>)> = Vec::new();
     let mut missing_filmstrips: Vec<(PathBuf, u64)> = Vec::new();
     let saved_timeline = load_project_timeline(&project);
 
@@ -3024,13 +3037,9 @@ fn load_project_and_notify(
             if !seen.insert(clip.source_path.clone()) {
                 continue;
             }
-            let dur =
-                probe_video_duration_ms(&clip.source_path).unwrap_or(clip.source_duration_ms());
-            if let Some(strip) = load_cached_clip_filmstrip(&clip.source_path, dur) {
-                cached_strips.push((clip.source_path.clone(), strip));
-            } else {
-                missing_filmstrips.push((clip.source_path.clone(), dur));
-            }
+            // Offload both cached and uncached filmstrip loading to parallel background workers
+            // so opening projects with hundreds of takes is instant (<100ms).
+            missing_filmstrips.push((clip.source_path.clone(), clip.source_duration_ms()));
         }
         if !tl.base_track.is_empty() {
             2
@@ -3039,12 +3048,12 @@ fn load_project_and_notify(
         }
     } else {
         for p in list_project_takes(&project) {
-            let dur = probe_video_duration_ms(&p).unwrap_or(5_000);
-            let cached_strip = load_cached_clip_filmstrip(&p, dur);
-            if cached_strip.is_none() {
-                missing_filmstrips.push((p.clone(), dur));
-            }
-            takes.push((p, dur, cached_strip));
+            let dur = probe_mp4_metadata_fast(&p)
+                .and_then(|m| m.duration_ms)
+                .filter(|&d| d > 0)
+                .unwrap_or(5_000);
+            missing_filmstrips.push((p.clone(), dur));
+            takes.push((p, dur, None));
         }
         target_mode
     };
@@ -3406,6 +3415,13 @@ fn run_project_export_and_voiceover_worker(
                         &project_load_gen,
                         &stop,
                     );
+                } else {
+                    let weak_ui = weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(win) = weak_ui.upgrade() {
+                            win.set_is_opening_project(false);
+                        }
+                    });
                 }
             }
             Ok(ExportCommand::ShowProjectInFolder { index }) => {
@@ -4161,32 +4177,40 @@ fn run_project_export_and_voiceover_worker(
             Ok(ExportCommand::PickExportPath { current_path }) => {
                 let weak_ui = weak.clone();
                 let _ = thread::Builder::new()
-                    .name("nitiscut-export-save-dialog".to_owned())
+                    .name("nitiscut-export-folder-dialog".to_owned())
                     .spawn(move || {
                         let mut dialog = rfd::FileDialog::new()
-                            .set_title("Salvar Vídeo Exportado (.mp4)")
-                            .add_filter("Vídeo MP4", &["mp4"]);
+                            .set_title("Escolher Pasta de Destino — NitisCut");
                         if let Some(parent) = current_path.parent() {
                             if parent.is_dir() {
                                 dialog = dialog.set_directory(parent);
                             }
                         }
-                        if let Some(name) = current_path.file_name() {
-                            dialog = dialog.set_file_name(name.to_string_lossy().as_ref());
-                        }
-                        if let Some(mut picked) = dialog.save_file() {
-                            if picked.extension().is_none() {
-                                picked.set_extension("mp4");
+                        let file_name = current_path
+                            .file_name()
+                            .filter(|n| !n.is_empty())
+                            .map(std::ffi::OsStr::to_os_string)
+                            .unwrap_or_else(|| std::ffi::OsString::from("nitiscut_export.mp4"));
+
+                        let picked_str = dialog.pick_folder().map(|folder| {
+                            let mut dest = folder.join(&file_name);
+                            if dest.extension().is_none() {
+                                dest.set_extension("mp4");
                             }
-                            let path_str = picked.to_string_lossy().into_owned();
-                            let _ = slint::invoke_from_event_loop(move || {
-                                if let Some(win) = weak_ui.upgrade() {
+                            dest.to_string_lossy().into_owned()
+                        });
+
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(win) = weak_ui.upgrade() {
+                                win.set_is_picking_export_path(false);
+                                win.set_export_modal_open(true);
+                                if let Some(path_str) = picked_str {
                                     win.set_export_output_path(SharedString::from(path_str));
                                     win.set_export_completed(false);
                                     win.set_export_error(SharedString::new());
                                 }
-                            });
-                        }
+                            }
+                        });
                     });
             }
             Ok(ExportCommand::CancelExport) => {
@@ -4663,6 +4687,7 @@ pub fn drain_backend_events(
                 cached_strips,
                 target_mode,
             } => {
+                window.set_is_opening_project(false);
                 // Flush pending edits & view state from any previously open project before switching
                 if let Some(prev_ws) = active_project.borrow().as_ref() {
                     let prev_ed = session.borrow();

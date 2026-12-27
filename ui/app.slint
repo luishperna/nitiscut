@@ -68,6 +68,7 @@ export component MainWindow inherits Window {
     in-out property <string> projects-root-label: "NitisCut Projects";
     in-out property <string> new-project-name: "";
     in-out property <string> project-search-query: "";
+    in-out property <bool> is-opening-project: false;
 
     // Record Mode Properties (TASK-09, RF09, TASK-17)
     in-out property <bool> is-recording: false;
@@ -175,6 +176,7 @@ export component MainWindow inherits Window {
     in-out property <string> export-output-path: "nitiscut_export.mp4";
     in-out property <string> export-strategy-hint: "FFmpeg -c copy (se o vÃƒÂ­deo original coincidir) ou re-encode automÃƒÂ¡tico";
     in-out property <bool> is-exporting: false;
+    in-out property <bool> is-picking-export-path: false;
     in-out property <bool> export-completed: false;
     in-out property <float> export-progress: 0.0;
     in-out property <string> export-eta-label: "Calculando tempo...";
@@ -358,7 +360,7 @@ export component MainWindow inherits Window {
                     root.auto-edit-error = "";
                     return accept;
                 }
-                if (root.export-modal-open && !root.is-exporting) {
+                if (root.export-modal-open && !root.is-exporting && !root.is-picking-export-path) {
                     root.export-modal-open = false;
                     return accept;
                 }
@@ -563,6 +565,7 @@ export component MainWindow inherits Window {
             if root.active-mode == 0 : ProjectsView {
                 projects: root.projects;
                 search-query <=> root.project-search-query;
+                is-opening-project: root.is-opening-project;
 
                 create-project(name) => { root.create-project(name); }
                 open-project(idx) => { root.open-project(idx); }
@@ -947,6 +950,7 @@ export component MainWindow inherits Window {
             output-path: root.export-output-path;
             strategy-hint: root.export-strategy-hint;
             is-exporting: root.is-exporting;
+            is-picking-path: root.is-picking-export-path;
             export-completed: root.export-completed;
             export-progress: root.export-progress;
             export-eta-label: root.export-eta-label;

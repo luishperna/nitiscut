@@ -123,6 +123,8 @@ export component ProjectsView inherits Rectangle {
     property <length> menu-x: 0px;
     property <length> menu-y: 0px;
 
+    in property <bool> is-opening-project: false;
+
     property <bool> rename-dialog-open: false;
     property <string> rename-draft: "";
     property <bool> delete-dialog-open: false;
@@ -607,7 +609,8 @@ export component ProjectsView inherits Rectangle {
                         background: transparent;
 
                         card-touch := TouchArea {
-                            mouse-cursor: pointer;
+                            enabled: !root.is-opening-project;
+                            mouse-cursor: root.is-opening-project ? default : pointer;
                             clicked => { root.open-project(proj.index); }
                         }
 
@@ -1117,6 +1120,47 @@ export component ProjectsView inherits Rectangle {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    // Loading overlay shown immediately when opening a project
+    if root.is-opening-project : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.shadow;
+
+        TouchArea {}
+
+        Rectangle {
+            width: 240px;
+            height: 64px;
+            border-radius: Theme.radius-md;
+            background: Theme.surface-elevated;
+            border-width: Theme.border-width;
+            border-color: Theme.border-strong;
+
+            HorizontalLayout {
+                alignment: center;
+                spacing: Theme.spacing-sm;
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 10px;
+                        height: 10px;
+                        border-radius: 5px;
+                        background: Theme.timeline-focus;
+                    }
+                }
+
+                Text {
+                    text: "Abrindo projeto...";
+                    color: Theme.ink;
+                    font-size: 13px;
+                    font-weight: 600;
+                    vertical-alignment: center;
                 }
             }
         }
