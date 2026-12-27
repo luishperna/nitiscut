@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://luishperna.github.io/nitiscut/sitemap.xml

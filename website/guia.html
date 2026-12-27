@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Guia de Uso | NitisCut</title>
+    <meta
+      name="description"
+      content="Tutorial passo a passo para começar a usar o NitisCut: como instalar no Windows, gravar com auto-corte por movimento, editar na timeline e exportar em 4K."
+    />
+    <meta name="robots" content="index, follow" />
+    <meta name="theme-color" content="#0b0b0c" />
+
+    <link rel="canonical" href="https://luishperna.github.io/nitiscut/guia.html" />
+    <link rel="icon" href="assets/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
+    <link rel="apple-touch-icon" href="assets/icon-256.png" />
+    <link rel="manifest" href="site.webmanifest" />
+
+    <!-- Open Graph -->
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="NitisCut" />
+    <meta property="og:title" content="Guia de Uso | NitisCut" />
+    <meta
+      property="og:description"
+      content="Aprenda em poucos minutos a instalar o NitisCut, gravar com auto-corte, editar na timeline magnética e exportar vídeos em 4K."
+    />
+    <meta property="og:url" content="https://luishperna.github.io/nitiscut/guia.html" />
+    <meta property="og:locale" content="pt_BR" />
+    <meta property="og:image" content="https://luishperna.github.io/nitiscut/assets/icon-256.png" />
+
+    <!-- Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@600;700&display=swap"
+      rel="stylesheet"
+    />
+
+    <link rel="stylesheet" href="styles/tokens.css" />
+    <link rel="stylesheet" href="styles/main.css" />
+  </head>
+
+  <body data-page="guide">
+    <a class="skip-link" href="#main-content" data-i18n="skipLink">Pular para o conteúdo principal</a>
+
+    <nitiscut-header page="guide"></nitiscut-header>
+
+    <main id="main-content">
+      <!-- Guide Hero -->
+      <section class="guide-hero">
+        <div class="container">
+          <a class="guide-back" href="index.html">
+            ← <span data-i18n="guideBackHome">Voltar para o início</span>
+          </a>
+          <p class="section__kicker" data-i18n="guideKicker">GUIA DO USUÁRIO · PRIMEIRO ACESSO</p>
+          <h1 class="section__title" data-i18n="guideTitle">
+            Como usar o NitisCut do zero ao seu primeiro vídeo pronto.
+          </h1>
+          <p class="section__lead" style="max-width: 680px" data-i18n="guideLead">
+            Um guia direto e sem termos técnicos complicados para você instalar, gravar suas criações com auto-corte, editar rapidamente e exportar para YouTube, Reels ou TikTok.
+          </p>
+        </div>
+      </section>
+
+      <!-- Guide Content + Sticky TOC -->
+      <div class="container guide-layout">
+        <aside class="guide-toc" aria-label="Índice do guia">
+          <p class="guide-toc__title" data-i18n="guideTocTitle">NESTE GUIA</p>
+          <ul class="guide-toc__list">
+            <li><a class="is-active" href="#instalar" data-i18n="tocInstall">1. Instalação no Windows</a></li>
+            <li><a href="#projetos" data-i18n="tocProjects">2. Criando seu primeiro projeto</a></li>
+            <li><a href="#gravar" data-i18n="tocRecord">3. Gravando com Auto-Corte</a></li>
+            <li><a href="#editar" data-i18n="tocEdit">4. Editando na Timeline</a></li>
+            <li><a href="#auto-edit" data-i18n="tocAutoEdit">5. Edição Automática (Timelapse)</a></li>
+            <li><a href="#voz" data-i18n="tocVoice">6. Overlays e Narração</a></li>
+            <li><a href="#exportar" data-i18n="tocExport">7. Exportando em 4K / Vertical</a></li>
+            <li><a href="#atalhos" data-i18n="tocShortcuts">8. Atalhos úteis &amp; Atualizações</a></li>
+          </ul>
+        </aside>
+
+        <article class="guide-article">
+          <!-- 1. Install -->
+          <section id="instalar" class="guide-section" data-reveal>
+            <h2 data-i18n="g1Title">1. Instalação no Windows</h2>
+            <p class="guide-section__intro" data-i18n="g1Intro">
+              O NitisCut já vem completo com o motor de vídeo (FFmpeg) embutido. Você não precisa instalar nada por fora nem configurar codecs.
+            </p>
+            <ol class="guide-steps">
+              <li>
+                <span class="guide-step-badge">1</span>
+                <span data-i18n="g1Step1">Clique em Baixar para Windows para fazer o download do instalador oficial (.exe).</span>
+              </li>
+              <li>
+                <span class="guide-step-badge">2</span>
+                <span data-i18n="g1Step2">Execute o arquivo baixado. Se o Windows exibir a tela azul do SmartScreen ("O Windows protegeu o computador"), clique em "Mais informações" → "Executar assim mesmo" — isso é normal em softwares open-source novos sem certificado pago.</span>
+              </li>
+              <li>
+                <span class="guide-step-badge">3</span>
+                <span data-i18n="g1Step3">Conclua a instalação em poucos segundos e abra o NitisCut pelo ícone na Área de Trabalho ou Menu Iniciar.</span>
+              </li>
+            </ol>
+            <div style="margin-top: 16px">
+              <a
+                class="btn btn--primary"
+                href="https://github.com/luishperna/nitiscut/releases/latest/download/NitisCut-Windows-Setup.exe"
+                data-download-link
+              >
+                <span data-i18n="ctaDownload">Baixar para Windows</span>
+                <span data-release-version>v0.2.2</span>
+              </a>
+            </div>
+            <div class="guide-callout" data-i18n="g1Tip">
+              Dica: O NitisCut é 100% gratuito, open source e funciona totalmente offline, sem precisar criar conta.
+            </div>
+          </section>
+
+          <!-- 2. Projects -->
+          <section id="projetos" class="guide-section" data-reveal>
+            <h2 data-i18n="g2Title">2. Criando seu primeiro projeto</h2>
+            <p class="guide-section__intro" data-i18n="g2Intro">
+              Na tela inicial (Hub de Projetos), você cria ou abre qualquer projeto com 1 clique.
+            </p>
+            <ol class="guide-steps">
+              <li>
+                <span class="guide-step-badge">1</span>
+                <span data-i18n="g2Step1">Digite um nome para o seu projeto (pode usar espaços normalmente, ex.: "Pintura Dragão 4K") e clique em Criar Projeto.</span>
+              </li>
+              <li>
+                <span class="guide-step-badge">2</span>
+                <span data-i18n="g2Step2">Cada projeto vira uma pasta comum no seu computador contendo suas gravações (takes/), narrações (voiceovers/) e vídeos prontos (exports/).</span>
+              </li>
+              <li>
+                <span class="guide-step-badge">3</span>
+                <span data-i18n="g2Step3">Você também pode renomear um projeto clicando direto no nome dele no topo da janela.</span>
+              </li>
+            </ol>
+          </section>
+
+          <!-- 3. Record -->
+          <section id="gravar" class="guide-section" data-reveal>
+            <h2 data-i18n="g3Title">3. Gravando com Auto-Corte por Movimento</h2>
+            <p class="guide-section__intro" data-i18n="g3Intro">
+              No modo Gravar, o NitisCut detecta automaticamente quando suas mãos estão em movimento na bancada e pausa sozinho quando você para.
+            </p>
+            <ol class="guide-steps">
+              <li>
+                <span class="guide-step-badge">1</span>
+                <span data-i18n="g3Step1">Abra o painel lateral direito para escolher sua câmera, resolução (até 4K 60fps) e microfone.</span>
+              </li>
+              <li>
+                <span class="guide-step-badge">2</span>
+                <span data-i18n="g3Step2">Deixe o Auto-Corte ativado. Você pode ativar ou desativar o microfone antes ou durante a gravação.</span>
+              </li>
+              <li>
+                <span class="guide-step-badge">3</span>
+                <span data-i18n="g3Step3">Clique em Gravar. Quando não houver movimento, o indicador fica amarelo (STANDBY). Assim que você começar a pintar ou montar, ele fica vermelho (REC) automaticamente.</span>
+              </li>
+            </ol>
+            <div class="guide-callout" data-i18n="g3Tip">
+              O Pré-roll guarda em memória os instantes antes do movimento começar — assim o início da pincelada nunca é cortado!
+            </div>
+          </section>
+
+          <!-- 4. Edit -->
+          <section id="editar" class="guide-section" data-reveal>
+            <h2 data-i18n="g4Title">4. Editando na Timeline Magnética</h2>
+            <p class="guide-section__intro" data-i18n="g4Intro">
+              Terminou de gravar? Clique em Editar no topo da janela. Todos os takes já aparecem organizados em sequência.
+            </p>
+            <ol class="guide-steps">
+              <li>
+                <span class="guide-step-badge">1</span>
+                <span data-i18n="g4Step1">Adicionar arquivos externos: basta arrastar vídeos (.mp4), imagens (.png/.jpg) ou áudios (.mp3/.wav) do Windows direto para a timeline.</span>
+              </li>
+              <li>
+                <span class="guide-step-badge">2</span>
+                <span data-i18n="g4Step2">Cortar e remover: posicione a agulha azul onde deseja e clique em Dividir (ou tecla S). Ao excluir um trecho (Delete), a timeline fecha o espaço sozinha — nunca ficam buracos pretos.</span>
+              </li>
+              <li>
+                <span class="guide-step-badge">3</span>
+                <span data-i18n="g4Step3">Vertical ou Horizontal: clique no botão de orientação no rodapé da prévia para alternar entre 16:9 (YouTube) e 9:16 (Reels / TikTok / Kwai) e arraste o vídeo para enquadrar.</span>
+              </li>
+              <li>
+                <span class="guide-step-badge">4</span>
+                <span data-i18n="g4Step4">Ajustes em lote: pressione Ctrl+A para selecionar todos os takes de uma vez e mudar velocidade, zoom ou volume em todo o vídeo.</span>
+              </li>
+            </ol>
+          </section>
+
+          <!-- 5. Auto-Edit -->
+          <section id="auto-edit" class="guide-section" data-reveal>
+            <h2 data-i18n="g5Title">5. Edição Automática (Timelapse &amp; Speed Drawing)</h2>
+            <p class="guide-section__intro" data-i18n="g5Intro">
+              Gravou horas de pintura e quer um vídeo curto pronto em segundos? Use o botão Edição Automática na barra da timeline.
+            </p>
+            <ol class="guide-steps">
+              <li>
+                <span class="guide-step-badge">1</span>
+                <span data-i18n="g5Step1">Escolha Timelapse (compactação máxima descartando pausas) ou Speed Drawing (vídeo acelerado contínuo e fluido).</span>
+              </li>
+              <li>
+                <span class="guide-step-badge">2</span>
+                <span data-i18n="g5Step2">Defina a velocidade ou uma duração alvo (ex.: 60 segundos para Reels/Shorts) e clique em Iniciar.</span>
+              </li>
+              <li>
+                <span class="guide-step-badge">3</span>
+                <span data-i18n="g5Step3">Se não gostar do resultado, basta apertar Ctrl+Z — tudo é desfeito em 1 único passo sem alterar seus arquivos originais.</span>
+              </li>
+            </ol>
+          </section>
+
+          <!-- 6. Overlays & Voiceover -->
+          <section id="voz" class="guide-section" data-reveal>
+            <h2 data-i18n="g6Title">6. Overlays (Texto, Imagem, PiP) e Narração</h2>
+            <p class="guide-section__intro" data-i18n="g6Intro">
+              Deixe seu vídeo mais completo adicionando camadas por cima do vídeo principal e gravando sua voz.
+            </p>
+            <ol class="guide-steps">
+              <li>
+                <span class="guide-step-badge">1</span>
+                <span data-i18n="g6Step1">Use os botões Texto, Imagem ou Vídeo PiP na barra de ferramentas. Você pode arrastar, redimensionar e girar direto na tela de prévia.</span>
+              </li>
+              <li>
+                <span class="guide-step-badge">2</span>
+                <span data-i18n="g6Step2">Para narrar por cima do vídeo, clique em Gravar Voz: o app faz uma contagem 3..2..1, toca o vídeo em tempo real e grava sua narração sincronizada na trilha de áudio.</span>
+              </li>
+            </ol>
+          </section>
+
+          <!-- 7. Export -->
+          <section id="exportar" class="guide-section" data-reveal>
+            <h2 data-i18n="g7Title">7. Exportando em 4K (Horizontal ou Vertical)</h2>
+            <p class="guide-section__intro" data-i18n="g7Intro">
+              Clique em Exportar no canto superior direito para gerar o arquivo .mp4 final pronto para postar.
+            </p>
+            <ol class="guide-steps">
+              <li>
+                <span class="guide-step-badge">1</span>
+                <span data-i18n="g7Step1">Escolha separadamente a Resolução (4K UHD, 2K 1440p, Full HD 1080p ou HD 720p) e a Taxa de Quadros (60, 30 ou 24 fps).</span>
+              </li>
+              <li>
+                <span class="guide-step-badge">2</span>
+                <span data-i18n="g7Step2">Codec de Vídeo: deixe em H.264 para máxima compatibilidade e velocidade (recomendado para YouTube, Reels e TikTok), ou escolha H.265 / HEVC para gerar arquivos menores em 4K.</span>
+              </li>
+              <li>
+                <span class="guide-step-badge">3</span>
+                <span data-i18n="g7Step3">Se quiser salvar em outra pasta, clique em Alterar pasta..., escolha o destino e depois clique em Exportar MP4. Acompanhe a porcentagem e o tempo estimado restante.</span>
+              </li>
+            </ol>
+          </section>
+
+          <!-- 8. Shortcuts & Updates -->
+          <section id="atalhos" class="guide-section" data-reveal>
+            <h2 data-i18n="g8Title">8. Atalhos úteis &amp; Atualizações</h2>
+            <p class="guide-section__intro" data-i18n="g8Intro">
+              Alguns atalhos aceleram muito a edição no dia a dia (e você pode personalizar todos em Configurações → Atalhos):
+            </p>
+            <div class="shortcuts-table">
+              <div class="shortcut-row">
+                <span data-i18n="scSpace">Reproduzir / Pausar vídeo</span>
+                <kbd data-i18n="kbdSpace">Espaço</kbd>
+              </div>
+              <div class="shortcut-row">
+                <span data-i18n="scSplit">Dividir clipe na agulha</span>
+                <kbd>S</kbd>
+              </div>
+              <div class="shortcut-row">
+                <span data-i18n="scDelete">Excluir item selecionado</span>
+                <kbd>Delete</kbd>
+              </div>
+              <div class="shortcut-row">
+                <span data-i18n="scSelectAll">Selecionar todos os takes</span>
+                <kbd>Ctrl + A</kbd>
+              </div>
+              <div class="shortcut-row">
+                <span data-i18n="scUndo">Desfazer / Refazer</span>
+                <kbd>Ctrl + Z / Y</kbd>
+              </div>
+              <div class="shortcut-row">
+                <span data-i18n="scExport">Abrir janela de Exportação</span>
+                <kbd>Ctrl + E</kbd>
+              </div>
+            </div>
+
+            <div class="guide-callout" data-i18n="g8UpdateNote">
+              Atualizações automáticas: sempre que lançarmos uma nova versão, abra Configurações → Sobre e clique em Verificar atualizações para baixar e instalar em 1 clique.
+            </div>
+          </section>
+        </article>
+      </div>
+    </main>
+
+    <nitiscut-footer page="guide"></nitiscut-footer>
+
+    <script src="https://cdn.jsdelivr.net/npm/lenis@1/dist/lenis.min.js" defer></script>
+    <script src="scripts/components.js" defer></script>
+    <script src="scripts/i18n.js" defer></script>
+    <script src="scripts/main.js" defer></script>
+  </body>
+</html>

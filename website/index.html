@@ -1,0 +1,503 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>NitisCut | Gravador e Editor 4K</title>
+    <meta
+      name="description"
+      content="Grave processos criativos em 4K/60fps com pausa automática, edite na timeline magnética e exporte para YouTube 16:9 ou Reels/TikTok 9:16 com aceleração de vídeo. 100% gratuito e open source."
+    />
+    <meta name="robots" content="index, follow" />
+    <meta name="theme-color" content="#0b0b0c" />
+
+    <link rel="canonical" href="https://luishperna.github.io/nitiscut/" />
+    <link rel="icon" href="assets/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
+    <link rel="apple-touch-icon" href="assets/icon-256.png" />
+    <link rel="manifest" href="site.webmanifest" />
+
+    <!-- Open Graph -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="NitisCut" />
+    <meta property="og:title" content="NitisCut | Gravador e Editor 4K" />
+    <meta
+      property="og:description"
+      content="Grave só o que importa. Detecção de movimento em tempo real, timeline magnética, Edição Automática e exportação 4K com aceleração por GPU."
+    />
+    <meta property="og:url" content="https://luishperna.github.io/nitiscut/" />
+    <meta property="og:locale" content="pt_BR" />
+    <meta property="og:locale:alternate" content="en_US" />
+    <meta property="og:image" content="https://luishperna.github.io/nitiscut/assets/icon-256.png" />
+    <meta property="og:image:alt" content="NitisCut | Gravador e Editor 4K" />
+
+    <!-- Twitter Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="NitisCut | Gravador e Editor 4K" />
+    <meta
+      name="twitter:description"
+      content="Auto-corte por movimento em tempo real, timeline magnética e exportação 4K acelerada por GPU. Gratuito e open source."
+    />
+    <meta name="twitter:image" content="https://luishperna.github.io/nitiscut/assets/icon-256.png" />
+
+    <!-- Fonts: Space Grotesk (display) + Inter (body) + JetBrains Mono (specs) -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@600;700&display=swap"
+      rel="stylesheet"
+    />
+
+    <link rel="stylesheet" href="styles/tokens.css" />
+    <link rel="stylesheet" href="styles/main.css" />
+
+    <!-- Structured Data (JSON-LD) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "NitisCut",
+        "applicationCategory": "MultimediaApplication",
+        "operatingSystem": "Windows 10, Windows 11",
+        "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+        "softwareVersion": "0.2.2",
+        "url": "https://luishperna.github.io/nitiscut/",
+        "downloadUrl": "https://github.com/luishperna/nitiscut/releases/latest/download/NitisCut-Windows-Setup.exe",
+        "codeRepository": "https://github.com/luishperna/nitiscut",
+        "author": {
+          "@type": "Person",
+          "name": "Luís Henrique Perna",
+          "url": "https://luishperna.com"
+        },
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        }
+      }
+    </script>
+  </head>
+
+  <body>
+    <a class="skip-link" href="#main-content" data-i18n="skipLink">Pular para o conteúdo principal</a>
+
+    <nitiscut-header page="home"></nitiscut-header>
+
+    <main id="main-content">
+      <!-- Editorial Left-Aligned Hero -->
+      <section id="top" class="hero">
+        <div class="container">
+          <div class="hero__grid">
+            <div>
+              <p class="hero__kicker" data-i18n="eyebrow">100% Gratuito · Open Source · Sem marca d’água</p>
+              <h1 class="hero__title">
+                <span data-i18n="heroTitleBefore">Grave só o que importa. </span>
+                <span data-i18n="heroTitleAccent">Corte o tempo parado automaticamente.</span>
+              </h1>
+            </div>
+
+            <div class="hero__side">
+              <p class="hero__subtitle" data-i18n="heroSubtitle">
+                Gravador e editor desktop pensado para quem grava processos criativos na bancada. Detecta movimento automaticamente, acelera timelapses em segundos e exporta em 4K para YouTube, Reels, TikTok e Kwai.
+              </p>
+
+              <div class="hero__cta">
+                <a
+                  class="btn btn--primary btn--lg"
+                  href="https://github.com/luishperna/nitiscut/releases/latest/download/NitisCut-Windows-Setup.exe"
+                  data-download-link
+                >
+                  <span data-i18n="ctaDownload">Baixar para Windows</span>
+                  <span data-release-version>v0.2.2</span>
+                  <span data-release-size></span>
+                </a>
+                <a
+                  class="btn btn--secondary btn--lg"
+                  href="guia.html"
+                  data-i18n="ctaReadGuide"
+                >
+                  Ler Guia de Uso
+                </a>
+              </div>
+
+              <div class="hero__meta">
+                <span data-i18n="metaPlatform">Windows 10/11 (64 bits)</span>
+                <span aria-hidden="true">·</span>
+                <span data-i18n="metaNoCloud">100% offline · Sem conta</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Interactive 16:9 / 9:16 Framing Demo -->
+          <div class="demo-frame" data-reveal>
+            <div class="demo-bar">
+              <div class="demo-bar__meta">
+                <span>Miniatura Dragão 4K</span>
+                <span aria-hidden="true">/</span>
+                <span data-demo-res>3840×2160 · 60fps · H.264</span>
+              </div>
+              <div class="demo-switch" role="group" aria-label="Alternar formato da prévia">
+                <button type="button" data-demo-ratio="horizontal" aria-pressed="true">16:9 YouTube</button>
+                <button type="button" data-demo-ratio="vertical" aria-pressed="false">9:16 Reels</button>
+              </div>
+            </div>
+
+            <div class="demo-viewport">
+              <div class="demo-stage">
+                <div class="demo-canvas" data-demo-canvas data-ratio="horizontal">
+                  <div class="demo-canvas__top">
+                    <span data-demo-badge>16:9</span>
+                    <span>00:14:28:42</span>
+                  </div>
+                  <div class="demo-canvas__center" data-demo-center>3840 × 2160</div>
+                  <div class="demo-canvas__bottom">
+                    <span>4K UHD</span>
+                    <span>60 fps</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="demo-specs">
+                <div class="demo-spec-row">
+                  <span data-i18n="studioSpeed">Velocidade</span>
+                  <strong>4.0x</strong>
+                </div>
+                <div class="demo-spec-row">
+                  <span data-i18n="studioFormat">Formato</span>
+                  <strong data-demo-format>16:9 Horizontal</strong>
+                </div>
+                <div class="demo-spec-row">
+                  <span data-i18n="studioExport">Qualidade</span>
+                  <strong data-demo-quality>4K UHD · GPU</strong>
+                </div>
+                <div class="demo-spec-row">
+                  <span data-i18n="studioAudio">Áudio</span>
+                  <strong data-i18n="studioAudioVal">Microfone ligado</strong>
+                </div>
+              </div>
+            </div>
+
+            <div class="demo-timeline" aria-hidden="true">
+              <div class="timeline-track">
+                <span class="timeline-track__name" data-i18n="laneOverlay">CAMADA</span>
+                <div class="timeline-lane">
+                  <div class="clip-block clip-block--overlay" style="width: 24%; margin-left: 14%">Texto · Drybrush</div>
+                  <div class="clip-block clip-block--overlay" style="width: 18%; margin-left: 20%">Logo PNG</div>
+                </div>
+              </div>
+              <div class="timeline-track">
+                <span class="timeline-track__name" data-i18n="laneVideo">VÍDEO</span>
+                <div class="timeline-lane">
+                  <div class="clip-block" style="flex: 1.2">take_001.mp4</div>
+                  <div class="clip-block clip-block--focus" style="flex: 1.6">take_002.mp4 · 4x</div>
+                  <div class="clip-block" style="flex: 1.1">take_003.mp4</div>
+                  <div class="clip-block" style="flex: 0.9">take_004.mp4</div>
+                </div>
+              </div>
+              <div class="timeline-track">
+                <span class="timeline-track__name" data-i18n="laneAudio">ÁUDIO</span>
+                <div class="timeline-lane">
+                  <div class="clip-block clip-block--audio" style="width: 58%; margin-left: 6%">voiceover_001.wav</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Lenis Sticky Scroll-Storytelling Workflow -->
+      <section id="workflow" class="section">
+        <div class="container">
+          <div class="section__header" data-reveal>
+            <p class="section__kicker" data-i18n="storyKicker">COMO FUNCIONA</p>
+            <h2 class="section__title" data-i18n="storyTitle">
+              Do vídeo bruto ao MP4 pronto — sem perder horas cortando pausas.
+            </h2>
+            <p class="section__lead" data-i18n="storyLead">
+              Role a página (ou clique em qualquer etapa) para ver como o NitisCut simplifica do começo ao fim a criação de vídeos de pintura, desenho e artesanato.
+            </p>
+          </div>
+
+          <div class="story-grid">
+            <div class="story-steps">
+              <article class="story-step is-active" data-story-step tabindex="0" aria-current="step">
+                <div class="story-step__num" data-i18n="step1Num">01 · GRAVAR</div>
+                <h3 class="story-step__title" data-i18n="step1Title">Pausa e retoma sozinho pelo movimento</h3>
+                <p class="story-step__desc" data-i18n="step1Desc">
+                  Enquanto suas mãos estão em ação, o NitisCut grava normalmente. Parou para secar a tinta ou trocar de pincel? Ele pausa sozinho e guarda os instantes anteriores na memória para nunca cortar o início do movimento.
+                </p>
+              </article>
+
+              <article class="story-step" data-story-step tabindex="0">
+                <div class="story-step__num" data-i18n="step2Num">02 · EDITAR</div>
+                <h3 class="story-step__title" data-i18n="step2Title">Timeline Magnética + Edição Automática</h3>
+                <p class="story-step__desc" data-i18n="step2Desc">
+                  Corte, mova ou apague trechos sem deixar buracos pretos. Gravou horas de trabalho e quer um vídeo curto? A Edição Automática (Timelapse ou Speed Drawing) resume tudo em segundos no seu computador.
+                </p>
+              </article>
+
+              <article class="story-step" data-story-step tabindex="0">
+                <div class="story-step__num" data-i18n="step3Num">03 · CAMADAS E VOZ</div>
+                <h3 class="story-step__title" data-i18n="step3Title">Textos, Imagens e Narração Sincronizada</h3>
+                <p class="story-step__desc" data-i18n="step3Desc">
+                  Adicione legendas, imagens ou uma segunda câmera por cima do vídeo principal e grave sua voz ao vivo (com contagem 3..2..1) assistindo ao vídeo em tempo real.
+                </p>
+              </article>
+
+              <article class="story-step" data-story-step tabindex="0">
+                <div class="story-step__num" data-i18n="step4Num">04 · EXPORTAR</div>
+                <h3 class="story-step__title" data-i18n="step4Title">Exportação 4K Horizontal e Vertical super rápida</h3>
+                <p class="story-step__desc" data-i18n="step4Desc">
+                  Escolha separadamente Resolução (até 4K), FPS (24, 30 ou 60) e formato (H.264 ou H.265). O NitisCut usa a aceleração da sua placa de vídeo e mostra o tempo estimado até concluir.
+                </p>
+              </article>
+            </div>
+
+            <!-- Sticky Spec Stage -->
+            <div class="story-stage-wrap">
+              <div class="story-stage" aria-live="polite">
+                <div class="story-panel is-active" data-story-panel>
+                  <div class="story-panel__top">
+                    <span class="story-panel__label" data-i18n="panel1Label">GRAVAÇÃO INTELIGENTE</span>
+                    <span class="story-panel__status" data-i18n="panel1Status">DETECÇÃO ATIVA</span>
+                  </div>
+                  <div class="story-panel__visual">
+                    <div class="spec-ledger-mini">
+                      <div class="spec-ledger-mini__row">
+                        <span data-i18n="panel1M1Label">Proteção de início</span>
+                        <strong data-i18n="panel1M1Val">Pré-roll automático</strong>
+                      </div>
+                      <div class="spec-ledger-mini__row">
+                        <span data-i18n="panel1M2Label">Margem ao pausar</span>
+                        <strong data-i18n="panel1M2Val">Pós-roll ajustável</strong>
+                      </div>
+                      <div class="spec-ledger-mini__row">
+                        <span data-i18n="panel1M3Label">Qualidade de captura</span>
+                        <strong data-i18n="panel1M3Val">Até 4K · 60fps</strong>
+                      </div>
+                      <div class="spec-ledger-mini__row">
+                        <span data-i18n="panel1M4Label">Arquivo salvo</span>
+                        <strong data-i18n="panel1M4Val">MP4 comum</strong>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="story-panel__foot">
+                    <span data-i18n="panel1P1">Pausa automática</span> · <span data-i18n="panel1P2">Sem perder pinceladas</span> · <span data-i18n="panel1P3">Microfone opcional</span>
+                  </div>
+                </div>
+
+                <div class="story-panel" data-story-panel aria-hidden="true">
+                  <div class="story-panel__top">
+                    <span class="story-panel__label" data-i18n="panel2Label">TIMELINE &amp; EDIÇÃO AUTOMÁTICA</span>
+                    <span class="story-panel__status" data-i18n="panel2Status">SEM LACUNAS</span>
+                  </div>
+                  <div class="story-panel__visual">
+                    <div class="spec-ledger-mini">
+                      <div class="spec-ledger-mini__row">
+                        <span data-i18n="panel2M1Label">Modos automáticos</span>
+                        <strong data-i18n="panel2M1Val">Timelapse / Speed</strong>
+                      </div>
+                      <div class="spec-ledger-mini__row">
+                        <span data-i18n="panel2M2Label">Velocidade</span>
+                        <strong data-i18n="panel2M2Val">0.5x até 16x</strong>
+                      </div>
+                      <div class="spec-ledger-mini__row">
+                        <span data-i18n="panel2M3Label">Edição em lote</span>
+                        <strong data-i18n="panel2M3Val">Ctrl+A em 1 clique</strong>
+                      </div>
+                      <div class="spec-ledger-mini__row">
+                        <span data-i18n="panel2M4Label">Segurança</span>
+                        <strong data-i18n="panel2M4Val">Desfazer com Ctrl+Z</strong>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="story-panel__foot">
+                    <span data-i18n="panel2P1">Fecha espaços sozinho</span> · <span data-i18n="panel2P2">Projetos grandes rápidos</span>
+                  </div>
+                </div>
+
+                <div class="story-panel" data-story-panel aria-hidden="true">
+                  <div class="story-panel__top">
+                    <span class="story-panel__label" data-i18n="panel3Label">CAMADAS &amp; NARRAÇÃO</span>
+                    <span class="story-panel__status" data-i18n="panel3Status">CONTAGEM 3..2..1</span>
+                  </div>
+                  <div class="story-panel__visual">
+                    <div class="spec-ledger-mini">
+                      <div class="spec-ledger-mini__row">
+                        <span data-i18n="panel3M1Label">Camadas extras</span>
+                        <strong data-i18n="panel3M1Val">Texto · Imagem · PiP</strong>
+                      </div>
+                      <div class="spec-ledger-mini__row">
+                        <span data-i18n="panel3M2Label">Arrastar e soltar</span>
+                        <strong data-i18n="panel3M2Val">Vídeos, fotos e áudios</strong>
+                      </div>
+                      <div class="spec-ledger-mini__row">
+                        <span data-i18n="panel3M3Label">Narração ao vivo</span>
+                        <strong data-i18n="panel3M3Val">Sincronizada ao vídeo</strong>
+                      </div>
+                      <div class="spec-ledger-mini__row">
+                        <span data-i18n="panel3M4Label">Controle livre</span>
+                        <strong data-i18n="panel3M4Val">Mover, girar e zoom</strong>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="story-panel__foot">
+                    <span data-i18n="panel3P1">Trilha de áudio dedicada</span> · <span data-i18n="panel3P2">Prévia em tempo real</span>
+                  </div>
+                </div>
+
+                <div class="story-panel" data-story-panel aria-hidden="true">
+                  <div class="story-panel__top">
+                    <span class="story-panel__label" data-i18n="panel4Label">EXPORTAÇÃO RÁPIDA EM MP4</span>
+                    <span class="story-panel__status" data-i18n="panel4Status">ACELERAÇÃO GPU</span>
+                  </div>
+                  <div class="story-panel__visual">
+                    <div class="spec-ledger-mini">
+                      <div class="spec-ledger-mini__row">
+                        <span data-i18n="panel4M0Label">Resoluções</span>
+                        <strong>4K · 2K · 1080p · 720p</strong>
+                      </div>
+                      <div class="spec-ledger-mini__row">
+                        <span>FPS &amp; Codec</span>
+                        <strong>60 / 30 / 24 fps · H.264 / H.265</strong>
+                      </div>
+                      <div class="spec-ledger-mini__row">
+                        <span data-i18n="panel4M1Label">Placas suportadas</span>
+                        <strong data-i18n="panel4M1Val">NVIDIA · Intel · AMD</strong>
+                      </div>
+                      <div class="spec-ledger-mini__row">
+                        <span data-i18n="panel4M2Label">Progresso claro</span>
+                        <strong data-i18n="panel4M2Val">Tempo estimado ao vivo</strong>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="story-panel__foot">
+                    YouTube 16:9 · Reels, TikTok &amp; Kwai 9:16
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Editorial Spec Ledger (replaces generic 6-card Bento Grid) -->
+      <section id="features" class="section">
+        <div class="container">
+          <div class="section__header" data-reveal>
+            <p class="section__kicker" data-i18n="featKicker">FEITO PARA CRIADORES</p>
+            <h2 class="section__title" data-i18n="featTitle">Minimalismo calibrado. Zero distração.</h2>
+            <p class="section__lead" data-i18n="featLead">
+              Tudo roda localmente no seu computador, sem assinatura, sem marca d’água e com atualizações automáticas direto no app.
+            </p>
+          </div>
+
+          <div class="ledger-grid">
+            <div class="ledger-item" data-reveal>
+              <span class="ledger-item__num">01</span>
+              <div>
+                <h3 class="ledger-item__title" data-i18n="f1Title">Apenas pastas e MP4 padrão</h3>
+                <p class="ledger-item__desc" data-i18n="f1Desc">
+                  Seus projetos ficam em pastas comuns no computador com arquivos .mp4 que abrem em qualquer player ou editor.
+                </p>
+              </div>
+            </div>
+
+            <div class="ledger-item" data-reveal data-reveal-delay="50">
+              <span class="ledger-item__num">02</span>
+              <div>
+                <h3 class="ledger-item__title" data-i18n="f2Title">Exportação acelerada pela GPU</h3>
+                <p class="ledger-item__desc" data-i18n="f2Desc">
+                  Usa sua placa de vídeo automaticamente para exportar em 4K Horizontal ou Vertical com estimativa de tempo restante.
+                </p>
+              </div>
+            </div>
+
+            <div class="ledger-item" data-reveal>
+              <span class="ledger-item__num">03</span>
+              <div>
+                <h3 class="ledger-item__title" data-i18n="f3Title">Tema escuro neutro de estúdio</h3>
+                <p class="ledger-item__desc" data-i18n="f3Desc">
+                  Cores neutras que não interferem na percepção das cores reais da sua pintura ou desenho durante a gravação.
+                </p>
+              </div>
+            </div>
+
+            <div class="ledger-item" data-reveal data-reveal-delay="50">
+              <span class="ledger-item__num">04</span>
+              <div>
+                <h3 class="ledger-item__title" data-i18n="f4Title">Privacidade total no seu PC</h3>
+                <p class="ledger-item__desc" data-i18n="f4Desc">
+                  Sem precisar criar conta, sem envio para nuvem e sem anúncios. Tudo fica guardado apenas no seu computador.
+                </p>
+              </div>
+            </div>
+
+            <div class="ledger-item" data-reveal>
+              <span class="ledger-item__num">05</span>
+              <div>
+                <h3 class="ledger-item__title" data-i18n="f5Title">Atualização em 1 clique</h3>
+                <p class="ledger-item__desc" data-i18n="f5Desc">
+                  O próprio aplicativo avisa quando existe uma versão nova verificada e instala a atualização de forma segura.
+                </p>
+              </div>
+            </div>
+
+            <div class="ledger-item" data-reveal data-reveal-delay="50">
+              <span class="ledger-item__num">06</span>
+              <div>
+                <h3 class="ledger-item__title" data-i18n="f6Title">Rápido até com centenas de takes</h3>
+                <p class="ledger-item__desc" data-i18n="f6Desc">
+                  Desenvolvido de forma nativa para consumir pouca memória, abrir projetos grandes rápido e não travar na hora de gravar.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Clean Full-Width Closing Download Band -->
+      <section class="section">
+        <div class="container">
+          <div class="closing-band" data-reveal>
+            <div>
+              <h2 class="closing-band__title" data-i18n="ctaFinalTitle">
+                Pronto para gravar sem perder tempo editando pausas?
+              </h2>
+              <p class="closing-band__sub" data-i18n="ctaFinalSub">
+                Baixe gratuitamente o instalador oficial para Windows (já vem completo) ou consulte o guia passo a passo.
+              </p>
+            </div>
+
+            <div class="closing-band__actions">
+              <a
+                class="btn btn--primary btn--lg"
+                href="https://github.com/luishperna/nitiscut/releases/latest/download/NitisCut-Windows-Setup.exe"
+                data-download-link
+              >
+                <span data-i18n="ctaDownload">Baixar para Windows</span>
+                <span data-release-version>v0.2.2</span>
+              </a>
+              <a
+                class="btn btn--secondary btn--lg"
+                href="https://github.com/luishperna/nitiscut"
+                target="_blank"
+                rel="noopener noreferrer"
+                data-i18n="ctaGithub"
+              >
+                Ver código no GitHub
+              </a>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <nitiscut-footer page="home"></nitiscut-footer>
+
+    <script src="https://cdn.jsdelivr.net/npm/lenis@1/dist/lenis.min.js" defer></script>
+    <script src="scripts/components.js" defer></script>
+    <script src="scripts/i18n.js" defer></script>
+    <script src="scripts/main.js" defer></script>
+  </body>
+</html>

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <!-- NitisCut Official App Icon (GPL-3.0-only) -->
+  <defs>
+    <linearGradient id="bg-grad" x1="64" y1="0" x2="64" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1A1A1F"/>
+      <stop offset="100%" stop-color="#101013"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="124" height="124" rx="28" fill="url(#bg-grad)" stroke="#2B2B33" stroke-width="2.5"/>
+  <g transform="translate(12, 12) scale(0.8125)">
+    <g stroke="#787882" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M 16 38 V 26 Q 16 16 26 16 H 38"/>
+      <path d="M 90 16 H 102 Q 112 16 112 26 V 38"/>
+      <path d="M 16 90 V 102 Q 16 112 26 112 H 38"/>
+      <path d="M 90 112 H 102 Q 112 112 112 102 V 90"/>
+    </g>
+    <path d="M 38 36 H 51 L 90 92 H 77 L 51 54.5 V 92 H 38 V 36 Z" fill="#F2F2F5"/>
+    <path d="M 77 36 H 90 V 74 L 77 55.5 V 36 Z" fill="#38BDF8"/>
+  </g>
+</svg>

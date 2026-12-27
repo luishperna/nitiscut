@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <!-- NitisCut Official Brand Mark (GPL-3.0-only) -->
+  <g stroke="#787882" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 16 38 V 26 Q 16 16 26 16 H 38"/>
+    <path d="M 90 16 H 102 Q 112 16 112 26 V 38"/>
+    <path d="M 16 90 V 102 Q 16 112 26 112 H 38"/>
+    <path d="M 90 112 H 102 Q 112 112 112 102 V 90"/>
+  </g>
+  <path d="M 38 36 H 51 L 90 92 H 77 L 51 54.5 V 92 H 38 V 36 Z" fill="#F2F2F5"/>
+  <path d="M 77 36 H 90 V 74 L 77 55.5 V 36 Z" fill="#38BDF8"/>
+</svg>
