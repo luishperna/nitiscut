@@ -26,7 +26,7 @@ DefaultGroupName=NitisCut
 AllowNoIcons=yes
 LicenseFile={#StagingDir}\LICENSE
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
+PrivilegesRequiredOverridesAllowed=commandline dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir={#OutputDirPath}
@@ -58,4 +58,5 @@ Name: "{autoprograms}\NitisCut"; Filename: "{app}\nitis-cut.exe"
 Name: "{autodesktop}\NitisCut"; Filename: "{app}\nitis-cut.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\nitis-cut.exe"; Description: "{cm:LaunchProgram,NitisCut}"; Flags: nowait postinstall
+Filename: "{app}\nitis-cut.exe"; Description: "{cm:LaunchProgram,NitisCut}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\nitis-cut.exe"; Flags: nowait runasoriginaluser skipifnotsilent

@@ -75,6 +75,7 @@ jobs:
         env:
           NITISCUT_UPDATE_PRIVATE_KEY: ${{ secrets.NITISCUT_UPDATE_PRIVATE_KEY }}
         run: |
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
           $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "v$env:APP_VERSION" }
           $installer = "dist\windows\NitisCut-$env:APP_VERSION-windows-x64-setup.exe"
           $downloadUrl = "https://github.com/luishperna/nitiscut/releases/download/$tag/NitisCut-$env:APP_VERSION-windows-x64-setup.exe"
@@ -83,7 +84,7 @@ jobs:
             --version "$env:APP_VERSION" `
             --installer "$installer" `
             --url "$downloadUrl" `
-            --notes "Nova versão NitisCut v$env:APP_VERSION disponível." `
+            --notes "NitisCut v$env:APP_VERSION disponivel para download." `
             --out-manifest "dist\windows\latest.json" `
             --out-sig "dist\windows\latest.json.sig"
 

@@ -264,11 +264,41 @@ pub fn verify_manifest_signature(
         })
 }
 
-/// Launches the verified Windows Inno Setup installer in silent upgrade mode.
+/// Launches the verified Windows Inno Setup installer in detached silent upgrade mode
+/// via Windows `ShellExecute` (`cmd /C start`) so UAC/SmartScreen and process lifetime
+/// are handled cleanly after `nitis-cut.exe` exits.
 #[cfg(target_os = "windows")]
 pub fn launch_installer(installer_path: &Path) -> Result<(), DomainError> {
-    std::process::Command::new(installer_path)
-        .args(["/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"])
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let is_program_files = std::env::current_exe()
+        .ok()
+        .map(|p| {
+            let s = p.to_string_lossy().to_ascii_lowercase();
+            s.contains("\\program files\\") || s.contains("\\program files (x86)\\")
+        })
+        .unwrap_or(false);
+    let scope_flag = if is_program_files {
+        "/ALLUSERS"
+    } else {
+        "/CURRENTUSER"
+    };
+    let log_path = updates_temp_dir().join("install.log");
+    let log_arg = format!("/LOG={}", log_path.display());
+
+    std::process::Command::new("cmd")
+        .args(["/C", "start", ""])
+        .arg(installer_path)
+        .args([
+            "/SP-",
+            "/SILENT",
+            "/NORESTART",
+            "/CLOSEAPPLICATIONS",
+            scope_flag,
+            &log_arg,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|err| {
             DomainError::PortFailure(format!("Não foi possível iniciar o instalador: {err}"))
@@ -287,12 +317,31 @@ pub fn launch_installer(_installer_path: &Path) -> Result<(), DomainError> {
 /// Best-effort cleanup of leftover installer files from previous updates on startup.
 pub fn cleanup_stale_installers() {
     let dir = updates_temp_dir();
-    if let Ok(entries) = fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_file() {
-                let _ = fs::remove_file(path);
-            }
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        // Keep install.log for troubleshooting and avoid deleting an installer launched seconds ago.
+        let is_log = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("log"));
+        if is_log {
+            continue;
+        }
+        let is_recent = path
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| now.duration_since(t).ok())
+            .is_some_and(|age| age < Duration::from_secs(120));
+        if !is_recent {
+            let _ = fs::remove_file(path);
         }
     }
 }
