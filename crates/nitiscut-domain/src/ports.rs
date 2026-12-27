@@ -6,6 +6,7 @@
 //! - AI Highlight Extraction (`FrameAnalyzer`)
 //! - Gesture Recognition via ONNX Runtime (`FrameAnalyzer`)
 
+use crate::audio_url::{AudioUrlProgress, DownloadedAudio, ParsedAudioUrl};
 use crate::auto_edit::MotionSample;
 use crate::error::DomainError;
 use crate::media::{AudioChunk, MotionState, VideoFrame};
@@ -144,4 +145,17 @@ pub trait MediaMotionScanner: Send + Sync {
         cancel: &AtomicBool,
         on_scanned_ms: &mut dyn FnMut(u64),
     ) -> Result<Vec<MotionSample>, DomainError>;
+}
+
+/// Port for downloading and converting external audio URLs locally into a project folder (TASK-23).
+pub trait RemoteAudioDownloader: Send + Sync {
+    /// Downloads audio referenced by `parsed` into `destination_dir`, reporting live progress
+    /// and aborting promptly if `cancel` is set.
+    fn download_audio(
+        &self,
+        parsed: &ParsedAudioUrl,
+        destination_dir: &Path,
+        cancel: &AtomicBool,
+        on_progress: &mut dyn FnMut(AudioUrlProgress),
+    ) -> Result<DownloadedAudio, DomainError>;
 }

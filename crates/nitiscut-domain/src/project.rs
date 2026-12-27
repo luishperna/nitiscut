@@ -66,6 +66,12 @@ impl ProjectWorkspace {
         self.root_dir.join("voiceovers")
     }
 
+    /// Subdirectory storing locally downloaded external audio/music files (TASK-23).
+    #[must_use]
+    pub fn audios_dir(&self) -> PathBuf {
+        self.root_dir.join("audios")
+    }
+
     /// Subdirectory storing exported `.mp4` videos.
     #[must_use]
     pub fn exports_dir(&self) -> PathBuf {
