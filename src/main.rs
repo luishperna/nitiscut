@@ -105,6 +105,7 @@ fn attach_kill_on_close_job() -> Option<ChildProcessJobGuard> {
     }
 
     const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+    const JOB_OBJECT_LIMIT_BREAKAWAY_OK: u32 = 0x0000_0800;
     const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
 
     #[link(name = "kernel32")]
@@ -134,7 +135,11 @@ fn attach_kill_on_close_job() -> Option<ChildProcessJobGuard> {
         }
         let guard = ChildProcessJobGuard(job);
         let mut info = JobObjectExtendedLimitInformation::default();
-        info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // Allow explicitly detached processes (specifically the self-updater installer) to
+        // break away via `CREATE_BREAKAWAY_FROM_JOB`, while still killing `ffmpeg`/`ffprobe`
+        // automatically when NitisCut closes or crashes.
+        info.basic_limit_information.limit_flags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
         let ok_set = SetInformationJobObject(
             job,
             JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
@@ -379,6 +384,11 @@ fn main() -> anyhow::Result<()> {
             let _ = std::thread::Builder::new()
                 .name("nitiscut-update-check".to_owned())
                 .spawn(move || {
+                    tracing::info!(
+                        target: "nitiscut::updater",
+                        current_version = env!("CARGO_PKG_VERSION"),
+                        "user triggered update check"
+                    );
                     let result = updater::GitHubReleaseUpdater::default()
                         .check_for_updates(env!("CARGO_PKG_VERSION"));
                     busy.store(false, Ordering::Release);
@@ -388,6 +398,11 @@ fn main() -> anyhow::Result<()> {
                         };
                         match result {
                             Ok(UpdateCheckResult::UpToDate { current_version }) => {
+                                tracing::info!(
+                                    target: "nitiscut::updater",
+                                    %current_version,
+                                    "application is already up to date"
+                                );
                                 if let Ok(mut guard) = pending.lock() {
                                     *guard = None;
                                 }
@@ -399,6 +414,13 @@ fn main() -> anyhow::Result<()> {
                             Ok(UpdateCheckResult::Available(info)) => {
                                 let ver = info.version.clone();
                                 let notes = info.notes.clone();
+                                tracing::info!(
+                                    target: "nitiscut::updater",
+                                    available_version = %ver,
+                                    download_url = %info.download_url,
+                                    size_bytes = ?info.size_bytes,
+                                    "update available for installation"
+                                );
                                 if let Ok(mut guard) = pending.lock() {
                                     *guard = Some(info);
                                 }
@@ -408,6 +430,11 @@ fn main() -> anyhow::Result<()> {
                                 win.set_update_message(slint::SharedString::new());
                             }
                             Err(err) => {
+                                tracing::error!(
+                                    target: "nitiscut::updater",
+                                    error = %err,
+                                    "update check failed"
+                                );
                                 win.set_update_status(6);
                                 win.set_update_message(slint::SharedString::from(err.to_string()));
                             }
@@ -482,9 +509,20 @@ fn main() -> anyhow::Result<()> {
                                 }
                                 match updater::launch_installer(&installer_path) {
                                     Ok(()) => {
+                                        tracing::info!(
+                                            target: "nitiscut::updater",
+                                            installer = %installer_path.display(),
+                                            "installer launched detached; quitting app so upgrade can proceed"
+                                        );
                                         let _ = slint::quit_event_loop();
                                     }
                                     Err(err) => {
+                                        tracing::error!(
+                                            target: "nitiscut::updater",
+                                            error = %err,
+                                            installer = %installer_path.display(),
+                                            "failed to launch installer"
+                                        );
                                         busy_launch.store(false, Ordering::Release);
                                         if let Some(w) = weak_launch.upgrade() {
                                             w.set_update_status(6);
@@ -497,6 +535,11 @@ fn main() -> anyhow::Result<()> {
                             });
                         }
                         Err(err) => {
+                            tracing::error!(
+                                target: "nitiscut::updater",
+                                error = %err,
+                                "update download or security verification failed"
+                            );
                             busy.store(false, Ordering::Release);
                             let msg = err.to_string();
                             let _ = slint::invoke_from_event_loop(move || {

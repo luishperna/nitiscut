@@ -107,9 +107,19 @@ impl AppUpdater for GitHubReleaseUpdater {
     fn check_for_updates(&self, current_version: &str) -> Result<UpdateCheckResult, DomainError> {
         let verifying_key = self.parse_public_key()?;
         let agent = Self::build_agent(MANIFEST_TIMEOUT);
+        let manifest_url = self.manifest_url();
+        let sig_url = self.signature_url();
 
-        let manifest_bytes = fetch_small_bytes(&agent, &self.manifest_url(), MAX_MANIFEST_BYTES)?;
-        let sig_bytes = fetch_small_bytes(&agent, &self.signature_url(), 1024)?;
+        tracing::info!(
+            target: "nitiscut::updater",
+            %current_version,
+            %manifest_url,
+            %sig_url,
+            "fetching remote update manifest and Ed25519 signature"
+        );
+
+        let manifest_bytes = fetch_small_bytes(&agent, &manifest_url, MAX_MANIFEST_BYTES)?;
+        let sig_bytes = fetch_small_bytes(&agent, &sig_url, 1024)?;
         let sig_b64 = std::str::from_utf8(&sig_bytes).map_err(|_| {
             DomainError::PortFailure(
                 "Assinatura da release corrompida (UTF-8 inválido).".to_owned(),
@@ -117,11 +127,22 @@ impl AppUpdater for GitHubReleaseUpdater {
         })?;
 
         verify_manifest_signature(&verifying_key, &manifest_bytes, sig_b64)?;
+        tracing::info!(
+            target: "nitiscut::updater",
+            manifest_bytes = manifest_bytes.len(),
+            "Ed25519 manifest signature verified strictly"
+        );
 
         let manifest: ReleaseManifest = serde_json::from_slice(&manifest_bytes).map_err(|err| {
             DomainError::PortFailure(format!("Manifesto de atualização inválido: {err}"))
         })?;
 
+        tracing::info!(
+            target: "nitiscut::updater",
+            remote_version = %manifest.version,
+            %current_version,
+            "evaluated remote release manifest"
+        );
         evaluate_manifest(&manifest, current_version, &self.repo)
     }
 
@@ -130,6 +151,7 @@ impl AppUpdater for GitHubReleaseUpdater {
         info: &UpdateInfo,
         on_progress: &mut dyn FnMut(DownloadProgress),
     ) -> Result<PathBuf, DomainError> {
+        let started = std::time::Instant::now();
         // Re-validate URL and SHA-256 defensively before touching disk or network.
         nitiscut_domain::validate_release_download_url(&info.download_url, &self.repo)?;
         let expected_sha256 = nitiscut_domain::normalize_sha256_hex(&info.sha256)?;
@@ -150,6 +172,14 @@ impl AppUpdater for GitHubReleaseUpdater {
         let partial_path = target_dir.join(format!("{file_name}.part"));
         let final_path = target_dir.join(file_name);
 
+        tracing::info!(
+            target: "nitiscut::updater",
+            version = %info.version,
+            url = %info.download_url,
+            dest = %final_path.display(),
+            "starting verified installer download"
+        );
+
         let agent = Self::build_agent(DOWNLOAD_TIMEOUT);
         let response = agent
             .get(&info.download_url)
@@ -160,6 +190,12 @@ impl AppUpdater for GitHubReleaseUpdater {
             .header("Content-Length")
             .and_then(|v| v.parse::<u64>().ok())
             .or(info.size_bytes);
+        tracing::info!(
+            target: "nitiscut::updater",
+            http_status = response.status(),
+            content_length = ?content_length,
+            "installer HTTP stream opened"
+        );
 
         let mut reader = response.into_reader();
         let mut out_file = File::create(&partial_path).map_err(|err| {
@@ -210,6 +246,13 @@ impl AppUpdater for GitHubReleaseUpdater {
 
         let actual_sha256 = hex_encode_lower(&hasher.finalize());
         if !constant_time_eq(actual_sha256.as_bytes(), expected_sha256.as_bytes()) {
+            tracing::error!(
+                target: "nitiscut::updater",
+                expected = %expected_sha256,
+                actual = %actual_sha256,
+                downloaded_bytes = downloaded,
+                "installer SHA-256 mismatch; discarding downloaded file"
+            );
             let _ = fs::remove_file(&partial_path);
             return Err(DomainError::PortFailure(
                 "Verificação de segurança falhou (SHA-256 não confere). Arquivo descartado."
@@ -224,6 +267,15 @@ impl AppUpdater for GitHubReleaseUpdater {
             let _ = fs::remove_file(&partial_path);
             DomainError::PortFailure(format!("Falha ao finalizar arquivo de instalação: {err}"))
         })?;
+
+        tracing::info!(
+            target: "nitiscut::updater",
+            downloaded_bytes = downloaded,
+            elapsed_ms = started.elapsed().as_millis(),
+            sha256 = %actual_sha256,
+            installer = %final_path.display(),
+            "installer downloaded and SHA-256 verified successfully"
+        );
 
         Ok(final_path)
     }
@@ -317,6 +369,9 @@ pub fn launch_installer(installer_path: &Path) -> Result<(), DomainError> {
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    // CRITICAL: Must break away from NitisCut's `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` job
+    // object; otherwise Windows terminates the installer the instant NitisCut quits!
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
     const ERROR_ELEVATION_REQUIRED: i32 = 740;
 
     if !installer_path.is_file() {
@@ -326,18 +381,33 @@ pub fn launch_installer(installer_path: &Path) -> Result<(), DomainError> {
         )));
     }
 
-    let is_program_files = std::env::current_exe()
-        .ok()
+    let current_exe = std::env::current_exe().ok();
+    let is_program_files = current_exe
+        .as_ref()
         .map(|p| {
             let s = p.to_string_lossy().to_ascii_lowercase();
             s.contains("\\program files\\") || s.contains("\\program files (x86)\\")
         })
         .unwrap_or(false);
-    let log_path = updates_temp_dir().join("install.log");
+    let log_path = crate::diagnostics::active_session_dir().join("inno_setup.log");
     let args = build_installer_args(is_program_files, &log_path);
+
+    tracing::info!(
+        target: "nitiscut::updater",
+        installer = %installer_path.display(),
+        current_exe = ?current_exe,
+        is_program_files,
+        inno_log = %log_path.display(),
+        ?args,
+        "launching Inno Setup updater with CREATE_BREAKAWAY_FROM_JOB"
+    );
 
     let launch_elevated = || -> Result<(), DomainError> {
         let script = build_elevated_powershell_command(installer_path, &args);
+        tracing::info!(
+            target: "nitiscut::updater",
+            "launching elevated installer via PowerShell Start-Process -Verb RunAs"
+        );
         let status = std::process::Command::new("powershell.exe")
             .args([
                 "-NoProfile",
@@ -347,13 +417,18 @@ pub fn launch_installer(installer_path: &Path) -> Result<(), DomainError> {
                 "-Command",
                 &script,
             ])
-            .creation_flags(CREATE_NO_WINDOW)
+            .creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB)
             .status()
             .map_err(|err| {
                 DomainError::PortFailure(format!(
                     "Não foi possível iniciar o instalador com elevação: {err}"
                 ))
             })?;
+        tracing::info!(
+            target: "nitiscut::updater",
+            exit_status = %status,
+            "elevated launcher command completed"
+        );
         if !status.success() {
             return Err(DomainError::PortFailure(
                 "A instalação foi cancelada ou bloqueada pelo Controle de Conta de Usuário (UAC)."
@@ -369,14 +444,35 @@ pub fn launch_installer(installer_path: &Path) -> Result<(), DomainError> {
 
     match std::process::Command::new(installer_path)
         .args(&args)
-        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB)
         .spawn()
     {
-        Ok(_) => Ok(()),
-        Err(err) if err.raw_os_error() == Some(ERROR_ELEVATION_REQUIRED) => launch_elevated(),
-        Err(err) => Err(DomainError::PortFailure(format!(
-            "Não foi possível iniciar o instalador: {err}"
-        ))),
+        Ok(child) => {
+            tracing::info!(
+                target: "nitiscut::updater",
+                installer_pid = child.id(),
+                "spawned detached Inno Setup installer successfully"
+            );
+            Ok(())
+        }
+        Err(err) if err.raw_os_error() == Some(ERROR_ELEVATION_REQUIRED) => {
+            tracing::warn!(
+                target: "nitiscut::updater",
+                "direct spawn returned ERROR_ELEVATION_REQUIRED (740); falling back to UAC elevation"
+            );
+            launch_elevated()
+        }
+        Err(err) => {
+            tracing::error!(
+                target: "nitiscut::updater",
+                error = %err,
+                os_error = ?err.raw_os_error(),
+                "CreateProcessW failed to launch installer"
+            );
+            Err(DomainError::PortFailure(format!(
+                "Não foi possível iniciar o instalador: {err}"
+            )))
+        }
     }
 }
 
