@@ -2,7 +2,7 @@
 ; License: GPL-3.0-only
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.2.3"
+  #define MyAppVersion "0.2.4"
 #endif
 
 #ifndef StagingDir
