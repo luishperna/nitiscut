@@ -1028,12 +1028,13 @@ impl FfmpegExporter {
             temp_manifest = Some(manifest_path);
         }
 
-        // Write filter_complex graph to a temporary script file to avoid Windows CLI length limits
+        // Write filter_complex graph to a temporary script file to avoid Windows CLI length limits.
+        // Uses `-/filter_complex` (FFmpeg 7.0+ / 8.0+ syntax; `-filter_complex_script` was removed in FFmpeg 8.0).
         if let Some(fc_pos) = plan.args.iter().position(|a| a == "-filter_complex") {
             if let Some(graph) = plan.args.get(fc_pos + 1).cloned() {
                 let script_path = output_path.with_extension("nitiscut_fc.txt");
                 if std::fs::write(&script_path, &graph).is_ok() {
-                    plan.args[fc_pos] = "-filter_complex_script".to_owned();
+                    plan.args[fc_pos] = "-/filter_complex".to_owned();
                     plan.args[fc_pos + 1] = script_path.to_string_lossy().into_owned();
                     temp_filter_script = Some(script_path);
                 }
@@ -1126,12 +1127,16 @@ impl FfmpegExporter {
 
         if !status.success() {
             let _ = std::fs::remove_file(output_path);
-            let detail = stderr_text
+            let non_empty: Vec<&str> = stderr_text
                 .lines()
-                .rev()
-                .find(|l| !l.trim().is_empty())
                 .map(str::trim)
-                .unwrap_or("erro desconhecido no FFmpeg");
+                .filter(|l| !l.is_empty())
+                .collect();
+            let detail = match non_empty.as_slice() {
+                [] => "erro desconhecido no FFmpeg".to_owned(),
+                [only] => (*only).to_owned(),
+                [.., prev, last] => format!("{prev} — {last}"),
+            };
             return Err(DomainError::PortFailure(format!(
                 "Falha ao exportar vídeo: {detail}"
             )));
