@@ -13,9 +13,9 @@ const WARMUP_SECS: f64 = 1.5;
 /// Minimum fraction of uncached work completed before displaying a concrete ETA.
 const WARMUP_FRAC: f64 = 0.02;
 /// Minimum interval between visible ETA label updates.
-const DISPLAY_REFRESH_INTERVAL: Duration = Duration::from_millis(600);
+const DISPLAY_REFRESH_INTERVAL: Duration = Duration::from_millis(800);
 /// EMA smoothing factor for recent throughput (0..1; lower = smoother).
-const RATE_EMA_ALPHA: f64 = 0.22;
+const RATE_EMA_ALPHA: f64 = 0.16;
 
 /// Tracks progress over uncached work units and produces a stable ETA in seconds.
 #[derive(Debug)]
@@ -82,9 +82,9 @@ impl EtaEstimator {
         }
 
         let avg_rate = clamped_done / elapsed.max(0.001);
-        // Blend overall average rate (stable) with recent EMA rate (responsive to real slowdowns).
+        // Blend overall average rate (very stable) with recent EMA rate (responsive to real slowdowns).
         let blended_rate = match self.ema_rate {
-            Some(ema) if ema.is_finite() && ema > 0.0 => avg_rate * 0.55 + ema * 0.45,
+            Some(ema) if ema.is_finite() && ema > 0.0 => avg_rate * 0.70 + ema * 0.30,
             _ => avg_rate,
         };
 
