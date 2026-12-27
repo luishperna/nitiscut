@@ -28,6 +28,7 @@ export component EditToolbar inherits Rectangle {
     in property <bool> voiceover-active: false;
     in property <bool> format-brush-active: false;
     in property <bool> auto-edit-active: false;
+    in property <bool> audio-menu-active: false;
 
     callback import-video-clicked();
     callback auto-edit-clicked();
@@ -40,7 +41,7 @@ export component EditToolbar inherits Rectangle {
     callback add-text-overlay();
     callback add-image-overlay();
     callback add-pip-overlay();
-    callback import-audio-clicked();
+    callback import-audio-clicked(length, length);
     callback toggle-voiceover();
     callback undo-clicked();
     callback redo-clicked();
@@ -184,14 +185,20 @@ export component EditToolbar inherits Rectangle {
 
             ToolbarDivider {}
 
-            // Group 4: Audio Import & Synchronized Voiceover (RF08, RF10)
+            // Group 4: Audio Import & Synchronized Voiceover (RF08, RF10, TASK-23)
             VerticalLayout {
                 alignment: center;
-                IconButton {
+                audio-import-btn := IconButton {
                     icon: @image-url("../icons/music.svg");
-                    tooltip: "Importar Áudio";
+                    tooltip: "Importar Áudio (Computador ou URL)";
+                    active: root.audio-menu-active;
                     enabled: !root.is-recording;
-                    clicked => { root.import-audio-clicked(); }
+                    clicked => {
+                        root.import-audio-clicked(
+                            audio-import-btn.absolute-position.x,
+                            audio-import-btn.absolute-position.y
+                        );
+                    }
                 }
             }
 

@@ -9,6 +9,7 @@ import { ProjectsView, ProjectCardItem } from "views/projects_view.slint";
 import { CameraProfileItem, RecordControlsBar } from "views/record_view.slint";
 import { EditToolbar } from "components/edit_toolbar.slint";
 import { AutoEditModal } from "components/auto_edit_modal.slint";
+import { ImportAudioUrlModal } from "components/import_audio_url_modal.slint";
 import { VoiceoverOverlay } from "components/voiceover_overlay.slint";
 import { ExportModal } from "components/export_modal.slint";
 import { SettingsModal } from "components/settings_modal.slint";
@@ -169,6 +170,20 @@ export component MainWindow inherits Window {
     property <bool> orientation-menu-open: false;
     property <length> orientation-menu-right-x: 0px;
     property <length> orientation-menu-top-y: 0px;
+    property <bool> audio-import-menu-open: false;
+    property <length> audio-import-menu-left-x: 0px;
+    property <length> audio-import-menu-top-y: 0px;
+
+    // Import Audio from URL Modal (TASK-23)
+    in-out property <bool> url-audio-modal-open: false;
+    in-out property <string> url-audio-input: "";
+    in-out property <bool> url-audio-is-downloading: false;
+    in-out property <bool> url-audio-completed: false;
+    in-out property <float> url-audio-progress: 0.0;
+    in-out property <string> url-audio-stage: "";
+    in-out property <string> url-audio-title: "";
+    in-out property <string> url-audio-eta-label: "";
+    in-out property <string> url-audio-error: "";
     in-out property <bool> preview-expanded: false;
     in-out property <int> export-resolution-index: 0;
     in-out property <int> export-fps-index: 0;
@@ -233,9 +248,11 @@ export component MainWindow inherits Window {
     callback adjust-pre-roll(int);
     callback adjust-post-roll(int);
 
-    // Edit Mode Callbacks (TASK-10, TASK-11)
+    // Edit Mode Callbacks (TASK-10, TASK-11, TASK-23)
     callback import-video-clicked();
     callback import-audio-clicked();
+    callback import-audio-url-requested(string);
+    callback cancel-import-audio-url();
     callback toggle-playback();
     callback step-frame(int);
     callback prev-take-clicked();
@@ -356,6 +373,16 @@ export component MainWindow inherits Window {
             }
 
             if (event.text == Key.Escape) {
+                if (root.url-audio-modal-open && !root.url-audio-is-downloading) {
+                    root.url-audio-modal-open = false;
+                    root.url-audio-completed = false;
+                    root.url-audio-error = "";
+                    return accept;
+                }
+                if (root.audio-import-menu-open) {
+                    root.audio-import-menu-open = false;
+                    return accept;
+                }
                 if (root.auto-edit-modal-open && !root.is-auto-editing) {
                     root.auto-edit-modal-open = false;
                     root.auto-edit-completed = false;
@@ -389,13 +416,13 @@ export component MainWindow inherits Window {
                 }
             }
 
-            if (root.active-mode != 0 && !root.export-modal-open && !root.settings-modal-open && !root.auto-edit-modal-open) {
+            if (root.active-mode != 0 && !root.export-modal-open && !root.settings-modal-open && !root.auto-edit-modal-open && !root.url-audio-modal-open) {
                 if (ShortcutState.matches(ShortcutState.save, ShortcutState.normalize-key(event.text), event.modifiers.control, event.modifiers.shift, event.modifiers.alt)) {
                     root.request-save();
                     return accept;
                 }
             }
-            if (root.active-mode == 2 && !root.export-modal-open && !root.settings-modal-open && !root.auto-edit-modal-open) {
+            if (root.active-mode == 2 && !root.export-modal-open && !root.settings-modal-open && !root.auto-edit-modal-open && !root.url-audio-modal-open) {
                 if (ShortcutState.matches(ShortcutState.select-all, ShortcutState.normalize-key(event.text), event.modifiers.control, event.modifiers.shift, event.modifiers.alt)) {
                     if (root.base-clips.length > 0 && !root.is-recording) {
                         root.select-all-clips();
@@ -727,6 +754,7 @@ export component MainWindow inherits Window {
                                 voiceover-active: root.voiceover-phase != 0;
                                 format-brush-active: root.format-brush-active;
                                 auto-edit-active: root.auto-edit-modal-open || root.is-auto-editing;
+                                audio-menu-active: root.audio-import-menu-open || root.url-audio-modal-open || root.url-audio-is-downloading;
 
                                 import-video-clicked => { root.import-video-clicked(); }
                                 auto-edit-clicked => {
@@ -751,7 +779,11 @@ export component MainWindow inherits Window {
                                 add-text-overlay => { root.add-text-overlay(); }
                                 add-image-overlay => { root.add-image-overlay(); }
                                 add-pip-overlay => { root.add-pip-overlay(); }
-                                import-audio-clicked => { root.import-audio-clicked(); }
+                                import-audio-clicked(ax, ay) => {
+                                    root.audio-import-menu-left-x = ax;
+                                    root.audio-import-menu-top-y = ay;
+                                    root.audio-import-menu-open = !root.audio-import-menu-open;
+                                }
                                 toggle-voiceover => { root.toggle-voiceover(); }
                                 undo-clicked => { root.undo-clicked(); }
                                 redo-clicked => { root.redo-clicked(); }
@@ -997,6 +1029,41 @@ export component MainWindow inherits Window {
             cancel-auto-edit => { root.cancel-auto-edit(); }
         }
 
+        // Import Audio from URL Modal (TASK-23)
+        url-audio-modal := ImportAudioUrlModal {
+            width: 100%;
+            height: 100%;
+            open: root.url-audio-modal-open;
+            is-downloading: root.url-audio-is-downloading;
+            completed: root.url-audio-completed;
+            progress: root.url-audio-progress;
+            stage-label: root.url-audio-stage;
+            title-label: root.url-audio-title;
+            eta-label: root.url-audio-eta-label;
+            error-message: root.url-audio-error;
+            url-input <=> root.url-audio-input;
+
+            close-requested => {
+                root.url-audio-modal-open = false;
+                root.url-audio-completed = false;
+                root.url-audio-error = "";
+            }
+            start-download(raw-url) => {
+                root.import-audio-url-requested(raw-url);
+            }
+            cancel-download => {
+                root.cancel-import-audio-url();
+            }
+            reset-for-another => {
+                root.url-audio-completed = false;
+                root.url-audio-error = "";
+                root.url-audio-progress = 0.0;
+                root.url-audio-title = "";
+                root.url-audio-stage = "";
+                root.url-audio-eta-label = "";
+            }
+        }
+
         // Settings Modal Overlay
         SettingsModal {
             width: 100%;
@@ -1041,6 +1108,147 @@ export component MainWindow inherits Window {
 
         // Global Floating Tooltip Layer (always on top, never clipped)
         TooltipOverlay {}
+
+        // Floating Audio Import Source Popover (Local file vs URL — TASK-23)
+        if root.audio-import-menu-open && root.active-mode == 2 : Rectangle {
+            width: 100%;
+            height: 100%;
+            background: transparent;
+
+            TouchArea {
+                clicked => { root.audio-import-menu-open = false; }
+            }
+
+            Rectangle {
+                property <length> menu-w: 232px;
+                property <length> menu-h: 96px;
+                x: Math.clamp(root.audio-import-menu-left-x, 8px, Math.max(8px, root.width - self.menu-w - 8px));
+                y: Math.clamp(root.audio-import-menu-top-y - self.menu-h - 8px, 44px, Math.max(44px, root.height - self.menu-h - 8px));
+                width: self.menu-w;
+                height: self.menu-h;
+                border-radius: Theme.radius-md;
+                background: Theme.surface-elevated;
+                border-width: Theme.border-width;
+                border-color: Theme.border-strong;
+                drop-shadow-color: Theme.shadow;
+                drop-shadow-blur: 18px;
+                drop-shadow-offset-y: 6px;
+
+                TouchArea {}
+
+                VerticalLayout {
+                    padding: 6px;
+                    spacing: 2px;
+
+                    // Option 1: Local file from computer
+                    Rectangle {
+                        height: 40px;
+                        border-radius: Theme.radius-sm;
+                        background: local-audio-touch.has-hover ? Theme.surface-hover : transparent;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            alignment: start;
+
+                            VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    width: 15px;
+                                    height: 15px;
+                                    source: @image-url("icons/folder-open.svg");
+                                    image-fit: contain;
+                                    colorize: local-audio-touch.has-hover ? Theme.ink : Theme.ink-muted;
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 1px;
+
+                                Text {
+                                    text: "Do computador";
+                                    color: Theme.ink;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                }
+
+                                Text {
+                                    text: "MP3, WAV, M4A, MPEG, OGG, OPUS";
+                                    color: Theme.ink-subtle;
+                                    font-size: 10px;
+                                }
+                            }
+                        }
+
+                        local-audio-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.audio-import-menu-open = false;
+                                root.import-audio-clicked();
+                            }
+                        }
+                    }
+
+                    // Option 2: Remote audio by URL
+                    Rectangle {
+                        height: 40px;
+                        border-radius: Theme.radius-sm;
+                        background: url-audio-touch.has-hover ? Theme.surface-hover : transparent;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            alignment: start;
+
+                            VerticalLayout {
+                                alignment: center;
+                                Image {
+                                    width: 15px;
+                                    height: 15px;
+                                    source: @image-url("icons/link.svg");
+                                    image-fit: contain;
+                                    colorize: url-audio-touch.has-hover ? Theme.timeline-focus : Theme.ink-muted;
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 1px;
+
+                                Text {
+                                    text: "Por URL";
+                                    color: Theme.ink;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                }
+
+                                Text {
+                                    text: "YouTube, SoundCloud, Spotify...";
+                                    color: Theme.ink-subtle;
+                                    font-size: 10px;
+                                }
+                            }
+                        }
+
+                        url-audio-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.audio-import-menu-open = false;
+                                if (!root.url-audio-is-downloading) {
+                                    root.url-audio-completed = false;
+                                    root.url-audio-error = "";
+                                }
+                                root.url-audio-modal-open = true;
+                                url-audio-modal.focus-url-input();
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         // Minimalist Floating Orientation Selector (16:9 Horizontal / 9:16 Vertical)
         if root.orientation-menu-open && root.active-mode == 2 : Rectangle {

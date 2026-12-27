@@ -1,0 +1,632 @@
+// NitisCut Import Audio from URL Floating Modal (TASK-23, RF08)
+// License: GPL-3.0-only
+
+import { Theme } from "../theme.slint";
+
+export component ImportAudioUrlModal inherits Rectangle {
+    in property <bool> open: false;
+    in property <bool> is-downloading: false;
+    in property <bool> completed: false;
+    in property <float> progress: 0.0;
+    in property <string> stage-label: "";
+    in property <string> title-label: "";
+    in property <string> eta-label: "";
+    in property <string> error-message: "";
+    in-out property <string> url-input: "";
+
+    callback close-requested();
+    callback start-download(string);
+    callback cancel-download();
+    callback reset-for-another();
+
+    public function focus-url-input() {
+        url-field.focus();
+    }
+
+    visible: root.open;
+    background: Theme.shadow;
+
+    // Backdrop click closes only when idle or completed
+    TouchArea {
+        clicked => {
+            if (!root.is-downloading) {
+                root.close-requested();
+            }
+        }
+    }
+
+    modal-card := Rectangle {
+        width: 440px;
+        height: root.is-downloading
+            ? Math.max(304px, dl-pane.preferred-height)
+            : (root.completed
+                ? Math.max(304px, done-pane.preferred-height)
+                : Math.max(304px, input-pane.preferred-height));
+        border-radius: Theme.radius-lg;
+        background: Theme.surface-elevated;
+        border-width: Theme.border-width;
+        border-color: Theme.border-strong;
+        drop-shadow-color: Theme.shadow;
+        drop-shadow-blur: 28px;
+        drop-shadow-offset-y: 10px;
+
+        // Absorb clicks inside the card
+        TouchArea {}
+
+        // ============================================================
+        // STATE 1: URL INPUT
+        // ============================================================
+        input-pane := VerticalLayout {
+            visible: !root.is-downloading && !root.completed;
+            width: 100%;
+            height: 100%;
+            padding: Theme.spacing-lg;
+            spacing: Theme.spacing-md;
+            alignment: space-between;
+
+            VerticalLayout {
+                spacing: Theme.spacing-md;
+
+                // Header
+                HorizontalLayout {
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        spacing: Theme.spacing-sm;
+                        alignment: start;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                source: @image-url("../icons/link.svg");
+                                width: 16px;
+                                height: 16px;
+                                colorize: Theme.ink;
+                            }
+                        }
+
+                        Text {
+                            text: "Importar Áudio por URL";
+                            color: Theme.ink;
+                            font-size: 14px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 26px;
+                            height: 26px;
+                            border-radius: Theme.radius-sm;
+                            background: close-touch.has-hover ? Theme.surface-hover : transparent;
+
+                            Image {
+                                source: @image-url("../icons/x.svg");
+                                width: 14px;
+                                height: 14px;
+                                colorize: close-touch.has-hover ? Theme.ink : Theme.ink-muted;
+                            }
+
+                            close-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.close-requested(); }
+                            }
+                        }
+                    }
+                }
+
+                // URL Input field
+                VerticalLayout {
+                    spacing: 6px;
+
+                    Text {
+                        text: "Link da música ou vídeo";
+                        color: Theme.ink-muted;
+                        font-size: 11px;
+                        font-weight: 600;
+                    }
+
+                    Rectangle {
+                        height: 36px;
+                        border-radius: Theme.radius-md;
+                        background: Theme.code-bg;
+                        border-width: Theme.border-width;
+                        border-color: url-field.has-focus ? Theme.timeline-focus : Theme.border-strong;
+                        clip: true;
+
+                        Image {
+                            x: 10px;
+                            y: (parent.height - self.height) / 2;
+                            width: 14px;
+                            height: 14px;
+                            source: @image-url("../icons/link.svg");
+                            image-fit: contain;
+                            colorize: url-field.has-focus ? Theme.timeline-focus : Theme.ink-subtle;
+                        }
+
+                        if root.url-input == "" : Text {
+                            x: 32px;
+                            y: 0px;
+                            width: parent.width - 44px;
+                            height: parent.height;
+                            text: "https://youtube.com/watch?v=... ou link direto";
+                            color: Theme.ink-subtle;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        url-field := TextInput {
+                            x: 32px;
+                            y: 0px;
+                            width: parent.width - (root.url-input != "" ? 62px : 42px);
+                            height: parent.height;
+                            text <=> root.url-input;
+                            color: Theme.ink;
+                            font-size: 12px;
+                            selection-background-color: Theme.timeline-focus;
+                            selection-foreground-color: Theme.accent-ink;
+                            vertical-alignment: center;
+                            single-line: true;
+                            accepted => {
+                                if (root.url-input != "") {
+                                    root.start-download(root.url-input);
+                                }
+                            }
+                        }
+
+                        if root.url-input != "" : Rectangle {
+                            x: parent.width - 28px;
+                            y: (parent.height - self.height) / 2;
+                            width: 22px;
+                            height: 22px;
+                            border-radius: Theme.radius-sm;
+                            background: clear-touch.has-hover ? Theme.surface-hover : transparent;
+
+                            Image {
+                                width: 12px;
+                                height: 12px;
+                                source: @image-url("../icons/x.svg");
+                                image-fit: contain;
+                                colorize: clear-touch.has-hover ? Theme.ink : Theme.ink-muted;
+                            }
+
+                            clear-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.url-input = "";
+                                    url-field.focus();
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Supported platforms summary
+                Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface;
+                    border-width: Theme.border-width;
+                    border-color: Theme.border-subtle;
+
+                    VerticalLayout {
+                        padding: Theme.spacing-sm;
+                        spacing: 4px;
+
+                        Text {
+                            text: "Suporta YouTube, YouTube Music, SoundCloud, TikTok, Bandcamp, links diretos (.mp3, .wav, .m4a) e faixas do Spotify (via YouTube Music).";
+                            color: Theme.ink-muted;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                        }
+
+                        Text {
+                            text: "O áudio é baixado localmente para a pasta do projeto. Use apenas músicas livres de direitos ou com permissão.";
+                            color: Theme.ink-subtle;
+                            font-size: 10px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                // Error banner
+                if root.error-message != "" : Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.rec-soft;
+                    border-width: Theme.border-width;
+                    border-color: Theme.rec;
+
+                    HorizontalLayout {
+                        padding: Theme.spacing-sm;
+                        Text {
+                            text: root.error-message;
+                            color: Theme.rec;
+                            font-size: 11px;
+                            font-weight: 500;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            // Footer Actions
+            HorizontalLayout {
+                spacing: Theme.spacing-sm;
+                alignment: end;
+
+                Rectangle {
+                    height: 32px;
+                    border-radius: Theme.radius-md;
+                    background: cancel-btn-touch.has-hover ? Theme.surface-hover : Theme.surface-active;
+                    border-width: Theme.border-width;
+                    border-color: Theme.border-strong;
+
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        Text {
+                            text: "Cancelar";
+                            color: Theme.ink;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    cancel-btn-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.close-requested(); }
+                    }
+                }
+
+                Rectangle {
+                    height: 32px;
+                    border-radius: Theme.radius-md;
+                    opacity: root.url-input != "" ? 1.0 : 0.45;
+                    background: root.url-input != ""
+                        ? (dl-btn-touch.has-hover ? Theme.accent-hover : Theme.accent)
+                        : Theme.surface-active;
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        spacing: 6px;
+                        Text {
+                            text: "Baixar e Adicionar";
+                            color: root.url-input != "" ? Theme.accent-ink : Theme.ink-subtle;
+                            font-size: 12px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    dl-btn-touch := TouchArea {
+                        enabled: root.url-input != "";
+                        mouse-cursor: root.url-input != "" ? pointer : default;
+                        clicked => {
+                            if (root.url-input != "") {
+                                root.start-download(root.url-input);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ============================================================
+        // STATE 2: DOWNLOADING / CONVERTING
+        // ============================================================
+        dl-pane := VerticalLayout {
+            visible: root.is-downloading;
+            width: 100%;
+            height: 100%;
+            padding: Theme.spacing-lg;
+            spacing: Theme.spacing-md;
+            alignment: space-between;
+
+            HorizontalLayout {
+                spacing: Theme.spacing-sm;
+                alignment: start;
+
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        source: @image-url("../icons/music.svg");
+                        width: 16px;
+                        height: 16px;
+                        colorize: Theme.timeline-focus;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: "Importando Áudio por URL";
+                        color: Theme.ink;
+                        font-size: 14px;
+                        font-weight: 700;
+                    }
+                    if root.title-label != "" : Text {
+                        text: root.title-label;
+                        color: Theme.timeline-focus;
+                        font-size: 11px;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            // Telemetry card (consistent with AutoEditModal)
+            Rectangle {
+                height: 112px;
+                border-radius: Theme.radius-md;
+                background: Theme.code-bg;
+                border-width: Theme.border-width;
+                border-color: Theme.border-subtle;
+
+                VerticalLayout {
+                    padding: Theme.spacing-md;
+                    spacing: Theme.spacing-sm;
+                    alignment: center;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+
+                        Text {
+                            text: Math.round(clamp(root.progress, 0.0, 1.0) * 100.0) + "%";
+                            color: Theme.ink;
+                            font-size: 26px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+
+                        if root.eta-label != "" : VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                height: 24px;
+                                border-radius: Theme.radius-sm;
+                                background: Theme.surface;
+                                border-width: Theme.border-width;
+                                border-color: Theme.border-strong;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    Text {
+                                        text: root.eta-label;
+                                        color: Theme.timeline-focus;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 8px;
+                        border-radius: 4px;
+                        background: Theme.surface;
+                        clip: true;
+
+                        Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            height: parent.height;
+                            width: parent.width * clamp(root.progress, 0.0, 1.0);
+                            border-radius: 4px;
+                            background: Theme.timeline-focus;
+                        }
+                    }
+
+                    Text {
+                        text: root.stage-label != "" ? root.stage-label : "Baixando áudio...";
+                        color: Theme.ink-muted;
+                        font-size: 11px;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: space-between;
+
+                Text {
+                    text: root.progress < 0.16
+                        ? "Na primeira vez, o motor yt-dlp é baixado automaticamente."
+                        : "Salvando localmente na pasta do projeto.";
+                    color: Theme.ink-subtle;
+                    font-size: 10px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+
+                Rectangle {
+                    height: 32px;
+                    border-radius: Theme.radius-md;
+                    background: abort-touch.has-hover ? Theme.rec-soft : Theme.surface-active;
+                    border-width: Theme.border-width;
+                    border-color: abort-touch.has-hover ? Theme.rec : Theme.border-strong;
+
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        Text {
+                            text: "Cancelar";
+                            color: abort-touch.has-hover ? Theme.rec : Theme.ink;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    abort-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.cancel-download(); }
+                    }
+                }
+            }
+        }
+
+        // ============================================================
+        // STATE 3: COMPLETED
+        // ============================================================
+        done-pane := VerticalLayout {
+            visible: !root.is-downloading && root.completed;
+            width: 100%;
+            height: 100%;
+            padding: Theme.spacing-lg;
+            spacing: Theme.spacing-md;
+            alignment: space-between;
+
+            HorizontalLayout {
+                spacing: Theme.spacing-sm;
+                alignment: start;
+
+                Rectangle {
+                    width: 28px;
+                    height: 28px;
+                    border-radius: 14px;
+                    background: Theme.highlight-soft;
+                    border-width: Theme.border-width;
+                    border-color: Theme.highlight;
+
+                    Image {
+                        width: 14px;
+                        height: 14px;
+                        source: @image-url("../icons/check.svg");
+                        image-fit: contain;
+                        colorize: Theme.highlight;
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 2px;
+                    alignment: center;
+
+                    Text {
+                        text: "Áudio adicionado à timeline";
+                        color: Theme.ink;
+                        font-size: 14px;
+                        font-weight: 700;
+                    }
+
+                    Text {
+                        text: "Salvo localmente na pasta do projeto.";
+                        color: Theme.ink-muted;
+                        font-size: 11px;
+                    }
+                }
+            }
+
+            Rectangle {
+                border-radius: Theme.radius-md;
+                background: Theme.code-bg;
+                border-width: Theme.border-width;
+                border-color: Theme.border-subtle;
+
+                HorizontalLayout {
+                    padding: Theme.spacing-sm;
+                    spacing: Theme.spacing-sm;
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        horizontal-stretch: 1;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                width: 14px;
+                                height: 14px;
+                                source: @image-url("../icons/music.svg");
+                                image-fit: contain;
+                                colorize: Theme.timeline-focus;
+                            }
+                        }
+
+                        Text {
+                            text: root.title-label != "" ? root.title-label : "Áudio importado";
+                            color: Theme.ink;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                    }
+
+                    if root.eta-label != "" : Text {
+                        text: root.eta-label;
+                        color: Theme.timeline-focus;
+                        font-size: 11px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.spacing-sm;
+                alignment: end;
+
+                Rectangle {
+                    height: 32px;
+                    border-radius: Theme.radius-md;
+                    background: another-touch.has-hover ? Theme.surface-hover : Theme.surface-active;
+                    border-width: Theme.border-width;
+                    border-color: Theme.border-strong;
+
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        Text {
+                            text: "Importar outro";
+                            color: Theme.ink;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    another-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.url-input = "";
+                            root.reset-for-another();
+                            url-field.focus();
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 32px;
+                    border-radius: Theme.radius-md;
+                    background: done-touch.has-hover ? Theme.accent-hover : Theme.accent;
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        Text {
+                            text: "Concluir";
+                            color: Theme.accent-ink;
+                            font-size: 12px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    done-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.close-requested(); }
+                    }
+                }
+            }
+        }
+    }
+}

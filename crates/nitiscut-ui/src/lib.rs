@@ -2824,6 +2824,26 @@ pub fn wire_editor_and_export_controls(
     }
 
     {
+        let tx = export_tx.clone();
+        window.on_import_audio_url_requested(move |raw_url| {
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::ImportAudioFromUrl {
+                    url: raw_url.to_string(),
+                });
+            }
+        });
+    }
+
+    {
+        let tx = export_tx.clone();
+        window.on_cancel_import_audio_url(move || {
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::CancelImportAudioFromUrl);
+            }
+        });
+    }
+
+    {
         let session = Rc::clone(&session);
         let tx = export_tx.clone();
         window.on_toggle_playback(move || {

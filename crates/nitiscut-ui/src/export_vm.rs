@@ -24,7 +24,8 @@ pub fn classify_dropped_media_path(path: &Path) -> Option<DroppedMediaKind> {
     match ext.as_str() {
         "mp4" | "mov" | "mkv" | "avi" | "webm" | "m4v" => Some(DroppedMediaKind::Video),
         "png" | "jpg" | "jpeg" | "webp" | "bmp" => Some(DroppedMediaKind::Image),
-        "mp3" | "wav" | "aac" | "m4a" | "ogg" | "flac" => Some(DroppedMediaKind::Audio),
+        "mp3" | "wav" | "aac" | "m4a" | "mpeg" | "mpga" | "ogg" | "oga" | "opus" | "flac"
+        | "wma" | "weba" | "amr" | "aiff" | "aif" => Some(DroppedMediaKind::Audio),
         _ => None,
     }
 }
@@ -88,6 +89,13 @@ pub enum ExportCommand {
     ImportVideo,
     /// Open native file dialog to import external audio files into the dedicated audio track (RF08).
     ImportAudio,
+    /// Download external audio from a URL (YouTube, SoundCloud, Spotify, direct audio) locally (TASK-23).
+    ImportAudioFromUrl {
+        /// Raw URL pasted by the user.
+        url: String,
+    },
+    /// Cancel an in-progress remote audio URL download cleanly (TASK-23).
+    CancelImportAudioFromUrl,
     /// Open native file dialog to pick an image (PNG/JPG/WebP) for an upper overlay layer (RF05, RF06).
     PickImageOverlay,
     /// Open native file dialog to pick a secondary video for a PiP overlay layer (RF05, RF06).

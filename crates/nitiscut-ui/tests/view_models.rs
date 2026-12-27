@@ -202,6 +202,14 @@ fn dropped_media_classifier_handles_videos_images_audio_and_rejects_unknown() {
         Some(DroppedMediaKind::Audio)
     );
     assert_eq!(
+        classify_dropped_media_path(&PathBuf::from("WhatsApp Audio 2026.mpeg")),
+        Some(DroppedMediaKind::Audio)
+    );
+    assert_eq!(
+        classify_dropped_media_path(&PathBuf::from("PTT-2026.opus")),
+        Some(DroppedMediaKind::Audio)
+    );
+    assert_eq!(
         classify_dropped_media_path(&PathBuf::from("notes.txt")),
         None
     );
