@@ -23,9 +23,9 @@
         <header class="site-header">
           <div class="container header-inner">
             <a class="brand" href="${isGuide ? 'index.html' : '#top'}" aria-label="NitisCut">
-              <img src="assets/favicon.svg" alt="" width="22" height="22" />
-              <span>NitisCut</span>
-              <span class="brand__version" data-release-version>v0.2.2</span>
+              <img src="assets/logo.svg" alt="" width="22" height="22" />
+              <span class="brand__wordmark">Nitis<span class="brand__cut">Cut</span></span>
+              <span class="brand__version" data-release-version>v0.2.3</span>
             </a>
 
             <nav class="nav-links" aria-label="Navegação principal">
@@ -66,8 +66,11 @@
       this.innerHTML = `
         <footer class="site-footer">
           <div class="container footer-inner">
-            <div>
-              <strong>NitisCut</strong> · <span data-i18n="footerBuilt">Open Source · GPL-3.0</span>
+            <div class="footer-brand">
+              <img src="assets/logo.svg" alt="" width="18" height="18" />
+              <strong class="brand__wordmark">Nitis<span class="brand__cut">Cut</span></strong>
+              <span aria-hidden="true">·</span>
+              <span data-i18n="footerBuilt">Open Source · GPL-3.0</span>
             </div>
             <nav class="footer-links" aria-label="Links do rodapé">
               ${navLink}

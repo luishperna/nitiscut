@@ -154,6 +154,29 @@ nitiscut-footer {
   display: block;
 }
 
+.brand__wordmark {
+  color: var(--color-ink);
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+
+.brand__cut {
+  color: var(--color-timeline-focus);
+  font-weight: 600;
+}
+
+.footer-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.footer-brand img {
+  width: 18px;
+  height: 18px;
+  display: block;
+}
+
 .brand__version {
   font-family: var(--font-mono);
   font-size: 0.72rem;
