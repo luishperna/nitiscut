@@ -12,8 +12,8 @@ use crossbeam_channel::Sender;
 use editor_vm::build_inspector_state;
 use export_vm::{classify_dropped_media_path, DroppedMediaKind, ExportCommand, ExportViewModel};
 use nitiscut_domain::{
-    AspectRatio, CropFrame, DomainEvent, MotionState, OverlayContent, OverlayItem, OverlayPosition,
-    PlaybackSpeed, TimecodeMs, VolumeLevel,
+    snap_position_ms, snap_range_ms, AspectRatio, CropFrame, DomainEvent, MotionState,
+    OverlayContent, OverlayItem, OverlayPosition, PlaybackSpeed, TimecodeMs, VolumeLevel,
 };
 use nitiscut_editor::EditorSession;
 use record_vm::{RecordCommand, RecordViewModel};
@@ -835,10 +835,33 @@ pub fn wire_editor_and_export_controls(
             let (display_ms, _) = ed.timeline().ruler_scale_ms();
             let raw_target_ms =
                 (display_ms as f64 * f64::from(frac.clamp(0.0, 1.0))).round() as u64;
-            ed.seek(TimecodeMs::new(raw_target_ms));
+
+            let (final_target_ms, snap_guide_ms) = if let Some(win) = weak.upgrade() {
+                if !win.get_shift_held() {
+                    let threshold = snap_threshold_ms(win.get_timeline_px_per_sec());
+                    let targets = ed.timeline().snap_targets_ms(None, None);
+                    if let Some(snapped) = snap_position_ms(raw_target_ms, &targets, threshold) {
+                        (snapped, Some(snapped))
+                    } else {
+                        (raw_target_ms, None)
+                    }
+                } else {
+                    (raw_target_ms, None)
+                }
+            } else {
+                (raw_target_ms, None)
+            };
+
+            ed.seek(TimecodeMs::new(final_target_ms));
             let clamped_ms = ed.playhead().as_u64();
             if let Some(win) = weak.upgrade() {
                 sync_editor_ui(&win, &ed, &export_vm.borrow());
+                let guide_frac = snap_guide_ms
+                    .filter(|&g| g == clamped_ms)
+                    .map_or(-1.0, |g| {
+                        (g as f32 / display_ms.max(1) as f32).clamp(0.0, 1.0)
+                    });
+                win.set_snap_guide_fraction(guide_frac);
             }
             if let Some(sender) = &tx {
                 let _ = sender.try_send(ExportCommand::SeekPreview {
@@ -1223,8 +1246,12 @@ pub fn wire_editor_and_export_controls(
                 ed.split_selected_overlay_at_playhead().is_ok()
             } else if ed.selected_audio_clip_id().is_some() {
                 ed.split_selected_audio_at_playhead().is_ok()
+            } else if ed.split_at_playhead().is_ok() {
+                true
             } else {
-                ed.split_at_playhead().is_ok()
+                // Fallback: when playhead is on a boundary like the exact end of the video,
+                // split any unlocked audio clip spanning the playhead.
+                ed.split_audio_under_playhead().is_ok()
             };
             if split_ok {
                 if let Some(win) = weak.upgrade() {
@@ -2329,8 +2356,12 @@ pub fn wire_editor_and_export_controls(
     }
     {
         let session = Rc::clone(&session);
+        let weak = window.as_weak();
         window.on_end_edit_gesture(move || {
             session.borrow_mut().end_undo_batch();
+            if let Some(win) = weak.upgrade() {
+                win.set_snap_guide_fraction(-1.0);
+            }
         });
     }
     {
@@ -2428,62 +2459,184 @@ pub fn wire_editor_and_export_controls(
         });
     }
 
-    // Drag audio clip horizontally along timeline (RF08)
+    // Drag audio clip horizontally along timeline with magnetic snapping (RF08)
     {
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
-        window.on_audio_clip_moved(move |idx, frac| {
+        window.on_audio_clip_moved(move |idx, target_secs| {
             if idx < 0 {
                 return;
             }
             let mut ed = session.borrow_mut();
-            let (display_ms, _) = ed.timeline().ruler_scale_ms();
-            let target_ms = (display_ms as f64 * f64::from(frac.clamp(0.0, 1.0))).round() as u64;
-            if ed.move_audio_clip(idx as usize, target_ms).is_ok() {
-                if let Some(win) = weak.upgrade() {
+            let Some((clip_id, prev_start_ms, clip_dur_ms)) = ed
+                .timeline()
+                .audio_track
+                .clips()
+                .get(idx as usize)
+                .map(|c| (c.id, c.start_ms, c.duration_ms()))
+            else {
+                return;
+            };
+            let raw_start_ms = (f64::from(target_secs.max(0.0)) * 1000.0).round() as u64;
+
+            let (final_start_ms, snap_guide_ms) = if let Some(win) = weak.upgrade() {
+                if !win.get_shift_held() {
+                    let threshold = snap_threshold_ms(win.get_timeline_px_per_sec());
+                    let targets = ed
+                        .timeline()
+                        .snap_targets_ms(Some(clip_id), Some(ed.playhead().as_u64()));
+                    if let Some((snapped_start, guide_ms)) =
+                        snap_range_ms(raw_start_ms, clip_dur_ms, &targets, threshold)
+                    {
+                        (snapped_start, Some(guide_ms))
+                    } else {
+                        (raw_start_ms, None)
+                    }
+                } else {
+                    (raw_start_ms, None)
+                }
+            } else {
+                (raw_start_ms, None)
+            };
+
+            let changed = final_start_ms != prev_start_ms
+                && ed.move_audio_clip(idx as usize, final_start_ms).is_ok();
+            if let Some(win) = weak.upgrade() {
+                if changed {
                     sync_editor_ui(&win, &ed, &export_vm.borrow());
                 }
+                let (display_ms, _) = ed.timeline().ruler_scale_ms();
+                let guide_frac = snap_guide_ms.map_or(-1.0, |g| {
+                    (g as f32 / display_ms.max(1) as f32).clamp(0.0, 1.0)
+                });
+                win.set_snap_guide_fraction(guide_frac);
             }
         });
     }
 
-    // Trim left edge of an audio clip on timeline (RF08)
+    // Trim left edge of an audio clip to an absolute timestamp with magnetic snapping (RF08)
     {
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
-        window.on_audio_clip_trim_start(move |idx, delta_frac| {
+        window.on_audio_clip_trim_start(move |idx, target_secs| {
             if idx < 0 {
                 return;
             }
             let mut ed = session.borrow_mut();
-            let (display_ms, _) = ed.timeline().ruler_scale_ms();
-            let delta_ms = (display_ms as f64 * f64::from(delta_frac)).round() as i64;
-            if delta_ms != 0 && ed.trim_audio_clip_start(idx as usize, delta_ms).is_ok() {
-                if let Some(win) = weak.upgrade() {
+            let Some(clip_id) = ed
+                .timeline()
+                .audio_track
+                .clips()
+                .get(idx as usize)
+                .map(|c| c.id)
+            else {
+                return;
+            };
+            let raw_start_ms = (f64::from(target_secs.max(0.0)) * 1000.0).round() as u64;
+
+            let (final_start_ms, snap_guide_ms) = if let Some(win) = weak.upgrade() {
+                if !win.get_shift_held() {
+                    let threshold = snap_threshold_ms(win.get_timeline_px_per_sec());
+                    let targets = ed
+                        .timeline()
+                        .snap_targets_ms(Some(clip_id), Some(ed.playhead().as_u64()));
+                    if let Some(snapped) = snap_position_ms(raw_start_ms, &targets, threshold) {
+                        (snapped, Some(snapped))
+                    } else {
+                        (raw_start_ms, None)
+                    }
+                } else {
+                    (raw_start_ms, None)
+                }
+            } else {
+                (raw_start_ms, None)
+            };
+
+            let changed = ed
+                .trim_audio_clip_start_to(idx as usize, final_start_ms)
+                .unwrap_or(false);
+            if let Some(win) = weak.upgrade() {
+                if changed {
                     sync_editor_ui(&win, &ed, &export_vm.borrow());
                 }
+                let actual_start = ed
+                    .timeline()
+                    .audio_track
+                    .clips()
+                    .get(idx as usize)
+                    .map(|c| c.start_ms);
+                let (display_ms, _) = ed.timeline().ruler_scale_ms();
+                let guide_frac = snap_guide_ms
+                    .filter(|&g| actual_start == Some(g))
+                    .map_or(-1.0, |g| {
+                        (g as f32 / display_ms.max(1) as f32).clamp(0.0, 1.0)
+                    });
+                win.set_snap_guide_fraction(guide_frac);
             }
         });
     }
 
-    // Trim right edge of an audio clip on timeline (RF08)
+    // Trim right edge of an audio clip to an absolute timestamp with magnetic snapping (RF08)
     {
         let session = Rc::clone(&session);
         let export_vm = Rc::clone(&export_vm);
         let weak = window.as_weak();
-        window.on_audio_clip_trim_end(move |idx, delta_frac| {
+        window.on_audio_clip_trim_end(move |idx, target_secs| {
             if idx < 0 {
                 return;
             }
             let mut ed = session.borrow_mut();
-            let (display_ms, _) = ed.timeline().ruler_scale_ms();
-            let delta_ms = (display_ms as f64 * f64::from(delta_frac)).round() as i64;
-            if delta_ms != 0 && ed.trim_audio_clip_end(idx as usize, delta_ms).is_ok() {
-                if let Some(win) = weak.upgrade() {
+            let Some(clip_id) = ed
+                .timeline()
+                .audio_track
+                .clips()
+                .get(idx as usize)
+                .map(|c| c.id)
+            else {
+                return;
+            };
+            let raw_end_ms = (f64::from(target_secs.max(0.0)) * 1000.0).round() as u64;
+
+            let (final_end_ms, snap_guide_ms) = if let Some(win) = weak.upgrade() {
+                if !win.get_shift_held() {
+                    let threshold = snap_threshold_ms(win.get_timeline_px_per_sec());
+                    let targets = ed
+                        .timeline()
+                        .snap_targets_ms(Some(clip_id), Some(ed.playhead().as_u64()));
+                    if let Some(snapped) = snap_position_ms(raw_end_ms, &targets, threshold) {
+                        (snapped, Some(snapped))
+                    } else {
+                        (raw_end_ms, None)
+                    }
+                } else {
+                    (raw_end_ms, None)
+                }
+            } else {
+                (raw_end_ms, None)
+            };
+
+            let changed = ed
+                .trim_audio_clip_end_to(idx as usize, final_end_ms)
+                .unwrap_or(false);
+            if let Some(win) = weak.upgrade() {
+                if changed {
                     sync_editor_ui(&win, &ed, &export_vm.borrow());
                 }
+                let actual_end = ed
+                    .timeline()
+                    .audio_track
+                    .clips()
+                    .get(idx as usize)
+                    .map(|c| c.end_ms());
+                let (display_ms, _) = ed.timeline().ruler_scale_ms();
+                let guide_frac = snap_guide_ms
+                    .filter(|&g| actual_end == Some(g))
+                    .map_or(-1.0, |g| {
+                        (g as f32 / display_ms.max(1) as f32).clamp(0.0, 1.0)
+                    });
+                win.set_snap_guide_fraction(guide_frac);
             }
         });
     }
@@ -3439,6 +3592,16 @@ pub fn parse_timecode_input(raw: &str, fps: u32) -> Option<u64> {
         }
         _ => None,
     }
+}
+
+/// Converts a consistent screen-space magnetic snap radius (`10 px`) into timeline milliseconds
+/// based on the active zoom scale (`px_per_sec`).
+fn snap_threshold_ms(px_per_sec: f32) -> u64 {
+    const SNAP_RADIUS_PX: f64 = 10.0;
+    let pps = f64::from(px_per_sec.max(0.05));
+    ((SNAP_RADIUS_PX / pps) * 1000.0)
+        .round()
+        .clamp(40.0, 15_000.0) as u64
 }
 
 #[cfg(test)]

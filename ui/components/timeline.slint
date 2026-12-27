@@ -226,6 +226,7 @@ export component MagneticTimeline inherits Rectangle {
     in property <bool> base-track-locked: false;
     in property <bool> audio-track-locked: false;
     in-out property <float> playhead-fraction: 0.0;
+    in-out property <float> snap-guide-fraction: -1.0;
     in property <string> total-duration-label: "00:00:00:00";
     in property <float> timeline-duration-secs: 10.0;
     in property <bool> is-playing: false;
@@ -547,6 +548,7 @@ export component MagneticTimeline inherits Rectangle {
     function end-scrub() {
         root.scrub-active = false;
         root.scrub-moved = false;
+        root.snap-guide-fraction = -1.0;
     }
 
     function step-scrub-autoscroll() {
@@ -1216,7 +1218,6 @@ export component MagneticTimeline inherits Rectangle {
                                                             ov.index,
                                                             (self.mouse-x - parent.last-x) / root.content-w
                                                         );
-                                                        parent.last-x = self.mouse-x;
                                                     }
                                                 } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
                                                     root.end-edit-gesture();
@@ -1568,6 +1569,9 @@ export component MagneticTimeline inherits Rectangle {
                                         }
                                         if (ev.kind == PointerEventKind.down) {
                                             root.seek-at-view-x(clip-block.x + 8px + self.mouse-x);
+                                        }
+                                        if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                            root.snap-guide-fraction = -1.0;
                                         }
                                         if (root.base-track-locked) {
                                             return;
@@ -1978,13 +1982,14 @@ export component MagneticTimeline inherits Rectangle {
                                                 root.begin-edit-gesture();
                                                 root.audio-clip-clicked(audio.index);
                                             } else if (ev.kind == PointerEventKind.move && self.pressed) {
-                                                if (root.content-w > 1px) {
+                                                if (root.px-per-sec > 0.01px) {
                                                     root.audio-clip-moved(
                                                         audio.index,
-                                                        Math.clamp(((audio-block.x + 7px + self.mouse-x + root.effective-scroll-x) - audio-block.grab-offset-x) / root.content-w, 0.0, 1.0)
+                                                        Math.max(0.0, ((audio-block.x + 7px + self.mouse-x + root.effective-scroll-x) - audio-block.grab-offset-x) / root.px-per-sec)
                                                     );
                                                 }
                                             } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                                root.snap-guide-fraction = -1.0;
                                                 root.end-edit-gesture();
                                             }
                                         }
@@ -2004,9 +2009,9 @@ export component MagneticTimeline inherits Rectangle {
                                         drag-ended => { root.end-edit-gesture(); }
                                     }
 
-                                    // Left edge trim handle for audio clip
+                                    // Left edge trim handle for audio clip (absolute target seconds — zero oscillation)
                                     Rectangle {
-                                        property <length> last-x: 0px;
+                                        property <length> grab-x: 0px;
                                         x: 0px;
                                         y: 0px;
                                         width: 7px;
@@ -2016,29 +2021,32 @@ export component MagneticTimeline inherits Rectangle {
                                         aud-trim-l := TouchArea {
                                             mouse-cursor: root.audio-track-locked ? default : col-resize;
                                             pointer-event(ev) => {
+                                                if (ev.kind == PointerEventKind.move || ev.kind == PointerEventKind.down) {
+                                                    root.update-hover(audio-block.x + self.mouse-x);
+                                                }
                                                 if (root.audio-track-locked) { return; }
                                                 if (ev.kind == PointerEventKind.down) {
-                                                    parent.last-x = self.mouse-x;
+                                                    parent.grab-x = self.mouse-x;
                                                     root.begin-edit-gesture();
                                                     root.audio-clip-clicked(audio.index);
                                                 } else if (ev.kind == PointerEventKind.move && self.pressed) {
-                                                    if (root.content-w > 1px && Math.abs(self.mouse-x - parent.last-x) >= 2px) {
+                                                    if (root.px-per-sec > 0.01px) {
                                                         root.audio-clip-trim-start(
                                                             audio.index,
-                                                            (self.mouse-x - parent.last-x) / root.content-w
+                                                            Math.max(0.0, (audio-block.x + self.mouse-x - parent.grab-x + root.effective-scroll-x) / root.px-per-sec)
                                                         );
-                                                        parent.last-x = self.mouse-x;
                                                     }
                                                 } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                                    root.snap-guide-fraction = -1.0;
                                                     root.end-edit-gesture();
                                                 }
                                             }
                                         }
                                     }
 
-                                    // Right edge trim handle for audio clip
+                                    // Right edge trim handle for audio clip (absolute target seconds — zero oscillation)
                                     Rectangle {
-                                        property <length> last-x: 0px;
+                                        property <length> grab-from-edge: 0px;
                                         x: parent.width - 7px;
                                         y: 0px;
                                         width: 7px;
@@ -2048,20 +2056,23 @@ export component MagneticTimeline inherits Rectangle {
                                         aud-trim-r := TouchArea {
                                             mouse-cursor: root.audio-track-locked ? default : col-resize;
                                             pointer-event(ev) => {
+                                                if (ev.kind == PointerEventKind.move || ev.kind == PointerEventKind.down) {
+                                                    root.update-hover(audio-block.x + (audio-block.width - 7px) + self.mouse-x);
+                                                }
                                                 if (root.audio-track-locked) { return; }
                                                 if (ev.kind == PointerEventKind.down) {
-                                                    parent.last-x = self.mouse-x;
+                                                    parent.grab-from-edge = 7px - self.mouse-x;
                                                     root.begin-edit-gesture();
                                                     root.audio-clip-clicked(audio.index);
                                                 } else if (ev.kind == PointerEventKind.move && self.pressed) {
-                                                    if (root.content-w > 1px && Math.abs(self.mouse-x - parent.last-x) >= 2px) {
+                                                    if (root.px-per-sec > 0.01px) {
                                                         root.audio-clip-trim-end(
                                                             audio.index,
-                                                            (self.mouse-x - parent.last-x) / root.content-w
+                                                            Math.max(0.0, (audio-block.x + (audio-block.width - 7px) + self.mouse-x + parent.grab-from-edge + root.effective-scroll-x) / root.px-per-sec)
                                                         );
-                                                        parent.last-x = self.mouse-x;
                                                     }
                                                 } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                                    root.snap-guide-fraction = -1.0;
                                                     root.end-edit-gesture();
                                                 }
                                             }
@@ -2321,6 +2332,34 @@ export component MagneticTimeline inherits Rectangle {
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
+        }
+    }
+
+    // Full-Height Magnetic Snap Guide Line (lights up when playhead or audio clip snaps to a boundary)
+    if root.snap-guide-fraction >= 0.0 : Rectangle {
+        property <length> guide-x: root.content-w * root.snap-guide-fraction - root.effective-scroll-x;
+        visible: self.guide-x >= -2px && self.guide-x <= root.lane-viewport-w + 2px;
+        x: root.header-w;
+        y: 0px;
+        width: root.lane-viewport-w;
+        height: parent.height - root.scrollbar-h - Theme.border-width;
+        clip: true;
+        background: transparent;
+
+        Rectangle {
+            x: parent.guide-x - 3px;
+            y: 0px;
+            width: 6px;
+            height: parent.height;
+            background: Theme.standby-soft;
+        }
+
+        Rectangle {
+            x: parent.guide-x - 1px;
+            y: 0px;
+            width: 2px;
+            height: parent.height;
+            background: Theme.standby;
         }
     }
 

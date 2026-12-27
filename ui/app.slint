@@ -103,6 +103,7 @@ export component MainWindow inherits Window {
     in-out property <bool> base-track-locked: false;
     in-out property <bool> audio-track-locked: false;
     in-out property <float> playhead-fraction: 0.0;
+    in-out property <float> snap-guide-fraction: -1.0;
     in-out property <string> total-duration-label: "00:00:00:00";
     in-out property <float> timeline-duration-secs: 10.0;
     in-out property <int> timeline-zoom-cmd: 0; // +1 zoom in, -1 zoom out, 2 fit
@@ -803,6 +804,7 @@ export component MainWindow inherits Window {
                                 base-track-locked: root.base-track-locked;
                                 audio-track-locked: root.audio-track-locked;
                                 playhead-fraction <=> root.playhead-fraction;
+                                snap-guide-fraction <=> root.snap-guide-fraction;
                                 total-duration-label: root.total-duration-label;
                                 timeline-duration-secs: root.timeline-duration-secs;
                                 is-playing: root.is-playing;
