@@ -34,6 +34,54 @@ pub fn resolve_ffprobe_binary() -> PathBuf {
     )
 }
 
+/// Returns the per-user directory where NitisCut stores on-demand helper binaries (e.g., `yt-dlp`).
+#[must_use]
+pub fn managed_tools_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        return PathBuf::from(local).join("NitisCut").join("tools");
+    }
+    #[cfg(not(target_os = "windows"))]
+    if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+        return PathBuf::from(xdg).join("nitiscut").join("tools");
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home)
+            .join(".local")
+            .join("share")
+            .join("nitiscut")
+            .join("tools");
+    }
+    std::env::temp_dir().join("nitiscut_tools")
+}
+
+/// Canonical path where an on-demand downloaded `yt-dlp` binary is stored.
+#[must_use]
+pub fn managed_ytdlp_path() -> PathBuf {
+    managed_tools_dir().join(platform_binary_name("yt-dlp"))
+}
+
+/// Resolves the best available `yt-dlp` executable path.
+///
+/// Order: `NITISCUT_YTDLP_PATH` env var → bundled alongside `nitis-cut` →
+/// managed tools dir (`%LOCALAPPDATA%\NitisCut\tools\`) → `PATH` fallback (`yt-dlp`).
+#[must_use]
+pub fn resolve_ytdlp_binary() -> PathBuf {
+    resolve_tool_binary_with_managed(
+        "yt-dlp",
+        "NITISCUT_YTDLP_PATH",
+        std::env::current_exe().ok().as_deref(),
+        Some(&managed_tools_dir()),
+    )
+}
+
+/// Creates a silent [`Command`] targeting the resolved `yt-dlp` binary.
+#[must_use]
+pub fn ytdlp_command() -> Command {
+    let bin = resolve_ytdlp_binary();
+    background_command(&bin)
+}
+
 /// Creates a [`Command`] configured for silent background execution (no console flash on Windows).
 #[must_use]
 pub fn background_command(program: &Path) -> Command {
@@ -70,6 +118,15 @@ fn platform_binary_name(tool_name: &str) -> String {
 }
 
 fn resolve_tool_binary(tool_name: &str, env_var: &str, current_exe: Option<&Path>) -> PathBuf {
+    resolve_tool_binary_with_managed(tool_name, env_var, current_exe, None)
+}
+
+fn resolve_tool_binary_with_managed(
+    tool_name: &str,
+    env_var: &str,
+    current_exe: Option<&Path>,
+    managed_dir: Option<&Path>,
+) -> PathBuf {
     if let Ok(explicit) = std::env::var(env_var) {
         let trimmed = explicit.trim();
         if !trimmed.is_empty() {
@@ -77,10 +134,18 @@ fn resolve_tool_binary(tool_name: &str, env_var: &str, current_exe: Option<&Path
         }
     }
 
+    let bin_name = platform_binary_name(tool_name);
     if let Some(exe_dir) = current_exe.and_then(Path::parent) {
-        let bundled = exe_dir.join(platform_binary_name(tool_name));
+        let bundled = exe_dir.join(&bin_name);
         if bundled.is_file() {
             return bundled;
+        }
+    }
+
+    if let Some(tools_dir) = managed_dir {
+        let managed = tools_dir.join(&bin_name);
+        if managed.is_file() {
+            return managed;
         }
     }
 
