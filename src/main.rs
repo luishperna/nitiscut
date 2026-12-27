@@ -230,6 +230,9 @@ fn main() -> anyhow::Result<()> {
                 if let Some(win) = weak_mode.upgrade() {
                     win.set_is_playing(false);
                     win.set_voiceover_phase(0);
+                    if mode == 1 && !win.get_is_recording() {
+                        win.set_timecode(slint::SharedString::from("00:00:00:00"));
+                    }
                 }
             }
 
