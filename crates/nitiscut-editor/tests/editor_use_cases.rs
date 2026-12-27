@@ -669,3 +669,38 @@ fn apply_auto_edit_plan_affects_only_selected_clips_preserving_unselected_in_pla
     assert_eq!(editor.timeline().base_track.clips()[2].id, id_c);
     assert_eq!(editor.timeline().total_duration_ms(), 130_000);
 }
+
+#[test]
+fn absolute_audio_trim_and_end_of_video_audio_split_work_cleanly() {
+    let mut editor = EditorSession::default();
+    editor.append_video_clip(make_clip(15_000)); // Video ends at 15s
+
+    // Song longer than video (45s)
+    let song = AudioClip::new(PathBuf::from("music.mpeg"), 0, 45_000, false).unwrap();
+    editor.attach_audio_clip(song);
+
+    // Absolute left trim to 3s, idempotent repeat returns false
+    assert!(editor.trim_audio_clip_start_to(0, 3_000).unwrap());
+    assert!(!editor.trim_audio_clip_start_to(0, 3_000).unwrap());
+    assert_eq!(editor.timeline().audio_track.clips()[0].start_ms, 3_000);
+    assert_eq!(editor.timeline().audio_track.clips()[0].end_ms(), 45_000);
+
+    // Absolute right trim snapped to video end (15s)
+    assert!(editor.trim_audio_clip_end_to(0, 15_000).unwrap());
+    assert_eq!(editor.timeline().audio_track.clips()[0].end_ms(), 15_000);
+    assert_eq!(
+        editor.timeline().audio_track.clips()[0].duration_ms(),
+        12_000
+    );
+
+    // Extend back out to 30s and split at exact video end (15s) without selecting audio first
+    assert!(editor.trim_audio_clip_end_to(0, 30_000).unwrap());
+    editor.clear_selection();
+    editor.seek(TimecodeMs::new(15_000));
+    let (left_id, right_id) = editor.split_audio_under_playhead().unwrap();
+    assert_ne!(left_id, right_id);
+    // Selects the trailing right piece so pressing Delete discards excess music immediately
+    assert_eq!(editor.selected_audio_clip().unwrap().id, right_id);
+    assert_eq!(editor.timeline().audio_track.clips()[0].end_ms(), 15_000);
+    assert_eq!(editor.timeline().audio_track.clips()[1].start_ms, 15_000);
+}

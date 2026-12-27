@@ -433,6 +433,68 @@ impl EditorSession {
         Ok(())
     }
 
+    /// Trims or extends the left edge of an audio clip to an absolute timestamp (`target_start_ms`),
+    /// avoiding incremental pointer-delta oscillation during continuous edge drags.
+    pub fn trim_audio_clip_start_to(
+        &mut self,
+        index: usize,
+        target_start_ms: u64,
+    ) -> Result<bool, EditorError> {
+        if self.timeline.audio_track.locked {
+            return Err(EditorError::TrackLocked);
+        }
+        let Some((id, prev_start, prev_dur)) = self
+            .timeline
+            .audio_track
+            .clips()
+            .get(index)
+            .map(|c| (c.id, c.start_ms, c.duration_ms()))
+        else {
+            return Err(EditorError::NoClipsSelected);
+        };
+        let mut preview = self.timeline.audio_track.clips()[index].clone();
+        preview.trim_start_to(target_start_ms);
+        if preview.start_ms == prev_start && preview.duration_ms() == prev_dur {
+            return Ok(false);
+        }
+        self.push_undo_snapshot();
+        if let Some(clip) = self.timeline.audio_track.clip_mut(id) {
+            clip.trim_start_to(target_start_ms);
+        }
+        Ok(true)
+    }
+
+    /// Trims or extends the right edge of an audio clip to an absolute timestamp (`target_end_ms`),
+    /// avoiding incremental pointer-delta oscillation during continuous edge drags.
+    pub fn trim_audio_clip_end_to(
+        &mut self,
+        index: usize,
+        target_end_ms: u64,
+    ) -> Result<bool, EditorError> {
+        if self.timeline.audio_track.locked {
+            return Err(EditorError::TrackLocked);
+        }
+        let Some((id, prev_dur)) = self
+            .timeline
+            .audio_track
+            .clips()
+            .get(index)
+            .map(|c| (c.id, c.duration_ms()))
+        else {
+            return Err(EditorError::NoClipsSelected);
+        };
+        let mut preview = self.timeline.audio_track.clips()[index].clone();
+        preview.trim_end_to(target_end_ms);
+        if preview.duration_ms() == prev_dur {
+            return Ok(false);
+        }
+        self.push_undo_snapshot();
+        if let Some(clip) = self.timeline.audio_track.clip_mut(id) {
+            clip.trim_end_to(target_end_ms);
+        }
+        Ok(true)
+    }
+
     /// Splits the currently selected audio clip (or, if the playhead moved past it onto another
     /// audio clip, the clip under the playhead) at the playhead position, selecting the left
     /// (preceding) half so intro trims and two-point cuts can be deleted immediately.
@@ -466,6 +528,44 @@ impl EditorSession {
         self.push_undo_snapshot();
         self.timeline = candidate;
         self.selected_audio_clip = Some(left_id);
+        Ok((left_id, right_id))
+    }
+
+    /// Splits whichever unlocked audio clip currently spans the playhead (used as a fallback
+    /// when splitting at the exact end of the video where no base clip interior exists).
+    ///
+    /// When splitting at or beyond the end of the base video track, selects the right-hand
+    /// trailing piece so the user can press `Delete` immediately to discard excess music.
+    pub fn split_audio_under_playhead(
+        &mut self,
+    ) -> Result<(AudioClipId, AudioClipId), EditorError> {
+        if self.timeline.audio_track.locked {
+            return Err(EditorError::TrackLocked);
+        }
+        let split_ms = self.playhead.as_u64();
+        let Some(target_id) = self
+            .timeline
+            .audio_track
+            .clips()
+            .iter()
+            .find(|c| split_ms > c.start_ms && split_ms < c.end_ms())
+            .map(|c| c.id)
+        else {
+            return Err(EditorError::NoClipsSelected);
+        };
+
+        let video_end_ms = self.timeline.base_track.total_duration_ms();
+        let mut candidate = self.timeline.clone();
+        let (left_id, right_id) = candidate.audio_track.split_clip(target_id, split_ms)?;
+        self.push_undo_snapshot();
+        self.timeline = candidate;
+        self.selection.clear();
+        self.selected_overlay = None;
+        self.selected_audio_clip = Some(if video_end_ms > 0 && split_ms >= video_end_ms {
+            right_id
+        } else {
+            left_id
+        });
         Ok((left_id, right_id))
     }
 
