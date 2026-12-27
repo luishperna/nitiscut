@@ -11,10 +11,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Split & Trimmed Audio Preview Playback:** fixed editor playback ignoring `source_start_ms` on audio clips, so the second half of a split song (or a left-trimmed audio clip) now plays from the exact cut point instead of restarting from `0:00`.
-
-## [0.3.1] - 2026-12-27
-
-### Fixed
 - **Audio Edge Trim Stability:** replaced incremental handle-relative deltas on audio trim handles (and overlay left trim) with absolute cursor-time trimming so dragging left or right edges never oscillates back and forth.
 - **Magnetic Snapping & Visual Alignment Guide:** added zoom-aware magnetic snapping with a full-height vertical alignment guide for playhead scrubbing, audio clip dragging (both start and end edges), and audio edge trimming against `0:00`, video take cuts, the exact end of the video, the playhead, and adjacent audio clips (hold `Shift` to bypass snapping).
 - **Direct Split at End of Video:** clicking the scissors button when the playhead is aligned to the end of the video now automatically splits an underlying unlocked audio clip and selects the trailing tail for instant deletion.
@@ -139,8 +135,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Signed GitHub Releases self-updater verified with Ed25519 signatures and SHA-256 checksums (`TASK-21`).
 
 [Unreleased]: https://github.com/luishperna/nitiscut/compare/v0.3.2...HEAD
-[0.3.2]: https://github.com/luishperna/nitiscut/compare/v0.3.1...v0.3.2
-[0.3.1]: https://github.com/luishperna/nitiscut/compare/v0.3.0...v0.3.1
+[0.3.2]: https://github.com/luishperna/nitiscut/compare/v0.3.0...v0.3.2
 [0.3.0]: https://github.com/luishperna/nitiscut/compare/v0.2.8...v0.3.0
 [0.2.8]: https://github.com/luishperna/nitiscut/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/luishperna/nitiscut/compare/v0.2.6...v0.2.7
