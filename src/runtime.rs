@@ -7,6 +7,7 @@
 //! - Real-time FFmpeg editor playback & frame scrubbing.
 
 use crate::audio_player::ActiveAudioPlayer;
+use crate::audio_url::LocalRemoteAudioDownloader;
 use crate::eta::EtaEstimator;
 use crate::media_cache::{load_cached_rgb_buffer, probe_mp4_metadata_fast, save_cached_rgb_buffer};
 use crate::power_guard::{KeepAwakeGuard, PowerKeepAwake};
@@ -16,10 +17,10 @@ use nitiscut_capture::{
 };
 use nitiscut_domain::{
     AspectRatio, AudioClip, AudioSource, AutoEditPlan, CaptureProfile, ClipId, CropFrame,
-    DomainEvent, ExportPreset, FrameAnalyzer, MediaMotionScanner, MediaRecorder, MotionConfig,
-    MotionSample, MotionState, OverlayContent, OverlayItem, OverlayPosition, PixelFormat,
-    ProjectSummary, ProjectWorkspace, SourceClipWindow, TimecodeMs, Timeline, VideoClip,
-    VideoSource, VoiceoverRecorder,
+    DomainError, DomainEvent, ExportPreset, FrameAnalyzer, MediaMotionScanner, MediaRecorder,
+    MotionConfig, MotionSample, MotionState, OverlayContent, OverlayItem, OverlayPosition,
+    PixelFormat, ProjectSummary, ProjectWorkspace, RemoteAudioDownloader, SourceClipWindow,
+    TimecodeMs, Timeline, VideoClip, VideoSource, VoiceoverRecorder,
 };
 use nitiscut_editor::EditorSession;
 use nitiscut_media_io::{
@@ -3282,6 +3283,8 @@ fn run_project_export_and_voiceover_worker(
     let project_load_gen = Arc::new(AtomicU64::new(0));
     let export_cancel = Arc::new(AtomicBool::new(false));
     let auto_edit_cancel = Arc::new(AtomicBool::new(false));
+    let url_audio_cancel = Arc::new(AtomicBool::new(false));
+    let url_audio_busy = Arc::new(AtomicBool::new(false));
     let motion_scan_cache: SharedMotionScanCache = Arc::new(Mutex::new(HashMap::new()));
     let mut active_search_query = String::new();
     let mut active_sort_mode: i32 = 0; // 0 = Most recent, 1 = Name A-Z
@@ -3956,7 +3959,13 @@ fn run_project_export_and_voiceover_worker(
                     .spawn(move || {
                         let Some(paths) = rfd::FileDialog::new()
                             .set_title("Importar Áudio — NitisCut")
-                            .add_filter("Áudio", &["mp3", "wav", "aac", "m4a", "ogg", "flac"])
+                            .add_filter(
+                                "Áudio",
+                                &[
+                                    "mp3", "wav", "aac", "m4a", "mpeg", "mpga", "ogg", "oga",
+                                    "opus", "flac", "wma", "weba", "amr", "aiff", "aif",
+                                ],
+                            )
                             .pick_files()
                         else {
                             return;
@@ -3988,6 +3997,165 @@ fn run_project_export_and_voiceover_worker(
                                 stop_flag,
                                 ui_tx_bg,
                             );
+                        }
+                    });
+            }
+            Ok(ExportCommand::CancelImportAudioFromUrl) => {
+                url_audio_cancel.store(true, Ordering::Release);
+            }
+            Ok(ExportCommand::ImportAudioFromUrl { url }) => {
+                let parsed = match nitiscut_domain::parse_audio_url(&url) {
+                    Ok(p) => p,
+                    Err(err) => {
+                        let msg = clean_domain_error_message(&err);
+                        let weak_ui = weak.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(win) = weak_ui.upgrade() {
+                                win.set_url_audio_is_downloading(false);
+                                win.set_url_audio_completed(false);
+                                win.set_url_audio_error(SharedString::from(msg));
+                            }
+                        });
+                        continue;
+                    }
+                };
+
+                if url_audio_busy.swap(true, Ordering::AcqRel) {
+                    continue;
+                }
+                url_audio_cancel.store(false, Ordering::Release);
+
+                let gen_id = project_load_gen.load(Ordering::Acquire);
+                let current_gen = Arc::clone(&project_load_gen);
+                let stop_flag = Arc::clone(&stop);
+                let cancel_flag = Arc::clone(&url_audio_cancel);
+                let busy_flag = Arc::clone(&url_audio_busy);
+                let ui_tx_bg = ui_tx.clone();
+                let weak_ui = weak.clone();
+                let dest_dir = active_project
+                    .as_ref()
+                    .map(ProjectWorkspace::audios_dir)
+                    .unwrap_or_else(|| projects_root.join("_audios"));
+
+                let source_label = parsed.source.display_name().to_owned();
+                let weak_init = weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(win) = weak_init.upgrade() {
+                        win.set_url_audio_is_downloading(true);
+                        win.set_url_audio_completed(false);
+                        win.set_url_audio_error(SharedString::new());
+                        win.set_url_audio_progress(0.02);
+                        win.set_url_audio_stage(SharedString::from("Iniciando importação..."));
+                        win.set_url_audio_title(SharedString::new());
+                        win.set_url_audio_eta_label(SharedString::from(source_label));
+                    }
+                });
+
+                let _ = thread::Builder::new()
+                    .name("nitiscut-import-audio-url".to_owned())
+                    .spawn(move || {
+                        let downloader = LocalRemoteAudioDownloader;
+                        let mut last_ui_push = Instant::now() - Duration::from_secs(1);
+                        let mut last_stage = String::new();
+                        let mut last_title = String::new();
+
+                        let result = downloader.download_audio(
+                            &parsed,
+                            &dest_dir,
+                            &cancel_flag,
+                            &mut |prog| {
+                                if stop_flag.load(Ordering::Relaxed) {
+                                    cancel_flag.store(true, Ordering::Release);
+                                    return;
+                                }
+                                let title_str = prog.title.clone().unwrap_or_default();
+                                let important_change =
+                                    prog.stage != last_stage || title_str != last_title;
+                                if !important_change
+                                    && last_ui_push.elapsed() < Duration::from_millis(80)
+                                {
+                                    return;
+                                }
+                                last_ui_push = Instant::now();
+                                last_stage.clone_from(&prog.stage);
+                                last_title.clone_from(&title_str);
+
+                                let weak_prog = weak_ui.clone();
+                                let stage = prog.stage;
+                                let eta = prog.eta_label;
+                                let pct = prog.progress.clamp(0.0, 1.0);
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(win) = weak_prog.upgrade() {
+                                        win.set_url_audio_stage(SharedString::from(stage));
+                                        if !title_str.is_empty() {
+                                            win.set_url_audio_title(SharedString::from(title_str));
+                                        }
+                                        win.set_url_audio_progress(pct);
+                                        win.set_url_audio_eta_label(SharedString::from(eta));
+                                    }
+                                });
+                            },
+                        );
+
+                        busy_flag.store(false, Ordering::Release);
+
+                        match result {
+                            Ok(downloaded) => {
+                                let same_project = !stop_flag.load(Ordering::Relaxed)
+                                    && current_gen.load(Ordering::Acquire) == gen_id;
+                                if same_project {
+                                    let wf_paths = vec![downloaded.file_path.clone()];
+                                    let _ = ui_tx_bg.send(BackendUiEvent::AudiosImported {
+                                        clips: vec![(
+                                            downloaded.file_path.clone(),
+                                            downloaded.duration_ms,
+                                        )],
+                                    });
+                                    spawn_audio_waveform_extraction(
+                                        wf_paths,
+                                        gen_id,
+                                        current_gen,
+                                        stop_flag,
+                                        ui_tx_bg,
+                                    );
+                                }
+                                let total_secs = downloaded.duration_ms / 1000;
+                                let mins = total_secs / 60;
+                                let secs = total_secs % 60;
+                                let dur_label = format!("{mins}:{secs:02}");
+                                let title = downloaded.title;
+                                let weak_done = weak_ui.clone();
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(win) = weak_done.upgrade() {
+                                        win.set_url_audio_is_downloading(false);
+                                        win.set_url_audio_completed(true);
+                                        win.set_url_audio_progress(1.0);
+                                        win.set_url_audio_title(SharedString::from(title));
+                                        win.set_url_audio_stage(SharedString::from(
+                                            "Áudio salvo no projeto e adicionado à timeline.",
+                                        ));
+                                        win.set_url_audio_eta_label(SharedString::from(dur_label));
+                                        win.set_url_audio_error(SharedString::new());
+                                    }
+                                });
+                            }
+                            Err(err) => {
+                                let was_cancelled = cancel_flag.load(Ordering::Relaxed);
+                                let msg = if was_cancelled {
+                                    String::new()
+                                } else {
+                                    clean_domain_error_message(&err)
+                                };
+                                let weak_err = weak_ui.clone();
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(win) = weak_err.upgrade() {
+                                        win.set_url_audio_is_downloading(false);
+                                        win.set_url_audio_completed(false);
+                                        win.set_url_audio_progress(0.0);
+                                        win.set_url_audio_error(SharedString::from(msg));
+                                    }
+                                });
+                            }
                         }
                     });
             }
@@ -5733,5 +5901,12 @@ fn store_cached_motion(
             out_ms,
             samples: samples.to_vec(),
         });
+    }
+}
+
+fn clean_domain_error_message(err: &DomainError) -> String {
+    match err {
+        DomainError::PortFailure(msg) => msg.clone(),
+        other => other.to_string(),
     }
 }

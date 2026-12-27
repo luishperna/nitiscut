@@ -6,6 +6,7 @@
 //! on-demand camera lifecycle, folder-based projects, and bootstrapping the Slint UI.
 
 mod audio_player;
+mod audio_url;
 mod diagnostics;
 mod eta;
 mod media_cache;
