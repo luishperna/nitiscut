@@ -264,13 +264,67 @@ pub fn verify_manifest_signature(
         })
 }
 
+/// Builds the Inno Setup CLI arguments as discrete OS tokens (safe for direct `CreateProcessW`
+/// execution without any shell quote-parsing ambiguity).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn build_installer_args(is_program_files: bool, log_path: &Path) -> Vec<String> {
+    let scope_flag = if is_program_files {
+        "/ALLUSERS"
+    } else {
+        "/CURRENTUSER"
+    };
+    vec![
+        "/SP-".to_owned(),
+        "/SILENT".to_owned(),
+        "/NORESTART".to_owned(),
+        "/CLOSEAPPLICATIONS".to_owned(),
+        "/FORCECLOSEAPPLICATIONS".to_owned(),
+        scope_flag.to_owned(),
+        format!("/LOG={}", log_path.display()),
+    ]
+}
+
+/// Builds a PowerShell `Start-Process` script (which invokes Win32 `ShellExecuteExW` cleanly)
+/// used when UAC elevation (`Program Files` or Win32 error 740) is required.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn build_elevated_powershell_command(installer_path: &Path, args: &[String]) -> String {
+    let ps_quote = |s: &str| format!("'{}'", s.replace('\'', "''"));
+    let file_literal = ps_quote(&installer_path.to_string_lossy());
+    let arg_literals: Vec<String> = args
+        .iter()
+        .map(|arg| {
+            let escaped = if arg.contains(' ') {
+                format!("\"{}\"", arg.replace('"', ""))
+            } else {
+                arg.clone()
+            };
+            ps_quote(&escaped)
+        })
+        .collect();
+    format!(
+        "Start-Process -FilePath {file_literal} -ArgumentList @({}) -Verb RunAs",
+        arg_literals.join(", ")
+    )
+}
+
 /// Launches the verified Windows Inno Setup installer in detached silent upgrade mode
-/// via Windows `ShellExecute` (`cmd /C start`) so UAC/SmartScreen and process lifetime
-/// are handled cleanly after `nitis-cut.exe` exits.
+/// directly via `CreateProcessW` (bypassing `cmd.exe` quote-stripping bugs), with automatic
+/// PowerShell `Start-Process -Verb RunAs` fallback when UAC elevation is needed.
 #[cfg(target_os = "windows")]
 pub fn launch_installer(installer_path: &Path) -> Result<(), DomainError> {
     use std::os::windows::process::CommandExt;
+
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const ERROR_ELEVATION_REQUIRED: i32 = 740;
+
+    if !installer_path.is_file() {
+        return Err(DomainError::PortFailure(format!(
+            "Instalador baixado não encontrado em: {}",
+            installer_path.display()
+        )));
+    }
 
     let is_program_files = std::env::current_exe()
         .ok()
@@ -279,31 +333,51 @@ pub fn launch_installer(installer_path: &Path) -> Result<(), DomainError> {
             s.contains("\\program files\\") || s.contains("\\program files (x86)\\")
         })
         .unwrap_or(false);
-    let scope_flag = if is_program_files {
-        "/ALLUSERS"
-    } else {
-        "/CURRENTUSER"
-    };
     let log_path = updates_temp_dir().join("install.log");
-    let log_arg = format!("/LOG={}", log_path.display());
+    let args = build_installer_args(is_program_files, &log_path);
 
-    std::process::Command::new("cmd")
-        .args(["/C", "start", ""])
-        .arg(installer_path)
-        .args([
-            "/SP-",
-            "/SILENT",
-            "/NORESTART",
-            "/CLOSEAPPLICATIONS",
-            scope_flag,
-            &log_arg,
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
+    let launch_elevated = || -> Result<(), DomainError> {
+        let script = build_elevated_powershell_command(installer_path, &args);
+        let status = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                &script,
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map_err(|err| {
+                DomainError::PortFailure(format!(
+                    "Não foi possível iniciar o instalador com elevação: {err}"
+                ))
+            })?;
+        if !status.success() {
+            return Err(DomainError::PortFailure(
+                "A instalação foi cancelada ou bloqueada pelo Controle de Conta de Usuário (UAC)."
+                    .to_owned(),
+            ));
+        }
+        Ok(())
+    };
+
+    if is_program_files {
+        return launch_elevated();
+    }
+
+    match std::process::Command::new(installer_path)
+        .args(&args)
+        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
         .spawn()
-        .map_err(|err| {
-            DomainError::PortFailure(format!("Não foi possível iniciar o instalador: {err}"))
-        })?;
-    Ok(())
+    {
+        Ok(_) => Ok(()),
+        Err(err) if err.raw_os_error() == Some(ERROR_ELEVATION_REQUIRED) => launch_elevated(),
+        Err(err) => Err(DomainError::PortFailure(format!(
+            "Não foi possível iniciar o instalador: {err}"
+        ))),
+    }
 }
 
 /// Non-Windows fallback: reports that automated installer execution is Windows-only for now.
@@ -439,5 +513,28 @@ mod tests {
         assert_eq!(hex.len(), 64);
         assert!(constant_time_eq(hex.as_bytes(), hex.as_bytes()));
         assert!(!constant_time_eq(hex.as_bytes(), "0".repeat(64).as_bytes()));
+    }
+
+    #[test]
+    fn builds_inno_setup_args_and_elevated_powershell_command() {
+        let log_with_space = Path::new(r"C:\Users\Luis Henrique\AppData\Local\Temp\install.log");
+        let user_args = build_installer_args(false, log_with_space);
+        assert!(user_args.contains(&"/CURRENTUSER".to_owned()));
+        assert!(user_args.contains(&"/FORCECLOSEAPPLICATIONS".to_owned()));
+        assert!(user_args
+            .iter()
+            .any(|a| a == r"/LOG=C:\Users\Luis Henrique\AppData\Local\Temp\install.log"));
+
+        let admin_args = build_installer_args(true, log_with_space);
+        assert!(admin_args.contains(&"/ALLUSERS".to_owned()));
+
+        let ps = build_elevated_powershell_command(
+            Path::new(r"C:\Temp\NitisCut-0.2.3-windows-x64-setup.exe"),
+            &admin_args,
+        );
+        assert!(
+            ps.contains("Start-Process -FilePath 'C:\\Temp\\NitisCut-0.2.3-windows-x64-setup.exe'")
+        );
+        assert!(ps.contains("-Verb RunAs"));
     }
 }
