@@ -7,7 +7,9 @@
 //! - Real-time FFmpeg editor playback & frame scrubbing.
 
 use crate::audio_player::ActiveAudioPlayer;
+use crate::eta::EtaEstimator;
 use crate::media_cache::{load_cached_rgb_buffer, probe_mp4_metadata_fast, save_cached_rgb_buffer};
+use crate::power_guard::{KeepAwakeGuard, PowerKeepAwake};
 use crossbeam_channel::{bounded, select, Receiver, Sender};
 use nitiscut_capture::{
     list_audio_input_devices, list_camera_devices, CpalAudioSource, FrameFanOut, NokhwaVideoSource,
@@ -22,7 +24,7 @@ use nitiscut_domain::{
 use nitiscut_editor::EditorSession;
 use nitiscut_media_io::{
     active_encoder_label, detect_hardware_encoder, detect_hardware_hevc_encoder, ffmpeg_command,
-    ffprobe_command, recommended_scan_worker_count, resolve_ffmpeg_binary,
+    ffprobe_command, plan_scan_chunks, recommended_scan_worker_count, resolve_ffmpeg_binary,
     warm_up_hardware_encoder, CpalVoiceoverRecorder, FfmpegExporter, FfmpegMotionScanner,
     FfmpegRecorder, DEFAULT_SCAN_FPS,
 };
@@ -186,6 +188,7 @@ pub enum BackendUiEvent {
 /// Active background workers owned by the Composition Root.
 pub struct AppRuntime {
     shutdown: Arc<AtomicBool>,
+    power: PowerKeepAwake,
     workers: Vec<JoinHandle<()>>,
     playback_cursor_ms: Arc<AtomicU64>,
     playback_cursor_dirty: Arc<AtomicBool>,
@@ -211,8 +214,9 @@ impl AppRuntime {
         let (record_cmd_tx, record_cmd_rx) = bounded::<RecordCommand>(32);
         let (export_cmd_tx, export_cmd_rx) = bounded::<ExportCommand>(16);
         let (fanout, receivers) = FrameFanOut::with_default_capacities();
+        let (power, power_handle) = PowerKeepAwake::start()?;
 
-        let mut workers = Vec::new();
+        let mut workers = vec![power_handle];
 
         // 1. Live GPU Preview Pump Thread (downscaled off-UI + in-flight backpressure gate)
         {
@@ -265,6 +269,7 @@ impl AppRuntime {
             let motion_rx = receivers.motion;
             let recorder_rx = receivers.recorder;
             let ui_tx = backend_event_tx.clone();
+            let power_capture = power.clone();
 
             let handle = thread::Builder::new()
                 .name("nitiscut-capture-orchestrator".to_owned())
@@ -277,6 +282,7 @@ impl AppRuntime {
                         motion_rx,
                         recorder_rx,
                         ui_tx,
+                        power_capture,
                     );
                 })?;
             workers.push(handle);
@@ -292,6 +298,7 @@ impl AppRuntime {
             let playing_flag = Arc::clone(&editor_playing);
             let cursor_ms_atomic = Arc::clone(&playback_cursor_ms);
             let cursor_dirty_atomic = Arc::clone(&playback_cursor_dirty);
+            let power_player = power.clone();
             let handle = thread::Builder::new()
                 .name("nitiscut-editor-player".to_owned())
                 .spawn(move || {
@@ -302,6 +309,7 @@ impl AppRuntime {
                         cursor_ms_atomic,
                         cursor_dirty_atomic,
                         player_rx,
+                        power_player,
                     );
                 })?;
             workers.push(handle);
@@ -313,6 +321,7 @@ impl AppRuntime {
             let stop = Arc::clone(&shutdown);
             let rec_tx = record_cmd_tx.clone();
             let self_tx = export_cmd_tx.clone();
+            let power_export = power.clone();
             let handle = thread::Builder::new()
                 .name("nitiscut-export-worker".to_owned())
                 .spawn(move || {
@@ -326,6 +335,7 @@ impl AppRuntime {
                         player_tx,
                         player_rx_evict,
                         editor_playing,
+                        power_export,
                     );
                 })?;
             workers.push(handle);
@@ -356,6 +366,7 @@ impl AppRuntime {
         Ok((
             Self {
                 shutdown,
+                power,
                 workers,
                 playback_cursor_ms,
                 playback_cursor_dirty,
@@ -368,6 +379,7 @@ impl AppRuntime {
     /// Signals all background threads to shut down cleanly.
     pub fn shutdown(mut self) {
         self.shutdown.store(true, Ordering::Relaxed);
+        self.power.shutdown();
         for handle in self.workers.drain(..) {
             let _ = handle.join();
         }
@@ -1729,6 +1741,7 @@ fn run_editor_player(
     playback_cursor_ms: Arc<AtomicU64>,
     playback_cursor_dirty: Arc<AtomicBool>,
     rx: Receiver<PlayerCmd>,
+    power: PowerKeepAwake,
 ) {
     let frame_interval = Duration::from_millis(1000 / EDITOR_PLAYBACK_FPS);
     let ui_in_flight = Arc::new(AtomicBool::new(false));
@@ -1831,6 +1844,7 @@ fn run_editor_player(
                     playing_flag.store(false, Ordering::Release);
                     continue;
                 }
+                let _keep_awake = power.acquire_display("playback");
 
                 let mut cursor_ms = if start_ms >= total_ms { 0 } else { start_ms };
                 playback_cursor_ms.store(cursor_ms, Ordering::Release);
@@ -2340,6 +2354,7 @@ fn finalize_take_into_project(
         });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_capture_orchestrator(
     weak: Weak<MainWindow>,
     stop: Arc<AtomicBool>,
@@ -2348,6 +2363,7 @@ fn run_capture_orchestrator(
     motion_rx: Receiver<nitiscut_domain::VideoFrame>,
     recorder_rx: Receiver<nitiscut_domain::VideoFrame>,
     ui_tx: Sender<BackendUiEvent>,
+    power: PowerKeepAwake,
 ) {
     let mut video_source = NokhwaVideoSource::new(0, fanout);
     let (mut audio_source, audio_rx) = CpalAudioSource::new(true);
@@ -2371,6 +2387,7 @@ fn run_capture_orchestrator(
     };
     let mut recorder = FfmpegRecorder::default();
     let mut recording_armed = false;
+    let mut recording_keep_awake: Option<KeepAwakeGuard> = None;
     let mut motion_auto_cut = true;
     let mut take_started_at: Option<Instant> = None;
     let mut last_frame_dims: Option<(u32, u32)> = None;
@@ -2465,6 +2482,7 @@ fn run_capture_orchestrator(
                             // Stop any active recording cleanly before turning hardware OFF
                             if recording_armed {
                                 recording_armed = false;
+                                recording_keep_awake.take();
                                 post_roll_buffer.clear();
                                 post_roll_bytes = 0;
                                 finalize_take_into_project(&mut recorder, &mut take_started_at, &ui_tx);
@@ -2492,6 +2510,7 @@ fn run_capture_orchestrator(
                         if recording_armed {
                             // User explicitly stopped the recording session — drop static post-roll tail & stay in Record mode!
                             recording_armed = false;
+                            recording_keep_awake.take();
                             post_roll_buffer.clear();
                             if recorder.is_recording() {
                                 finalize_take_into_project(&mut recorder, &mut take_started_at, &ui_tx);
@@ -2512,6 +2531,7 @@ fn run_capture_orchestrator(
                             };
                             let _ = ensure_project_dirs(ws);
                             recording_armed = true;
+                            recording_keep_awake.replace(power.acquire_display("recording"));
                             post_roll_buffer.clear();
                             detector.reset();
                             if !motion_auto_cut {
@@ -2523,6 +2543,7 @@ fn run_capture_orchestrator(
                                     if let Err(err) = recorder.start_recording(&path, rec_profile, audio_source.is_enabled()) {
                                         tracing::error!(error = %err, "failed starting manual recording take");
                                         recording_armed = false;
+                                        recording_keep_awake.take();
                                         let weak_ui = weak.clone();
                                         let _ = slint::invoke_from_event_loop(move || {
                                             if let Some(win) = weak_ui.upgrade() {
@@ -2757,6 +2778,7 @@ fn run_capture_orchestrator(
                         if let Some(err_msg) = write_failed {
                             tracing::error!(error = %err_msg, "recording video write failed");
                             recording_armed = false;
+                            recording_keep_awake.take();
                             post_roll_buffer.clear();
                             post_roll_bytes = 0;
                             let _ = recorder.finish();
@@ -3223,7 +3245,9 @@ fn run_project_export_and_voiceover_worker(
     player_tx: Sender<PlayerCmd>,
     player_rx_evict: Receiver<PlayerCmd>,
     editor_playing: Arc<AtomicBool>,
+    power: PowerKeepAwake,
 ) {
+    let mut voiceover_keep_awake: Option<KeepAwakeGuard> = None;
     let mut projects_root = load_projects_root();
     let mut cached_projects: Vec<ScannedProject> = Vec::new();
     let shared_thumbs: SharedProjectThumbCache = Arc::new(Mutex::new(HashMap::new()));
@@ -3617,9 +3641,11 @@ fn run_project_export_and_voiceover_worker(
                     })
                     .unwrap_or_else(|| projects_root.clone());
                 let ui_tx_merge = ui_tx.clone();
+                let power_merge = power.clone();
                 let _ = thread::Builder::new()
                     .name("nitiscut-merge-clips".to_owned())
                     .spawn(move || {
+                        let _keep_awake = power_merge.acquire_system("merge_clips");
                         let _ = std::fs::create_dir_all(&out_dir);
                         let ts = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
@@ -3794,6 +3820,7 @@ fn run_project_export_and_voiceover_worker(
                         }
                     });
                 } else {
+                    voiceover_keep_awake.replace(power.acquire_display("voiceover"));
                     // Spawn a lightweight VU poller while voiceover is recording
                     let vu_handle = voiceover.level_handle();
                     let stop_vu = Arc::clone(&stop);
@@ -3837,6 +3864,7 @@ fn run_project_export_and_voiceover_worker(
                 }
             }
             Ok(ExportCommand::StopVoiceover) => {
+                voiceover_keep_awake.take();
                 if voiceover.is_recording() {
                     editor_playing.store(false, Ordering::Release);
                     match voiceover.stop() {
@@ -4264,10 +4292,12 @@ fn run_project_export_and_voiceover_worker(
                 let weak_ui = weak.clone();
                 let ui_tx_auto = ui_tx.clone();
                 let scan_cache = Arc::clone(&motion_scan_cache);
+                let power_auto = power.clone();
 
                 let _ = thread::Builder::new()
                     .name("nitiscut-auto-edit".to_owned())
                     .spawn(move || {
+                        let _keep_awake = power_auto.acquire_system("auto_edit");
                         let scanner = FfmpegMotionScanner::default();
                         let total_clips = windows.len();
                         let total_raw_ms: u64 = windows
@@ -4275,7 +4305,6 @@ fn run_project_export_and_voiceover_worker(
                             .map(SourceClipWindow::raw_duration_ms)
                             .sum::<u64>()
                             .max(1);
-                        let started_at = Instant::now();
 
                         // 1. Resolve cached takes upfront so only uncached clips hit FFmpeg.
                         let mut samples_slots: Vec<Option<Vec<MotionSample>>> =
@@ -4297,6 +4326,14 @@ fn run_project_export_and_voiceover_worker(
                                 uncached_indices.push(idx);
                             }
                         }
+
+                        let cached_done_ms = initial_done_ms;
+                        let uncached_total_ms = total_raw_ms.saturating_sub(cached_done_ms).max(1);
+                        let mut eta_estimator =
+                            EtaEstimator::new(uncached_total_ms as f64, Instant::now());
+                        let mut max_displayed_frac =
+                            ((cached_done_ms as f64 / total_raw_ms as f64) * 0.95)
+                                .clamp(0.0, 0.95) as f32;
 
                         // 1b. Consolidate multiple cuts from the SAME source file into a single
                         //     parallel scan of [min_in, max_out] whenever >= 4 takes share a file
@@ -4376,17 +4413,16 @@ fn run_project_export_and_voiceover_worker(
                                         .round()
                                         as u64;
                                     let global_done = initial_done_ms.saturating_add(mapped_ms);
-                                    let frac = ((global_done as f64 / total_raw_ms as f64) * 0.95)
-                                        .clamp(0.0, 0.95)
-                                        as f32;
-                                    let elapsed_secs = started_at.elapsed().as_secs_f64();
-                                    let eta_label = if frac >= 0.04 && elapsed_secs >= 1.2 {
-                                        let est_total = elapsed_secs / f64::from(frac);
-                                        let rem =
-                                            (est_total - elapsed_secs).max(1.0).round() as u64;
-                                        format_eta_remaining(rem)
-                                    } else {
-                                        "Calculando tempo...".to_owned()
+                                    let work_done = global_done.saturating_sub(cached_done_ms);
+                                    let raw_frac =
+                                        ((global_done as f64 / total_raw_ms as f64) * 0.95)
+                                            .clamp(0.0, 0.95) as f32;
+                                    max_displayed_frac = max_displayed_frac.max(raw_frac);
+                                    let frac = max_displayed_frac;
+                                    let eta_label = match eta_estimator.update(work_done as f64, now)
+                                    {
+                                        Some(rem) => format_eta_remaining(rem),
+                                        None => "Calculando tempo...".to_owned(),
                                     };
                                     let stage = format!(
                                         "Analisando vídeo base ({group_count} takes em paralelo)..."
@@ -4476,17 +4512,16 @@ fn run_project_export_and_voiceover_worker(
 
                                     let global_done =
                                         initial_done_ms.saturating_add(clip_scanned_ms);
-                                    let frac = ((global_done as f64 / total_raw_ms as f64) * 0.95)
-                                        .clamp(0.0, 0.95)
-                                        as f32;
-                                    let elapsed_secs = started_at.elapsed().as_secs_f64();
-                                    let eta_label = if frac >= 0.04 && elapsed_secs >= 1.2 {
-                                        let est_total = elapsed_secs / f64::from(frac);
-                                        let rem =
-                                            (est_total - elapsed_secs).max(1.0).round() as u64;
-                                        format_eta_remaining(rem)
-                                    } else {
-                                        "Calculando tempo...".to_owned()
+                                    let work_done = global_done.saturating_sub(cached_done_ms);
+                                    let raw_frac =
+                                        ((global_done as f64 / total_raw_ms as f64) * 0.95)
+                                            .clamp(0.0, 0.95) as f32;
+                                    max_displayed_frac = max_displayed_frac.max(raw_frac);
+                                    let frac = max_displayed_frac;
+                                    let eta_label = match eta_estimator.update(work_done as f64, now)
+                                    {
+                                        Some(rem) => format_eta_remaining(rem),
+                                        None => "Calculando tempo...".to_owned(),
                                     };
                                     let stage =
                                         format!("Analisando take {clip_num} de {total_clips}...");
@@ -4532,14 +4567,50 @@ fn run_project_export_and_voiceover_worker(
                         } else {
                             use std::sync::atomic::AtomicUsize;
 
+                            struct ScanJob {
+                                clip_idx: usize,
+                                chunk_in_ms: u64,
+                                chunk_out_ms: u64,
+                                prefer_keyframes: bool,
+                            }
+
                             let batch_is_long = total_raw_ms >= 90_000;
-                            let worker_count =
-                                recommended_scan_worker_count().min(pending_indices.len());
+                            let max_workers = recommended_scan_worker_count();
+
+                            // Flatten every pending clip (splitting long clips into parallel chunks)
+                            // into a single unified work queue so ALL workers stay busy until the end,
+                            // avoiding the throughput cliff when short takes finish before a long take.
+                            let mut jobs: Vec<ScanJob> = Vec::new();
+                            let remaining_chunks_per_clip: Vec<AtomicUsize> =
+                                (0..total_clips).map(|_| AtomicUsize::new(0)).collect();
+
+                            for &clip_idx in &pending_indices {
+                                let win_clip = &windows[clip_idx];
+                                let clip_dur = win_clip.raw_duration_ms();
+                                let prefer_keyframes =
+                                    clip_dur >= 30_000 || (batch_is_long && clip_dur >= 8_000);
+                                let chunks =
+                                    plan_scan_chunks(win_clip.in_ms, win_clip.out_ms, max_workers);
+                                remaining_chunks_per_clip[clip_idx]
+                                    .store(chunks.len(), Ordering::Relaxed);
+                                for (chunk_in_ms, chunk_out_ms) in chunks {
+                                    jobs.push(ScanJob {
+                                        clip_idx,
+                                        chunk_in_ms,
+                                        chunk_out_ms,
+                                        prefer_keyframes,
+                                    });
+                                }
+                            }
+
+                            let worker_count = max_workers.min(jobs.len()).max(1);
                             let next_job = AtomicUsize::new(0);
                             let completed_takes =
                                 AtomicUsize::new(total_clips.saturating_sub(pending_indices.len()));
                             let shared_slots: Mutex<Vec<Option<Vec<MotionSample>>>> =
                                 Mutex::new(samples_slots);
+                            let clip_sample_parts: Mutex<Vec<Vec<MotionSample>>> =
+                                Mutex::new(vec![Vec::new(); total_clips]);
                             let first_error: Mutex<Option<String>> = Mutex::new(None);
                             let (prog_tx, prog_rx) = std::sync::mpsc::channel::<(usize, u64)>();
 
@@ -4548,9 +4619,11 @@ fn run_project_export_and_voiceover_worker(
                                     let tx = prog_tx.clone();
                                     let next_ref = &next_job;
                                     let done_ref = &completed_takes;
-                                    let pending_ref = &pending_indices;
+                                    let jobs_ref = &jobs;
+                                    let remaining_ref = &remaining_chunks_per_clip;
                                     let windows_ref = &windows;
                                     let slots_ref = &shared_slots;
+                                    let parts_ref = &clip_sample_parts;
                                     let err_ref = &first_error;
                                     let cancel_ref = &cancel_flag;
                                     let stop_ref = &stop_flag;
@@ -4563,53 +4636,78 @@ fn run_project_export_and_voiceover_worker(
                                             cancel_ref.store(true, Ordering::Release);
                                             break;
                                         }
-                                        let job_pos = next_ref.fetch_add(1, Ordering::Relaxed);
-                                        let Some(&clip_idx) = pending_ref.get(job_pos) else {
+                                        let job_idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                                        let Some(job) = jobs_ref.get(job_idx) else {
                                             break;
                                         };
-                                        let win_clip = &windows_ref[clip_idx];
-                                        let clip_dur = win_clip.raw_duration_ms();
+                                        let win_clip = &windows_ref[job.clip_idx];
+                                        let chunk_dur =
+                                            job.chunk_out_ms.saturating_sub(job.chunk_in_ms);
                                         let mut last_sent = Instant::now()
                                             .checked_sub(Duration::from_millis(200))
                                             .unwrap_or_else(Instant::now);
 
-                                        let mut on_clip_progress = |scanned_ms: u64| {
+                                        let mut on_chunk_progress = |scanned_ms: u64| {
                                             if stop_ref.load(Ordering::Relaxed) {
                                                 cancel_ref.store(true, Ordering::Release);
                                                 return;
                                             }
                                             let now = Instant::now();
-                                            if now.duration_since(last_sent)
-                                                >= Duration::from_millis(100)
-                                                || scanned_ms >= clip_dur
+                                            if scanned_ms == 0
+                                                || scanned_ms >= chunk_dur
+                                                || now.duration_since(last_sent)
+                                                    >= Duration::from_millis(100)
                                             {
                                                 last_sent = now;
-                                                let _ = tx.send((clip_idx, scanned_ms));
+                                                let _ = tx.send((job_idx, scanned_ms));
                                             }
                                         };
 
-                                        match scanner.scan_clip_for_batch(
+                                        match scanner.scan_chunk_for_pool(
                                             &win_clip.source_path,
-                                            win_clip.in_ms,
-                                            win_clip.out_ms,
+                                            job.chunk_in_ms,
+                                            job.chunk_out_ms,
                                             DEFAULT_SCAN_FPS,
-                                            batch_is_long,
+                                            job.prefer_keyframes,
                                             cancel_ref,
-                                            &mut on_clip_progress,
+                                            &mut on_chunk_progress,
                                         ) {
-                                            Ok(samples) => {
-                                                store_cached_motion(
-                                                    cache_ref,
-                                                    &win_clip.source_path,
-                                                    win_clip.in_ms,
-                                                    win_clip.out_ms,
-                                                    &samples,
-                                                );
-                                                if let Ok(mut guard) = slots_ref.lock() {
-                                                    guard[clip_idx] = Some(samples);
+                                            Ok(mut chunk_samples) => {
+                                                let is_last_chunk_of_clip = remaining_ref
+                                                    [job.clip_idx]
+                                                    .fetch_sub(1, Ordering::AcqRel)
+                                                    == 1;
+                                                let finalized =
+                                                    if let Ok(mut parts) = parts_ref.lock() {
+                                                        parts[job.clip_idx]
+                                                            .append(&mut chunk_samples);
+                                                        if is_last_chunk_of_clip {
+                                                            let mut all = std::mem::take(
+                                                                &mut parts[job.clip_idx],
+                                                            );
+                                                            all.sort_by_key(|s| s.timestamp_ms);
+                                                            Some(all)
+                                                        } else {
+                                                            None
+                                                        }
+                                                    } else {
+                                                        None
+                                                    };
+
+                                                if let Some(samples) = finalized {
+                                                    store_cached_motion(
+                                                        cache_ref,
+                                                        &win_clip.source_path,
+                                                        win_clip.in_ms,
+                                                        win_clip.out_ms,
+                                                        &samples,
+                                                    );
+                                                    if let Ok(mut guard) = slots_ref.lock() {
+                                                        guard[job.clip_idx] = Some(samples);
+                                                    }
+                                                    done_ref.fetch_add(1, Ordering::Relaxed);
                                                 }
-                                                done_ref.fetch_add(1, Ordering::Relaxed);
-                                                let _ = tx.send((clip_idx, clip_dur));
+                                                let _ = tx.send((job_idx, chunk_dur));
                                             }
                                             Err(err) => {
                                                 if let Ok(mut guard) = err_ref.lock() {
@@ -4625,20 +4723,28 @@ fn run_project_export_and_voiceover_worker(
                                 }
                                 drop(prog_tx);
 
-                                let mut per_clip_ms = vec![0u64; total_clips];
-                                for (idx, win_clip) in windows.iter().enumerate() {
-                                    if !pending_indices.contains(&idx) {
-                                        per_clip_ms[idx] = win_clip.raw_duration_ms();
-                                    }
-                                }
+                                let mut per_job_ms = vec![0u64; jobs.len()];
                                 let mut last_ui_push = Instant::now()
                                     .checked_sub(Duration::from_millis(500))
                                     .unwrap_or_else(Instant::now);
 
-                                while let Ok((clip_idx, ms)) = prog_rx.recv() {
-                                    if let Some(slot) = per_clip_ms.get_mut(clip_idx) {
-                                        *slot = (*slot).max(ms);
+                                loop {
+                                    match prog_rx.recv_timeout(Duration::from_millis(250)) {
+                                        Ok((job_idx, ms)) => {
+                                            if let Some(slot) = per_job_ms.get_mut(job_idx) {
+                                                *slot = ms;
+                                            }
+                                        }
+                                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                                            if stop_flag.load(Ordering::Relaxed) {
+                                                cancel_flag.store(true, Ordering::Release);
+                                            }
+                                        }
+                                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                                            break;
+                                        }
                                     }
+
                                     let now = Instant::now();
                                     if now.duration_since(last_ui_push) < Duration::from_millis(120)
                                     {
@@ -4646,18 +4752,18 @@ fn run_project_export_and_voiceover_worker(
                                     }
                                     last_ui_push = now;
 
-                                    let global_done: u64 = per_clip_ms.iter().sum();
-                                    let frac = ((global_done as f64 / total_raw_ms as f64) * 0.95)
-                                        .clamp(0.0, 0.95)
-                                        as f32;
-                                    let elapsed_secs = started_at.elapsed().as_secs_f64();
-                                    let eta_label = if frac >= 0.04 && elapsed_secs >= 1.2 {
-                                        let est_total = elapsed_secs / f64::from(frac);
-                                        let rem =
-                                            (est_total - elapsed_secs).max(1.0).round() as u64;
-                                        format_eta_remaining(rem)
-                                    } else {
-                                        "Calculando tempo...".to_owned()
+                                    let jobs_done_ms: u64 = per_job_ms.iter().sum();
+                                    let global_done = initial_done_ms.saturating_add(jobs_done_ms);
+                                    let work_done = global_done.saturating_sub(cached_done_ms);
+                                    let raw_frac =
+                                        ((global_done as f64 / total_raw_ms as f64) * 0.95)
+                                            .clamp(0.0, 0.95) as f32;
+                                    max_displayed_frac = max_displayed_frac.max(raw_frac);
+                                    let frac = max_displayed_frac;
+                                    let eta_label = match eta_estimator.update(work_done as f64, now)
+                                    {
+                                        Some(rem) => format_eta_remaining(rem),
+                                        None => "Calculando tempo...".to_owned(),
                                     };
                                     let done_count = completed_takes
                                         .load(Ordering::Relaxed)
@@ -4801,12 +4907,14 @@ fn run_project_export_and_voiceover_worker(
                 let exporter_clone = exporter.clone();
                 let weak_ui = weak.clone();
                 let final_output_str = final_output.to_string_lossy().into_owned();
+                let power_export = power.clone();
 
                 let _ = thread::Builder::new()
                     .name("nitiscut-export-render".to_owned())
                     .spawn(move || {
+                        let _keep_awake = power_export.acquire_system("export");
                         let weak_prog = weak_ui.clone();
-                        let started_at = Instant::now();
+                        let eta_estimator = RefCell::new(EtaEstimator::new(1.0, Instant::now()));
                         let last_reported = std::cell::Cell::new(-1_i32);
                         let last_eta_secs = std::cell::Cell::new(u64::MAX);
                         let combined_cancel = AtomicBool::new(false);
@@ -4844,13 +4952,10 @@ fn run_project_export_and_voiceover_worker(
                                     return;
                                 }
                                 let pct = (frac * 100.0).round() as i32;
-                                let elapsed_secs = started_at.elapsed().as_secs_f64();
-                                let rem_secs = if frac >= 0.03 && elapsed_secs >= 1.0 {
-                                    let est_total = elapsed_secs / f64::from(frac);
-                                    (est_total - elapsed_secs).max(1.0).round() as u64
-                                } else {
-                                    u64::MAX
-                                };
+                                let rem_secs = eta_estimator
+                                    .borrow_mut()
+                                    .update(f64::from(frac), Instant::now())
+                                    .unwrap_or(u64::MAX);
                                 if pct != last_reported.get() || rem_secs != last_eta_secs.get() {
                                     last_reported.set(pct);
                                     last_eta_secs.set(rem_secs);
