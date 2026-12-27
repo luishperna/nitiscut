@@ -67,7 +67,10 @@ git push origin main --follow-tags
 ### O que acontece automaticamente no GitHub Actions (`.github/workflows/release.yml`)
 Ao receber uma tag `vX.Y.Z`:
 1. Valida que a tag `vX.Y.Z` bate exatamente com o `Cargo.toml`.
-2. Baixa o FFmpeg x64, compila o binário em release e gera o instalador Windows (Inno Setup).
-3. Gera e assina criptograficamente (Ed25519 + SHA-256) o manifesto `latest.json` e `latest.json.sig`.
-4. Publica a **GitHub Release** com notas automáticas (geradas a partir dos Conventional Commits) e atualiza o link fixo `NitisCut-Windows-Setup.exe`.
-5. Todos os usuários em versões anteriores passam a receber o aviso de atualização automaticamente em **Configurações → Sobre**.
+2. Extrai as notas da versão a partir do `CHANGELOG.md` (ou gera automaticamente a partir dos *Conventional Commits* entre a tag anterior e a nova, se a seção ainda não estiver preenchida).
+3. Baixa o FFmpeg x64, compila o binário em release e gera o instalador Windows (Inno Setup).
+4. Gera e assina criptograficamente (Ed25519 + SHA-256) o manifesto `latest.json` (já com o resumo real das novidades) e `latest.json.sig`.
+5. Publica a **GitHub Release** com as notas formatadas e atualiza o link fixo `NitisCut-Windows-Setup.exe`.
+6. Todos os usuários em versões anteriores passam a receber o aviso de atualização automaticamente em **Configurações → Sobre**.
+
+> **Sincronizar descrições antigas:** caso edite textos antigos no `CHANGELOG.md`, basta rodar manualmente o workflow **Sync GitHub Release Notes** (`.github/workflows/sync-release-notes.yml`) na aba Actions do GitHub — ele atualiza apenas o texto das releases publicadas, sem tocar em instaladores, tags ou assinaturas Ed25519.

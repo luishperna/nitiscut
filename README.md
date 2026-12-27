@@ -14,7 +14,7 @@
 ## Download
 
 - **Windows (x64 Installer — bundled with FFmpeg):** [**Download Latest (`NitisCut-Windows-Setup.exe`)**](https://github.com/luishperna/nitiscut/releases/latest/download/NitisCut-Windows-Setup.exe)
-- **All Releases & Checksums:** [GitHub Releases](https://github.com/luishperna/nitiscut/releases)
+- **All Releases & Checksums:** [GitHub Releases](https://github.com/luishperna/nitiscut/releases) · [Changelog](CHANGELOG.md)
 - **In-App Updates:** Open **Settings → Sobre → Verificar atualizações** (verified via Ed25519 signature + SHA-256; see [SECURITY.md](SECURITY.md)).
 
 ---
