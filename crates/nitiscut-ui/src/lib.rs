@@ -2937,6 +2937,15 @@ pub fn wire_editor_and_export_controls(
 
     {
         let tx = export_tx.clone();
+        window.on_open_logs_folder(move || {
+            if let Some(sender) = &tx {
+                let _ = sender.try_send(ExportCommand::OpenLogsInExplorer);
+            }
+        });
+    }
+
+    {
+        let tx = export_tx.clone();
         window.on_change_projects_root_folder(move || {
             if let Some(sender) = &tx {
                 let _ = sender.try_send(ExportCommand::ChangeProjectsRoot);

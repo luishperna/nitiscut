@@ -211,6 +211,7 @@ export component MainWindow inherits Window {
     callback open-project-folder();
     callback open-active-project-folder();
     callback open-projects-root-folder();
+    callback open-logs-folder();
     callback change-projects-root-folder();
     callback rebind-shortcut(string, string, bool, bool, bool);
     callback confirm-rebind-shortcut(string, string, bool, bool, bool);
@@ -1016,6 +1017,7 @@ export component MainWindow inherits Window {
                 root.settings-modal-open = false;
             }
             open-projects-root => { root.open-projects-root-folder(); }
+            open-logs-folder => { root.open-logs-folder(); }
             change-projects-root => { root.change-projects-root-folder(); }
             capture-started => { key-scope.focus(); }
             reset-shortcuts => {

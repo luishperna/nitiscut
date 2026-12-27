@@ -3584,6 +3584,11 @@ fn run_project_export_and_voiceover_worker(
                 let _ = std::fs::create_dir_all(&projects_root);
                 open_folder_in_file_manager(&projects_root);
             }
+            Ok(ExportCommand::OpenLogsInExplorer) => {
+                let dir = crate::diagnostics::logs_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                open_folder_in_file_manager(&dir);
+            }
             Ok(ExportCommand::ChangeProjectsRoot) => {
                 let current_root = projects_root.clone();
                 let tx_back = self_tx.clone();
@@ -4913,6 +4918,7 @@ fn run_project_export_and_voiceover_worker(
                     .name("nitiscut-export-render".to_owned())
                     .spawn(move || {
                         let _keep_awake = power_export.acquire_system("export");
+                        crate::diagnostics::log_memory_checkpoint("export_start");
                         let weak_prog = weak_ui.clone();
                         let eta_estimator = RefCell::new(EtaEstimator::new(1.0, Instant::now()));
                         let last_reported = std::cell::Cell::new(-1_i32);
@@ -4979,6 +4985,7 @@ fn run_project_export_and_voiceover_worker(
 
                         let was_cancelled = cancel_flag.load(Ordering::Acquire)
                             || combined_cancel.load(Ordering::Acquire);
+                        crate::diagnostics::log_memory_checkpoint("export_end");
 
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(win) = weak_ui.upgrade() {

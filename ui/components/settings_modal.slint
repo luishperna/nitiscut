@@ -225,6 +225,7 @@ export component SettingsModal inherits Rectangle {
 
     callback close-requested();
     callback open-projects-root();
+    callback open-logs-folder();
     callback change-projects-root();
     callback capture-started();
     callback reset-shortcuts();
@@ -518,6 +519,78 @@ export component SettingsModal inherits Rectangle {
                             label: "Presets de exportação";
                             description: "Prontos para publicação horizontal e vertical.";
                             value-label: "16:9 YouTube · 9:16 Reels";
+                        }
+
+                        Rectangle {
+                            height: Theme.border-width;
+                            background: Theme.border-subtle;
+                        }
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: Theme.spacing-md;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                alignment: center;
+
+                                Text {
+                                    text: "Logs de diagnóstico";
+                                    color: Theme.ink;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                }
+
+                                Text {
+                                    text: "Registra hardware, uso de RAM e detalhes da exportação para depuração.";
+                                    color: Theme.ink-subtle;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 30px;
+                                    border-radius: Theme.radius-sm;
+                                    background: logs-t.has-hover ? Theme.surface-hover : Theme.surface;
+                                    border-width: Theme.border-width;
+                                    border-color: Theme.border-strong;
+
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 12px;
+                                        spacing: 6px;
+                                        alignment: center;
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Image {
+                                                width: 12px;
+                                                height: 12px;
+                                                source: @image-url("../icons/folder-open.svg");
+                                                image-fit: contain;
+                                                colorize: Theme.ink;
+                                            }
+                                        }
+
+                                        Text {
+                                            text: "Abrir logs";
+                                            color: Theme.ink;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    logs-t := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.open-logs-folder(); }
+                                    }
+                                }
+                            }
                         }
                     }
 

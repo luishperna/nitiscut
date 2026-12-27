@@ -144,6 +144,8 @@ pub enum ExportCommand {
     OpenActiveProjectInExplorer,
     /// Open the root projects directory (`projects_root`) in the OS file manager.
     OpenProjectsRootInExplorer,
+    /// Open the diagnostic logs directory in the OS file manager.
+    OpenLogsInExplorer,
     /// Open native folder picker to change the default root directory where projects are saved.
     ChangeProjectsRoot,
     /// Apply a newly chosen default projects root directory (internal follow-up from picker thread).

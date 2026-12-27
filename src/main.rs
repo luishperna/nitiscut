@@ -6,6 +6,7 @@
 //! on-demand camera lifecycle, folder-based projects, and bootstrapping the Slint UI.
 
 mod audio_player;
+mod diagnostics;
 mod eta;
 mod media_cache;
 mod power_guard;
@@ -36,15 +37,9 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tracing_subscriber::EnvFilter;
 
 fn init_tracing() {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_target(true)
-        .init();
+    let _ = diagnostics::init_logging();
 }
 
 /// Attaches the current process to a Windows Job Object with `KILL_ON_JOB_CLOSE`
@@ -167,6 +162,7 @@ fn main() -> anyhow::Result<()> {
         version = env!("CARGO_PKG_VERSION"),
         "starting NitisCut desktop application"
     );
+    diagnostics::log_hardware_diagnostics_async();
 
     let window = MainWindow::new().context("failed to instantiate Slint MainWindow")?;
     window.set_app_version(slint::SharedString::from(env!("CARGO_PKG_VERSION")));
