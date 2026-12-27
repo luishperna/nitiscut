@@ -284,7 +284,12 @@ fn drops_skipped_frames_before_scaling_and_skips_muted_audio_on_fast_timelapse()
     .unwrap();
 
     assert_eq!(plan.strategy, ExportStrategy::FilterComplex);
-    assert!(plan.args.windows(2).any(|w| w == ["-hwaccel", "auto"]));
+    assert!(plan.args.windows(2).any(|w| w == ["-skip_frame", "noref"]));
+    assert!(plan
+        .args
+        .windows(2)
+        .any(|w| w == ["-skip_loop_filter", "all"]));
+    assert!(!plan.args.windows(2).any(|w| w == ["-hwaccel", "auto"]));
     assert!(plan.args.iter().any(|a| a == "-an"));
     assert!(plan.args.windows(2).any(|w| w == ["-preset", "veryfast"]));
 

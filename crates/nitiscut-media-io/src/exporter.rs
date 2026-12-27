@@ -16,27 +16,61 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const FILTER_COMPLEX_CHUNK_SIZE: usize = 10;
-/// Smaller chunk size for 4K exports so FFmpeg never opens 10+ simultaneous 4K GPU decoders
-/// and overflows VRAM into slow shared system memory.
-const FILTER_COMPLEX_CHUNK_SIZE_4K: usize = 4;
+/// Smaller chunk size for normal-speed 4K exports (`-hwaccel auto`) so FFmpeg never opens
+/// 10+ simultaneous 4K GPU decoders and overflows VRAM into slow shared system memory.
+const FILTER_COMPLEX_CHUNK_SIZE_4K_HW: usize = 4;
+/// Chunk size for high-speed 4K timelapse exports using CPU `-skip_frame` decode
+/// (zero GPU decoder VRAM, halves FFmpeg process startups across 100+ cuts).
+const FILTER_COMPLEX_CHUNK_SIZE_4K_FAST: usize = 8;
 const GPU_PARALLEL_CHUNK_WORKERS: usize = 2;
+
+/// Returns the software `-skip_frame` mode for sped-up clips, or `None` to keep `-hwaccel auto`.
+///
+/// High-speed timelapses (`>= 4x`) discard 75-94% of frames after `setpts+fps`, so decoding
+/// 100% of 4K frames via NVDEC + PCIe download is ~3.6x slower than CPU decode with
+/// `-skip_frame noref -skip_loop_filter all -flags2 fast` (which also uses zero GPU decoder VRAM).
+fn fast_skip_decode_mode(speed: f32, source_duration_ms: u64) -> Option<&'static str> {
+    if speed >= 4.0 && source_duration_ms >= 2_500 {
+        Some("noref")
+    } else if speed >= 2.0 && source_duration_ms >= 1_500 {
+        Some("bidir")
+    } else {
+        None
+    }
+}
+
+/// Returns true when at least 75% of clips use fast CPU `-skip_frame` decode (zero GPU decoder VRAM).
+fn is_mostly_fast_skip_timeline(clips: &[VideoClip]) -> bool {
+    if clips.is_empty() {
+        return false;
+    }
+    let hw_decoded = clips
+        .iter()
+        .filter(|c| fast_skip_decode_mode(c.speed.value(), c.source_duration_ms()).is_none())
+        .count();
+    hw_decoded.saturating_mul(4) <= clips.len()
+}
 
 /// Returns the safe `filter_complex` chunk size and parallel worker count for a preset.
 ///
-/// 4K presets use smaller chunks and a single GPU encoder worker to prevent VRAM exhaustion
-/// and PCIe thrashing on 4-8 GB GPUs.
+/// - Normal-speed 4K (`-hwaccel auto`) uses 4-clip chunks and 1 worker to stay within 4-8 GB VRAM.
+/// - Fast-skip 4K timelapses (`>= 2x`, zero GPU decoder VRAM) use 8-clip chunks and 2 GPU workers.
 fn chunk_execution_policy(
     preset: &ExportPreset,
     is_hw_gpu: bool,
+    mostly_fast_skip: bool,
     chunk_count: usize,
 ) -> (usize, usize) {
     let is_4k = preset.width >= 3840 || preset.height >= 2160;
-    let chunk_size = if is_4k {
-        FILTER_COMPLEX_CHUNK_SIZE_4K
-    } else {
+    let chunk_size = if !is_4k {
         FILTER_COMPLEX_CHUNK_SIZE
+    } else if mostly_fast_skip {
+        FILTER_COMPLEX_CHUNK_SIZE_4K_FAST
+    } else {
+        FILTER_COMPLEX_CHUNK_SIZE_4K_HW
     };
-    let worker_count = if !is_4k && is_hw_gpu && chunk_count >= 2 {
+    let can_parallel_gpu = is_hw_gpu && chunk_count >= 2 && (!is_4k || mostly_fast_skip);
+    let worker_count = if can_parallel_gpu {
         GPU_PARALLEL_CHUNK_WORKERS.min(chunk_count)
     } else {
         1
@@ -84,7 +118,7 @@ pub fn probe_media_stream_info(path: &Path) -> Option<MediaStreamInfo> {
             "-v",
             "error",
             "-show_entries",
-            "stream=codec_type,codec_name,width,height,r_frame_rate",
+            "stream=codec_type,codec_name,width,height,r_frame_rate:stream_side_data=rotation",
             "-of",
             "default=noprint_wrappers=0",
         ])
@@ -110,12 +144,14 @@ pub fn parse_ffprobe_stream_info(stdout: &str) -> Option<MediaStreamInfo> {
     let mut width: Option<u32> = None;
     let mut height: Option<u32> = None;
     let mut fps: Option<f64> = None;
+    let mut rotation_deg: i32 = 0;
 
     let flush_stream = |codec_type: &str,
                         codec_name: &str,
                         width: Option<u32>,
                         height: Option<u32>,
                         fps: Option<f64>,
+                        rotation_deg: i32,
                         video_info: &mut Option<(String, u32, u32, f64)>,
                         has_audio: &mut bool| {
         if codec_type == "audio" {
@@ -123,7 +159,9 @@ pub fn parse_ffprobe_stream_info(stdout: &str) -> Option<MediaStreamInfo> {
         } else if codec_type == "video" && video_info.is_none() {
             if let (Some(w), Some(h), Some(rate)) = (width, height, fps) {
                 if w > 0 && h > 0 && rate > 0.0 && !codec_name.is_empty() {
-                    *video_info = Some((codec_name.to_ascii_lowercase(), w, h, rate));
+                    let quarter_turn = rotation_deg.abs() % 180 == 90;
+                    let (disp_w, disp_h) = if quarter_turn { (h, w) } else { (w, h) };
+                    *video_info = Some((codec_name.to_ascii_lowercase(), disp_w, disp_h, rate));
                 }
             }
         }
@@ -137,6 +175,7 @@ pub fn parse_ffprobe_stream_info(stdout: &str) -> Option<MediaStreamInfo> {
             width = None;
             height = None;
             fps = None;
+            rotation_deg = 0;
             continue;
         }
         if line == "[/STREAM]" {
@@ -146,6 +185,7 @@ pub fn parse_ffprobe_stream_info(stdout: &str) -> Option<MediaStreamInfo> {
                 width,
                 height,
                 fps,
+                rotation_deg,
                 &mut video_info,
                 &mut has_audio,
             );
@@ -159,6 +199,11 @@ pub fn parse_ffprobe_stream_info(stdout: &str) -> Option<MediaStreamInfo> {
                 "width" => width = v.parse::<u32>().ok(),
                 "height" => height = v.parse::<u32>().ok(),
                 "r_frame_rate" => fps = parse_frame_rate(v),
+                "rotation" => {
+                    if let Ok(deg) = v.parse::<f64>() {
+                        rotation_deg = deg.round() as i32;
+                    }
+                }
                 _ => {}
             }
         }
@@ -171,6 +216,7 @@ pub fn parse_ffprobe_stream_info(stdout: &str) -> Option<MediaStreamInfo> {
         width,
         height,
         fps,
+        rotation_deg,
         &mut video_info,
         &mut has_audio,
     );
@@ -317,6 +363,7 @@ pub fn build_export_plan_with_audio_flags(
         HardwareEncoder::SoftwareX264,
         HardwareHevcEncoder::SoftwareX265,
         true,
+        0,
     ))
 }
 
@@ -443,6 +490,7 @@ pub fn build_export_plan_with_probes(
         HardwareEncoder::SoftwareX264,
         HardwareHevcEncoder::SoftwareX265,
         true,
+        0,
     ))
 }
 
@@ -456,6 +504,7 @@ fn build_filter_complex_plan(
     hw_encoder: HardwareEncoder,
     hw_hevc_encoder: HardwareHevcEncoder,
     faststart: bool,
+    cpu_threads_cap: usize,
 ) -> ExportPlan {
     let mut args: Vec<String> = vec!["-y".to_owned()];
     let mut filter_parts: Vec<String> = Vec::new();
@@ -496,15 +545,30 @@ fn build_filter_complex_plan(
         let has_audio = clip_has_audio.get(idx).copied().unwrap_or(true);
         let audio_active = has_audio && !clip.muted && clip.volume.value() >= 0.0005;
 
-        // Open source with GPU hardware decoding (-hwaccel auto) and fast input seeking
-        // (-ss / -t BEFORE -i) so long 4h+ videos jump directly to the clip segment.
-        // Skip demuxing/decoding audio entirely when the clip is muted.
+        // For sped-up timelapses (>= 2x), CPU decode with `-skip_frame noref/bidir` skips
+        // 50-75% of 4K frames BEFORE decoding and uses zero GPU decoder VRAM (~3.6x faster
+        // than NVDEC + PCIe download). Normal-speed clips keep `-hwaccel auto`.
         let input_idx = if base_visible || audio_active {
             let i = next_input_idx;
             next_input_idx += 1;
             if base_visible {
-                args.push("-hwaccel".to_owned());
-                args.push("auto".to_owned());
+                if let Some(skip_mode) = fast_skip_decode_mode(speed, clip.source_duration_ms()) {
+                    if cpu_threads_cap > 0 {
+                        args.push("-threads".to_owned());
+                        args.push(cpu_threads_cap.to_string());
+                    }
+                    args.extend([
+                        "-skip_frame".to_owned(),
+                        skip_mode.to_owned(),
+                        "-skip_loop_filter".to_owned(),
+                        "all".to_owned(),
+                        "-flags2".to_owned(),
+                        "fast".to_owned(),
+                    ]);
+                } else {
+                    args.push("-hwaccel".to_owned());
+                    args.push("auto".to_owned());
+                }
             }
             args.push("-ss".to_owned());
             args.push(start_s.clone());
@@ -734,9 +798,14 @@ fn build_filter_complex_plan(
     }
 
     let filter_complex = filter_parts.join(";");
+    let fc_threads = if cpu_threads_cap > 0 {
+        cpu_threads_cap.to_string()
+    } else {
+        "0".to_owned()
+    };
     args.extend([
         "-filter_complex_threads".to_owned(),
-        "0".to_owned(),
+        fc_threads,
         "-filter_complex".to_owned(),
         filter_complex,
         "-map".to_owned(),
@@ -930,7 +999,8 @@ impl FfmpegExporter {
             VideoCodec::H264 => hw_encoder.is_hardware(),
             VideoCodec::Hevc => hw_hevc_encoder.is_hardware(),
         };
-        let (chunk_size, _) = chunk_execution_policy(preset, is_hw_gpu, 1);
+        let mostly_fast_skip = is_mostly_fast_skip_timeline(timeline.base_track.clips());
+        let (chunk_size, _) = chunk_execution_policy(preset, is_hw_gpu, mostly_fast_skip, 1);
 
         // For long timelines with many cuts in FilterComplex mode, render the base track in
         // bounded chunks so FFmpeg never opens dozens of simultaneous decoders or exhausts RAM/VRAM.
@@ -960,6 +1030,7 @@ impl FfmpegExporter {
                 hw_encoder,
                 hw_hevc_encoder,
                 true,
+                0,
             )
         };
 
@@ -1010,9 +1081,20 @@ impl FfmpegExporter {
             VideoCodec::H264 => hw_encoder.is_hardware(),
             VideoCodec::Hevc => hw_hevc_encoder.is_hardware(),
         };
-        let (chunk_size, _) = chunk_execution_policy(preset, is_hw_gpu, 1);
+        let mostly_fast_skip = is_mostly_fast_skip_timeline(clips);
+        let (chunk_size, _) = chunk_execution_policy(preset, is_hw_gpu, mostly_fast_skip, 1);
         let chunk_count = clips.len().div_ceil(chunk_size);
-        let (_, worker_count) = chunk_execution_policy(preset, is_hw_gpu, chunk_count);
+        let (_, worker_count) =
+            chunk_execution_policy(preset, is_hw_gpu, mostly_fast_skip, chunk_count);
+        let per_worker_threads = if worker_count > 1 {
+            std::thread::available_parallelism()
+                .map(std::num::NonZeroUsize::get)
+                .unwrap_or(8)
+                .div_ceil(worker_count)
+                .clamp(2, 6)
+        } else {
+            0
+        };
 
         let chunk_weights: Vec<f64> = (0..chunk_count)
             .map(|idx| {
@@ -1092,6 +1174,7 @@ impl FfmpegExporter {
                         hw_encoder,
                         hw_hevc_encoder,
                         false,
+                        per_worker_threads,
                     );
 
                     let mut chunk_cb = |p: f32| {
@@ -1248,6 +1331,7 @@ impl FfmpegExporter {
                 hw_encoder,
                 hw_hevc_encoder,
                 true,
+                0,
             );
             let mut final_cb = |p: f32| {
                 on_progress((0.75 + p * 0.24).clamp(0.0, 0.99));
@@ -1446,19 +1530,58 @@ mod tests {
     use super::*;
 
     #[test]
-    fn four_k_presets_use_vram_safe_chunks_and_single_gpu_worker() {
+    fn four_k_presets_adapt_chunks_and_workers_for_hw_vs_fast_skip() {
+        // Normal-speed 4K (-hwaccel auto) stays VRAM-safe: 4 clips, 1 worker
         assert_eq!(
-            chunk_execution_policy(&ExportPreset::youtube_4k_60(), true, 6),
-            (FILTER_COMPLEX_CHUNK_SIZE_4K, 1)
+            chunk_execution_policy(&ExportPreset::youtube_4k_60(), true, false, 6),
+            (FILTER_COMPLEX_CHUNK_SIZE_4K_HW, 1)
         );
         assert_eq!(
-            chunk_execution_policy(&ExportPreset::vertical_4k_60(), true, 6),
-            (FILTER_COMPLEX_CHUNK_SIZE_4K, 1)
+            chunk_execution_policy(&ExportPreset::vertical_4k_60(), true, false, 6),
+            (FILTER_COMPLEX_CHUNK_SIZE_4K_HW, 1)
         );
+        // Fast-skip 4K timelapse (zero GPU decoder VRAM) unlocks 8 clips, 2 GPU workers
         assert_eq!(
-            chunk_execution_policy(&ExportPreset::youtube_1080p_60(), true, 6),
+            chunk_execution_policy(&ExportPreset::vertical_4k_60(), true, true, 6),
+            (
+                FILTER_COMPLEX_CHUNK_SIZE_4K_FAST,
+                GPU_PARALLEL_CHUNK_WORKERS
+            )
+        );
+        // 1080p stays 10 clips, 2 GPU workers
+        assert_eq!(
+            chunk_execution_policy(&ExportPreset::youtube_1080p_60(), true, false, 6),
             (FILTER_COMPLEX_CHUNK_SIZE, GPU_PARALLEL_CHUNK_WORKERS)
         );
+    }
+
+    #[test]
+    fn fast_skip_decode_mode_respects_speed_and_minimum_duration() {
+        assert_eq!(fast_skip_decode_mode(16.0, 10_000), Some("noref"));
+        assert_eq!(fast_skip_decode_mode(4.0, 2_500), Some("noref"));
+        assert_eq!(fast_skip_decode_mode(4.0, 1_000), None);
+        assert_eq!(fast_skip_decode_mode(2.0, 2_000), Some("bidir"));
+        assert_eq!(fast_skip_decode_mode(1.0, 60_000), None);
+    }
+
+    #[test]
+    fn parse_ffprobe_swaps_dimensions_for_rotated_portrait_video() {
+        let sample = "\
+[STREAM]
+codec_name=h264
+codec_type=video
+width=3840
+height=2160
+r_frame_rate=60/1
+[SIDE_DATA]
+rotation=-90
+[/SIDE_DATA]
+[/STREAM]
+";
+        let info = parse_ffprobe_stream_info(sample).expect("parsed video stream");
+        assert_eq!(info.width, 2160);
+        assert_eq!(info.height, 3840);
+        assert!((info.fps - 60.0).abs() < 0.01);
     }
 
     #[test]
