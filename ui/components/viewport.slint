@@ -562,6 +562,8 @@ export component Viewport inherits Rectangle {
                 width: self.fitted-w;
                 height: self.fitted-h;
                 background: Theme.canvas;
+                border-width: Theme.border-width;
+                border-color: Theme.border-strong;
                 clip: true;
 
                 animate width, height {

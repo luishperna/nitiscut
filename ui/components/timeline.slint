@@ -2407,7 +2407,7 @@ export component MagneticTimeline inherits Rectangle {
             // Attached Quick-Split Button mounted on the playhead just below the ruler (RF05)
             if (root.base-clips.length > 0 && !root.base-track-locked) || root.has-selected-audio || root.has-selected-overlay : Rectangle {
                 x: Math.clamp(playhead-overlay.needle-x - 12px, 12px, Math.max(12px, parent.width - 24px));
-                y: playhead-overlay.pill-expanded ? 19px : 15px;
+                y: playhead-overlay.pill-expanded ? 24px : 22px;
                 width: 24px;
                 height: 22px;
                 border-radius: Theme.radius-sm;
