@@ -10,72 +10,158 @@ use nitiscut_domain::{
 };
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
-const FILTER_COMPLEX_CHUNK_SIZE: usize = 10;
-/// Smaller chunk size for normal-speed 4K exports (`-hwaccel auto`) so FFmpeg never opens
-/// 10+ simultaneous 4K GPU decoders and overflows VRAM into slow shared system memory.
-const FILTER_COMPLEX_CHUNK_SIZE_4K_HW: usize = 4;
-/// Chunk size for high-speed 4K timelapse exports using CPU `-skip_frame` decode
-/// (zero GPU decoder VRAM, halves FFmpeg process startups across 100+ cuts).
-const FILTER_COMPLEX_CHUNK_SIZE_4K_FAST: usize = 8;
-const GPU_PARALLEL_CHUNK_WORKERS: usize = 2;
+const GPU_MAX_PARALLEL_WORKERS: usize = 3;
+/// Max concurrent `ffprobe` calls when inspecting unique source files at export start.
+const MAX_PARALLEL_PROBES: usize = 4;
+/// Fixed per-chunk FFmpeg + GPU encoder startup cost expressed in equivalent raw video ms (~1.8s).
+/// Adding this to each chunk's weight prevents short chunks from looking "slower" than long chunks
+/// and keeps the export ETA steady from start to finish.
+const CHUNK_STARTUP_OVERHEAD_WEIGHT_MS: u64 = 10_000;
+
+type ProbeCacheKey = (PathBuf, u64, u64);
+static GLOBAL_PROBE_CACHE: OnceLock<Mutex<HashMap<ProbeCacheKey, MediaStreamInfo>>> =
+    OnceLock::new();
+
+fn probe_cache_key(path: &Path) -> Option<ProbeCacheKey> {
+    let meta = std::fs::metadata(path).ok()?;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    Some((path.to_path_buf(), meta.len(), mtime))
+}
+
+/// Queries currently available physical RAM in MiB so export concurrency scales dynamically
+/// to the machine's live free memory.
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+fn available_system_ram_mb() -> u64 {
+    #[repr(C)]
+    struct MemoryStatusEx {
+        dw_length: u32,
+        dw_memory_load: u32,
+        ull_total_phys: u64,
+        ull_avail_phys: u64,
+        ull_total_page_file: u64,
+        ull_avail_page_file: u64,
+        ull_total_virtual: u64,
+        ull_avail_virtual: u64,
+        ull_avail_extended_virtual: u64,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+    }
+
+    let mut status = MemoryStatusEx {
+        dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+        dw_memory_load: 0,
+        ull_total_phys: 0,
+        ull_avail_phys: 0,
+        ull_total_page_file: 0,
+        ull_avail_page_file: 0,
+        ull_total_virtual: 0,
+        ull_avail_virtual: 0,
+        ull_avail_extended_virtual: 0,
+    };
+
+    // SAFETY: `status.dw_length` is initialized to `size_of::<MemoryStatusEx>()` per Win32 spec.
+    if unsafe { GlobalMemoryStatusEx(&raw mut status) } != 0 {
+        status.ull_avail_phys / (1024 * 1024)
+    } else {
+        8_192
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn available_system_ram_mb() -> u64 {
+    8_192
+}
+
+fn host_cpu_cores() -> usize {
+    std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(8)
+}
+
+/// Returns the VBR bitrate ceiling (`maxrate` in Mbps) for the chosen export preset.
+///
+/// Matches YouTube / Reels / TikTok & local 4K playback clarity (e.g. 55 Mbps for 4K60 H.264)
+/// while preventing fast 12x–16x timelapses from spiking above 120+ Mbps and bloating files.
+#[must_use]
+pub fn export_maxrate_mbps(preset: &ExportPreset) -> u32 {
+    let is_4k = preset.width >= 3840 || preset.height >= 2160;
+    let is_high_fps = preset.fps >= 50;
+    let is_hevc = preset.video_codec == VideoCodec::Hevc;
+
+    match (is_4k, is_high_fps, is_hevc) {
+        (true, true, false) => 55,
+        (true, false, false) => 40,
+        (true, true, true) => 40,
+        (true, false, true) => 30,
+        (false, true, false) => 20,
+        (false, false, false) => 14,
+        (false, true, true) => 14,
+        (false, false, true) => 10,
+    }
+}
 
 /// Returns the software `-skip_frame` mode for sped-up clips, or `None` to keep `-hwaccel auto`.
 ///
 /// High-speed timelapses (`>= 4x`) discard 75-94% of frames after `setpts+fps`, so decoding
-/// 100% of 4K frames via NVDEC + PCIe download is ~3.6x slower than CPU decode with
+/// 100% of 4K frames via NVDEC + PCIe download is ~2.5-3.6x slower than CPU decode with
 /// `-skip_frame noref -skip_loop_filter all -flags2 fast` (which also uses zero GPU decoder VRAM).
-fn fast_skip_decode_mode(speed: f32, source_duration_ms: u64) -> Option<&'static str> {
-    if speed >= 4.0 && source_duration_ms >= 2_500 {
+fn fast_skip_decode_mode(speed: f32, raw_duration_ms: u64) -> Option<&'static str> {
+    if speed >= 4.0 && raw_duration_ms >= 2_500 {
         Some("noref")
-    } else if speed >= 2.0 && source_duration_ms >= 1_500 {
+    } else if speed >= 2.0 && raw_duration_ms >= 1_500 {
         Some("bidir")
     } else {
         None
     }
 }
 
-/// Returns true when at least 75% of clips use fast CPU `-skip_frame` decode (zero GPU decoder VRAM).
-fn is_mostly_fast_skip_timeline(clips: &[VideoClip]) -> bool {
-    if clips.is_empty() {
-        return false;
-    }
-    let hw_decoded = clips
-        .iter()
-        .filter(|c| fast_skip_decode_mode(c.speed.value(), c.source_duration_ms()).is_none())
-        .count();
-    hw_decoded.saturating_mul(4) <= clips.len()
-}
-
-/// Returns the safe `filter_complex` chunk size and parallel worker count for a preset.
+/// Dynamically computes the RAM- and CPU-aware `filter_complex` execution policy:
+/// `(chunk_size, worker_count, decode_threads_per_input, filter_complex_threads)`.
 ///
-/// - Normal-speed 4K (`-hwaccel auto`) uses 4-clip chunks and 1 worker to stay within 4-8 GB VRAM.
-/// - Fast-skip 4K timelapses (`>= 2x`, zero GPU decoder VRAM) use 8-clip chunks and 2 GPU workers.
-fn chunk_execution_policy(
+/// Scales up to 3 parallel GPU chunks on high-headroom machines (e.g. 12+ cores, 12+ GB free RAM)
+/// and gracefully drops down to 1 low-RAM worker when free memory is tight (< 6 GB free).
+fn dynamic_chunk_execution_policy(
     preset: &ExportPreset,
     is_hw_gpu: bool,
-    mostly_fast_skip: bool,
     chunk_count: usize,
-) -> (usize, usize) {
+    avail_ram_mb: u64,
+    cpu_cores: usize,
+) -> (usize, usize, usize, usize) {
     let is_4k = preset.width >= 3840 || preset.height >= 2160;
-    let chunk_size = if !is_4k {
-        FILTER_COMPLEX_CHUNK_SIZE
-    } else if mostly_fast_skip {
-        FILTER_COMPLEX_CHUNK_SIZE_4K_FAST
+    if is_4k {
+        if is_hw_gpu && avail_ram_mb >= 12_000 && cpu_cores >= 12 {
+            let workers = GPU_MAX_PARALLEL_WORKERS.min(chunk_count).max(1);
+            (6, workers, 3, 2)
+        } else if is_hw_gpu && avail_ram_mb >= 6_000 && cpu_cores >= 8 {
+            let workers = 2.min(chunk_count).max(1);
+            (4, workers, 3, 2)
+        } else {
+            (2, 1, 3, 2)
+        }
+    } else if is_hw_gpu && avail_ram_mb >= 8_000 && cpu_cores >= 8 {
+        let workers = GPU_MAX_PARALLEL_WORKERS.min(chunk_count).max(1);
+        (8, workers, 2, 2)
+    } else if is_hw_gpu && avail_ram_mb >= 4_000 {
+        let workers = 2.min(chunk_count).max(1);
+        (6, workers, 2, 2)
     } else {
-        FILTER_COMPLEX_CHUNK_SIZE_4K_HW
-    };
-    let can_parallel_gpu = is_hw_gpu && chunk_count >= 2 && (!is_4k || mostly_fast_skip);
-    let worker_count = if can_parallel_gpu {
-        GPU_PARALLEL_CHUNK_WORKERS.min(chunk_count)
-    } else {
-        1
-    };
-    (chunk_size, worker_count)
+        (4, 1, 3, 2)
+    }
 }
 
 /// Computes source-duration-weighted progress across chunks (`0.0..=1.0`).
@@ -107,16 +193,31 @@ pub struct MediaStreamInfo {
     pub has_audio: bool,
 }
 
-/// Probes video stream geometry/codec/FPS and audio presence in a single `ffprobe` call.
+/// Probes video stream geometry/codec/FPS and audio presence in a single fast `ffprobe` call
+/// (with bounded probesize and process-wide caching keyed by file path, size, and mtime).
 #[must_use]
 pub fn probe_media_stream_info(path: &Path) -> Option<MediaStreamInfo> {
     if !path.is_file() {
         return None;
     }
+    let cache = GLOBAL_PROBE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let cache_key = probe_cache_key(path);
+    if let Some(ref key) = cache_key {
+        if let Ok(guard) = cache.lock() {
+            if let Some(hit) = guard.get(key) {
+                return Some(hit.clone());
+            }
+        }
+    }
+
     let output = ffprobe_command()
         .args([
             "-v",
             "error",
+            "-probesize",
+            "500000",
+            "-analyzeduration",
+            "500000",
             "-show_entries",
             "stream=codec_type,codec_name,width,height,r_frame_rate:stream_side_data=rotation",
             "-of",
@@ -130,7 +231,13 @@ pub fn probe_media_stream_info(path: &Path) -> Option<MediaStreamInfo> {
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    parse_ffprobe_stream_info(&stdout)
+    let parsed = parse_ffprobe_stream_info(&stdout)?;
+    if let Some(key) = cache_key {
+        if let Ok(mut guard) = cache.lock() {
+            guard.insert(key, parsed.clone());
+        }
+    }
+    Some(parsed)
 }
 
 /// Parses `ffprobe -show_entries stream=codec_type,codec_name,width,height,r_frame_rate -of default=noprint_wrappers=0` output.
@@ -364,6 +471,7 @@ pub fn build_export_plan_with_audio_flags(
         HardwareHevcEncoder::SoftwareX265,
         true,
         0,
+        0,
     ))
 }
 
@@ -491,6 +599,7 @@ pub fn build_export_plan_with_probes(
         HardwareHevcEncoder::SoftwareX265,
         true,
         0,
+        0,
     ))
 }
 
@@ -504,7 +613,8 @@ fn build_filter_complex_plan(
     hw_encoder: HardwareEncoder,
     hw_hevc_encoder: HardwareHevcEncoder,
     faststart: bool,
-    cpu_threads_cap: usize,
+    decode_threads_cap: usize,
+    filter_threads_cap: usize,
 ) -> ExportPlan {
     let mut args: Vec<String> = vec!["-y".to_owned()];
     let mut filter_parts: Vec<String> = Vec::new();
@@ -528,7 +638,8 @@ fn build_filter_complex_plan(
             format!("a{idx}")
         };
         let start_s = format_seconds(clip.in_ms());
-        let source_dur_s = format_seconds(clip.source_duration_ms().max(40));
+        let clip_raw_ms = clip.raw_duration_ms().max(40);
+        let source_dur_s = format_seconds(clip_raw_ms);
         let eff_dur_s = format_seconds(clip.effective_duration_ms().max(40));
         let speed = clip.speed.value();
         let zoom = clip.crop.zoom();
@@ -552,10 +663,10 @@ fn build_filter_complex_plan(
             let i = next_input_idx;
             next_input_idx += 1;
             if base_visible {
-                if let Some(skip_mode) = fast_skip_decode_mode(speed, clip.source_duration_ms()) {
-                    if cpu_threads_cap > 0 {
+                if let Some(skip_mode) = fast_skip_decode_mode(speed, clip_raw_ms) {
+                    if decode_threads_cap > 0 {
                         args.push("-threads".to_owned());
-                        args.push(cpu_threads_cap.to_string());
+                        args.push(decode_threads_cap.to_string());
                     }
                     args.extend([
                         "-skip_frame".to_owned(),
@@ -566,6 +677,10 @@ fn build_filter_complex_plan(
                         "fast".to_owned(),
                     ]);
                 } else {
+                    if decode_threads_cap > 0 {
+                        args.push("-threads".to_owned());
+                        args.push(decode_threads_cap.to_string());
+                    }
                     args.push("-hwaccel".to_owned());
                     args.push("auto".to_owned());
                 }
@@ -798,8 +913,8 @@ fn build_filter_complex_plan(
     }
 
     let filter_complex = filter_parts.join(";");
-    let fc_threads = if cpu_threads_cap > 0 {
-        cpu_threads_cap.to_string()
+    let fc_threads = if filter_threads_cap > 0 {
+        filter_threads_cap.to_string()
     } else {
         "0".to_owned()
     };
@@ -837,7 +952,13 @@ fn build_filter_complex_plan(
         }
     }
 
+    let maxrate_mbps = export_maxrate_mbps(preset);
+    let bufsize_mbps = maxrate_mbps.saturating_mul(2);
     args.extend([
+        "-maxrate".to_owned(),
+        format!("{maxrate_mbps}M"),
+        "-bufsize".to_owned(),
+        format!("{bufsize_mbps}M"),
         "-pix_fmt".to_owned(),
         "yuv420p".to_owned(),
         "-c:a".to_owned(),
@@ -963,17 +1084,98 @@ impl FfmpegExporter {
             return Err(DomainError::EmptyTimeline);
         }
 
-        // Probe each unique source file once instead of N times across many cuts.
-        let mut probe_cache: HashMap<PathBuf, Option<MediaStreamInfo>> = HashMap::new();
-        for clip in timeline.base_track.clips() {
-            probe_cache
-                .entry(clip.source_path.clone())
-                .or_insert_with(|| probe_media_stream_info(&clip.source_path));
+        let export_started = Instant::now();
+        let clips = timeline.base_track.clips();
+        let total_raw_ms: u64 = clips.iter().map(VideoClip::raw_duration_ms).sum();
+        let total_output_ms = timeline.total_duration_ms();
+        tracing::info!(
+            total_clips = clips.len(),
+            total_raw_ms,
+            total_output_ms,
+            preset = preset.name,
+            width = preset.width,
+            height = preset.height,
+            fps = preset.fps,
+            codec = ?preset.video_codec,
+            output = %output_path.display(),
+            "export_with_progress started"
+        );
+
+        // Probe each unique source file once in parallel (up to 4 threads, cancel-aware, cached).
+        let probe_started = Instant::now();
+        let mut unique_paths: Vec<PathBuf> = Vec::new();
+        for clip in clips {
+            if !unique_paths.contains(&clip.source_path) {
+                unique_paths.push(clip.source_path.clone());
+            }
+        }
+        let probe_map: Mutex<HashMap<PathBuf, Option<MediaStreamInfo>>> =
+            Mutex::new(HashMap::with_capacity(unique_paths.len()));
+        let next_probe_idx = std::sync::atomic::AtomicUsize::new(0);
+        let probe_workers = MAX_PARALLEL_PROBES.min(unique_paths.len()).max(1);
+        std::thread::scope(|scope| {
+            for _ in 0..probe_workers {
+                let paths_ref = &unique_paths;
+                let idx_ref = &next_probe_idx;
+                let map_ref = &probe_map;
+                scope.spawn(move || loop {
+                    if cancel.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let i = idx_ref.fetch_add(1, Ordering::Relaxed);
+                    let Some(path) = paths_ref.get(i) else {
+                        break;
+                    };
+                    let info = probe_media_stream_info(path);
+                    if let Ok(mut guard) = map_ref.lock() {
+                        guard.insert(path.clone(), info);
+                    }
+                });
+            }
+        });
+        if cancel.load(Ordering::Acquire) {
+            return Err(DomainError::PortFailure(
+                "Exportação cancelada pelo usuário.".to_owned(),
+            ));
+        }
+        let probe_cache = probe_map.into_inner().unwrap_or_else(|e| e.into_inner());
+        let probe_ms = probe_started.elapsed().as_millis();
+        tracing::info!(
+            unique_sources = probe_cache.len(),
+            probe_workers,
+            probe_elapsed_ms = probe_ms,
+            "finished probing unique source files"
+        );
+        for (idx, (path, info)) in probe_cache.iter().take(12).enumerate() {
+            let file_name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("<unknown>");
+            let file_size_mb = std::fs::metadata(path)
+                .map(|m| m.len() as f64 / (1024.0 * 1024.0))
+                .unwrap_or(0.0);
+            match info {
+                Some(meta) => tracing::info!(
+                    source_idx = idx,
+                    file = file_name,
+                    size_mb = format_args!("{file_size_mb:.1}"),
+                    width = meta.width,
+                    height = meta.height,
+                    fps = format_args!("{:.2}", meta.fps),
+                    codec = %meta.codec_name,
+                    has_audio = meta.has_audio,
+                    "probed source stream"
+                ),
+                None => tracing::warn!(
+                    source_idx = idx,
+                    file = file_name,
+                    size_mb = format_args!("{file_size_mb:.1}"),
+                    "ffprobe returned no stream info for source"
+                ),
+            }
         }
 
-        let clip_has_audio: Vec<bool> = timeline
-            .base_track
-            .clips()
+        let clip_has_audio: Vec<bool> = clips
             .iter()
             .map(|c| {
                 probe_cache
@@ -984,8 +1186,8 @@ impl FfmpegExporter {
             .collect();
 
         let wants_stream_copy = timeline.can_export_with_stream_copy(preset);
-        let safe_stream_copy = wants_stream_copy
-            && can_safely_stream_copy(timeline.base_track.clips(), preset, &probe_cache);
+        let safe_stream_copy =
+            wants_stream_copy && can_safely_stream_copy(clips, preset, &probe_cache);
 
         if wants_stream_copy && !safe_stream_copy {
             tracing::info!(
@@ -999,13 +1201,28 @@ impl FfmpegExporter {
             VideoCodec::H264 => hw_encoder.is_hardware(),
             VideoCodec::Hevc => hw_hevc_encoder.is_hardware(),
         };
-        let mostly_fast_skip = is_mostly_fast_skip_timeline(timeline.base_track.clips());
-        let (chunk_size, _) = chunk_execution_policy(preset, is_hw_gpu, mostly_fast_skip, 1);
+        let avail_ram_mb = available_system_ram_mb();
+        let cpu_cores = host_cpu_cores();
+        let (chunk_size, _, dec_threads, fc_threads) =
+            dynamic_chunk_execution_policy(preset, is_hw_gpu, 1, avail_ram_mb, cpu_cores);
+
+        tracing::info!(
+            safe_stream_copy,
+            ?hw_encoder,
+            ?hw_hevc_encoder,
+            avail_ram_mb,
+            cpu_cores,
+            chunk_size,
+            dec_threads,
+            fc_threads,
+            maxrate_mbps = export_maxrate_mbps(preset),
+            "resolved export execution strategy"
+        );
 
         // For long timelines with many cuts in FilterComplex mode, render the base track in
         // bounded chunks so FFmpeg never opens dozens of simultaneous decoders or exhausts RAM/VRAM.
         if !safe_stream_copy && timeline.base_track.len() > chunk_size {
-            return self.export_chunked_filter_complex(
+            let report = self.export_chunked_filter_complex(
                 timeline,
                 preset,
                 output_path,
@@ -1015,7 +1232,13 @@ impl FfmpegExporter {
                 hw_hevc_encoder,
                 cancel,
                 on_progress,
+            )?;
+            tracing::info!(
+                total_elapsed_ms = export_started.elapsed().as_millis(),
+                output = %report.output_path.display(),
+                "chunked export completed successfully"
             );
+            return Ok(report);
         }
 
         let plan = if safe_stream_copy {
@@ -1030,7 +1253,8 @@ impl FfmpegExporter {
                 hw_encoder,
                 hw_hevc_encoder,
                 true,
-                0,
+                dec_threads,
+                fc_threads,
             )
         };
 
@@ -1081,30 +1305,38 @@ impl FfmpegExporter {
             VideoCodec::H264 => hw_encoder.is_hardware(),
             VideoCodec::Hevc => hw_hevc_encoder.is_hardware(),
         };
-        let mostly_fast_skip = is_mostly_fast_skip_timeline(clips);
-        let (chunk_size, _) = chunk_execution_policy(preset, is_hw_gpu, mostly_fast_skip, 1);
+        let avail_ram_mb = available_system_ram_mb();
+        let cpu_cores = host_cpu_cores();
+        let (chunk_size, _, _, _) =
+            dynamic_chunk_execution_policy(preset, is_hw_gpu, 1, avail_ram_mb, cpu_cores);
         let chunk_count = clips.len().div_ceil(chunk_size);
-        let (_, worker_count) =
-            chunk_execution_policy(preset, is_hw_gpu, mostly_fast_skip, chunk_count);
-        let per_worker_threads = if worker_count > 1 {
-            std::thread::available_parallelism()
-                .map(std::num::NonZeroUsize::get)
-                .unwrap_or(8)
-                .div_ceil(worker_count)
-                .clamp(2, 6)
-        } else {
-            0
-        };
+        let (_, worker_count, dec_threads, fc_threads) =
+            dynamic_chunk_execution_policy(preset, is_hw_gpu, chunk_count, avail_ram_mb, cpu_cores);
+
+        tracing::info!(
+            total_clips = clips.len(),
+            avail_ram_mb,
+            cpu_cores,
+            chunk_size,
+            chunk_count,
+            worker_count,
+            dec_threads,
+            fc_threads,
+            maxrate_mbps = export_maxrate_mbps(preset),
+            has_visible_overlays,
+            has_ext_audio,
+            "starting chunked filter_complex export"
+        );
 
         let chunk_weights: Vec<f64> = (0..chunk_count)
             .map(|idx| {
                 let start_i = idx * chunk_size;
                 let end_i = (start_i + chunk_size).min(clips.len());
-                clips[start_i..end_i]
+                let raw_ms = clips[start_i..end_i]
                     .iter()
-                    .map(VideoClip::source_duration_ms)
-                    .sum::<u64>()
-                    .max(1) as f64
+                    .map(VideoClip::raw_duration_ms)
+                    .sum::<u64>();
+                raw_ms.saturating_add(CHUNK_STARTUP_OVERHEAD_WEIGHT_MS) as f64
             })
             .collect();
 
@@ -1164,6 +1396,22 @@ impl FfmpegExporter {
                         sub_tl.base_track.append_clip(c.clone());
                     }
 
+                    let chunk_started = Instant::now();
+                    let chunk_raw_ms: u64 = clip_chunk.iter().map(VideoClip::raw_duration_ms).sum();
+                    let chunk_speeds: Vec<String> = clip_chunk
+                        .iter()
+                        .map(|c| format!("{:.1}x({}ms)", c.speed.value(), c.raw_duration_ms()))
+                        .collect();
+                    tracing::info!(
+                        chunk_idx,
+                        chunk_count,
+                        clip_range = %format!("{start_i}..{end_i}"),
+                        chunk_raw_ms,
+                        chunk_out_ms = sub_tl.total_duration_ms(),
+                        clips = %chunk_speeds.join(", "),
+                        "starting export chunk"
+                    );
+
                     let chunk_path = &paths_ref[chunk_idx];
                     let chunk_plan = build_filter_complex_plan(
                         &sub_tl,
@@ -1174,8 +1422,17 @@ impl FfmpegExporter {
                         hw_encoder,
                         hw_hevc_encoder,
                         false,
-                        per_worker_threads,
+                        dec_threads,
+                        fc_threads,
                     );
+
+                    if chunk_idx == 0 {
+                        tracing::info!(
+                            chunk_idx,
+                            args = ?chunk_plan.args,
+                            "chunk 0 ffmpeg plan"
+                        );
+                    }
 
                     let mut chunk_cb = |p: f32| {
                         if cancel.load(Ordering::Acquire) {
@@ -1191,6 +1448,13 @@ impl FfmpegExporter {
                         local_cancel,
                         &mut chunk_cb,
                     ) {
+                        tracing::error!(
+                            chunk_idx,
+                            chunk_count,
+                            elapsed_ms = chunk_started.elapsed().as_millis(),
+                            error = %err,
+                            "export chunk failed"
+                        );
                         if let Ok(mut guard) = err_ref.lock() {
                             if guard.is_none() {
                                 *guard = Some(err);
@@ -1199,6 +1463,14 @@ impl FfmpegExporter {
                         local_cancel.store(true, Ordering::Release);
                         break;
                     }
+                    let out_bytes = std::fs::metadata(chunk_path).map(|m| m.len()).unwrap_or(0);
+                    tracing::info!(
+                        chunk_idx,
+                        chunk_count,
+                        elapsed_ms = chunk_started.elapsed().as_millis(),
+                        out_bytes,
+                        "export chunk completed"
+                    );
                     let _ = tx.send((chunk_idx, 1.0));
                 });
             }
@@ -1243,6 +1515,8 @@ impl FfmpegExporter {
         }
         let mut concat_args = vec![
             "-y".to_owned(),
+            "-fflags".to_owned(),
+            "+genpts".to_owned(),
             "-f".to_owned(),
             "concat".to_owned(),
             "-safe".to_owned(),
@@ -1331,7 +1605,8 @@ impl FfmpegExporter {
                 hw_encoder,
                 hw_hevc_encoder,
                 true,
-                0,
+                dec_threads,
+                fc_threads,
             );
             let mut final_cb = |p: f32| {
                 on_progress((0.75 + p * 0.24).clamp(0.0, 0.99));
@@ -1410,19 +1685,14 @@ impl FfmpegExporter {
 
         let mut exec_args = vec![
             "-v".to_owned(),
-            "error".to_owned(),
+            "warning".to_owned(),
             "-progress".to_owned(),
             "pipe:1".to_owned(),
             "-nostats".to_owned(),
         ];
         exec_args.extend(plan.args);
 
-        tracing::info!(
-            strategy = ?plan.strategy,
-            output = %output_path.display(),
-            "running ffmpeg export with progress"
-        );
-
+        let run_started = Instant::now();
         let mut child = background_command(&self.ffmpeg_binary)
             .args(&exec_args)
             .stdout(Stdio::piped())
@@ -1438,16 +1708,71 @@ impl FfmpegExporter {
                 DomainError::PortFailure(format!("failed to spawn ffmpeg: {err}"))
             })?;
 
-        let stderr_handle = child.stderr.take().map(|mut err_pipe| {
+        let pid = child.id();
+        tracing::info!(
+            pid,
+            strategy = ?plan.strategy,
+            expected_ms = total_duration_ms,
+            output = %output_path.display(),
+            "spawned ffmpeg export process"
+        );
+
+        let stderr_handle = child.stderr.take().map(|err_pipe| {
             std::thread::spawn(move || {
-                let mut buf = String::new();
-                let _ = err_pipe.read_to_string(&mut buf);
-                buf
+                let reader = BufReader::new(err_pipe);
+                let mut collected = String::new();
+                let mut logged_lines = 0usize;
+                for line in reader.lines().map_while(Result::ok) {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() {
+                        if logged_lines < 40 {
+                            tracing::warn!(pid, ffmpeg_stderr = %trimmed, "ffmpeg stderr");
+                            logged_lines += 1;
+                        }
+                        collected.push_str(trimmed);
+                        collected.push('\n');
+                    }
+                }
+                collected
             })
         });
 
+        let last_out_us = Arc::new(AtomicI64::new(-1));
+        let done_flag = Arc::new(AtomicBool::new(false));
+        let watchdog = {
+            let last_us = Arc::clone(&last_out_us);
+            let done = Arc::clone(&done_flag);
+            let out_name = output_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("export")
+                .to_owned();
+            std::thread::spawn(move || {
+                let mut ticks = 0u64;
+                while !done.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(500));
+                    if done.load(Ordering::Acquire) {
+                        break;
+                    }
+                    ticks += 1;
+                    if ticks.is_multiple_of(10) {
+                        let us = last_us.load(Ordering::Acquire);
+                        tracing::info!(
+                            pid,
+                            file = %out_name,
+                            elapsed_s = run_started.elapsed().as_secs(),
+                            last_out_time_us = us,
+                            expected_ms = total_duration_ms,
+                            "ffmpeg export heartbeat"
+                        );
+                    }
+                }
+            })
+        };
+
         let total_us = (total_duration_ms.max(1) as f64) * 1_000.0;
         let mut was_cancelled = false;
+        let mut logged_first_progress = false;
 
         if let Some(stdout) = child.stdout.take() {
             let reader = BufReader::new(stdout);
@@ -1460,6 +1785,16 @@ impl FfmpegExporter {
                 if let Some(raw) = line.strip_prefix("out_time_us=") {
                     if let Ok(us) = raw.trim().parse::<i64>() {
                         if us >= 0 {
+                            last_out_us.store(us, Ordering::Release);
+                            if !logged_first_progress {
+                                logged_first_progress = true;
+                                tracing::info!(
+                                    pid,
+                                    first_progress_ms = run_started.elapsed().as_millis(),
+                                    out_time_us = us,
+                                    "received first ffmpeg progress frame"
+                                );
+                            }
                             let frac = ((us as f64) / total_us).clamp(0.0, 0.99) as f32;
                             on_progress(frac);
                         }
@@ -1474,9 +1809,20 @@ impl FfmpegExporter {
             .wait()
             .map_err(|err| DomainError::PortFailure(format!("failed waiting for ffmpeg: {err}")))?;
 
+        done_flag.store(true, Ordering::Release);
+        let _ = watchdog.join();
+
         let stderr_text = stderr_handle
             .and_then(|h| h.join().ok())
             .unwrap_or_default();
+
+        tracing::info!(
+            pid,
+            exit_status = %status,
+            elapsed_ms = run_started.elapsed().as_millis(),
+            last_out_time_us = last_out_us.load(Ordering::Acquire),
+            "ffmpeg export process exited"
+        );
 
         if let Some(path) = temp_manifest {
             let _ = std::fs::remove_file(path);
@@ -1530,29 +1876,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn four_k_presets_adapt_chunks_and_workers_for_hw_vs_fast_skip() {
-        // Normal-speed 4K (-hwaccel auto) stays VRAM-safe: 4 clips, 1 worker
+    fn dynamic_policy_scales_with_free_ram_and_cpu_cores() {
+        let preset_4k = ExportPreset::vertical_4k_60();
+        let preset_1080 = ExportPreset::youtube_1080p_60();
+
+        // High-headroom PC (e.g. 16 cores, 25 GB free RAM, RTX GPU) -> 3 parallel 4K workers
         assert_eq!(
-            chunk_execution_policy(&ExportPreset::youtube_4k_60(), true, false, 6),
-            (FILTER_COMPLEX_CHUNK_SIZE_4K_HW, 1)
+            dynamic_chunk_execution_policy(&preset_4k, true, 30, 25_000, 16),
+            (6, 3, 3, 2)
         );
+        // Medium-headroom PC (8 cores, 8 GB free RAM, GPU) -> 2 parallel 4K workers
         assert_eq!(
-            chunk_execution_policy(&ExportPreset::vertical_4k_60(), true, false, 6),
-            (FILTER_COMPLEX_CHUNK_SIZE_4K_HW, 1)
+            dynamic_chunk_execution_policy(&preset_4k, true, 30, 8_000, 8),
+            (4, 2, 3, 2)
         );
-        // Fast-skip 4K timelapse (zero GPU decoder VRAM) unlocks 8 clips, 2 GPU workers
+        // Tight free RAM (< 6 GB free) -> safe single low-RAM worker
         assert_eq!(
-            chunk_execution_policy(&ExportPreset::vertical_4k_60(), true, true, 6),
-            (
-                FILTER_COMPLEX_CHUNK_SIZE_4K_FAST,
-                GPU_PARALLEL_CHUNK_WORKERS
-            )
+            dynamic_chunk_execution_policy(&preset_4k, true, 30, 4_000, 16),
+            (2, 1, 3, 2)
         );
-        // 1080p stays 10 clips, 2 GPU workers
+        // 1080p on high-headroom PC -> 3 parallel workers
         assert_eq!(
-            chunk_execution_policy(&ExportPreset::youtube_1080p_60(), true, false, 6),
-            (FILTER_COMPLEX_CHUNK_SIZE, GPU_PARALLEL_CHUNK_WORKERS)
+            dynamic_chunk_execution_policy(&preset_1080, true, 12, 16_000, 12),
+            (8, 3, 2, 2)
         );
+    }
+
+    #[test]
+    fn export_maxrate_caps_4k_and_1080p_sensibly() {
+        assert_eq!(export_maxrate_mbps(&ExportPreset::vertical_4k_60()), 55);
+        assert_eq!(export_maxrate_mbps(&ExportPreset::youtube_4k_60()), 55);
+        assert_eq!(export_maxrate_mbps(&ExportPreset::youtube_1080p_60()), 20);
+        assert_eq!(export_maxrate_mbps(&ExportPreset::youtube_1080p_30()), 14);
     }
 
     #[test]

@@ -589,3 +589,34 @@ fn audio_only_second_pass_stream_copies_video_without_reencoding() {
     assert!(fc.contains("adelay=1000|1000"));
     assert!(fc.contains("amix=inputs=2"));
 }
+
+#[test]
+fn trimmed_clip_uses_raw_clip_duration_not_entire_source_file_duration() {
+    let mut timeline = Timeline::new();
+    // 10-second trimmed cut [600s..610s] inside a 1-hour (3600s) source file
+    let mut trimmed = VideoClip::new_trimmed(
+        PathBuf::from("huge_one_hour.mp4"),
+        600_000,
+        610_000,
+        3_600_000,
+    )
+    .unwrap();
+    trimmed.speed = PlaybackSpeed::new(16.0).unwrap();
+    trimmed.muted = true;
+    timeline.base_track.append_clip(trimmed);
+
+    let plan = build_export_plan(
+        &timeline,
+        &ExportPreset::vertical_4k_60(),
+        Path::new("trimmed_out.mp4"),
+    )
+    .unwrap();
+
+    assert_eq!(plan.strategy, ExportStrategy::FilterComplex);
+    let t_idx = plan.args.iter().position(|a| a == "-t").expect("-t flag");
+    assert_eq!(
+        plan.args[t_idx + 1],
+        "10.000",
+        "-t must equal trimmed raw_duration_ms (10s), never full source_duration_ms (3600s)"
+    );
+}
