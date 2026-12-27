@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-27
+
+### Added
+- **Import Audio from URL (`TASK-23`):** download music and sound effects directly into the active project's `audios/` folder from YouTube, YouTube Music, SoundCloud, TikTok, Bandcamp, direct audio links (`.mp3`, `.wav`, `.m4a`, `.mpeg`, `.ogg`, `.opus`, `.flac`, `.aac`), and Spotify track links (resolved via public metadata on YouTube Music), with live progress, cancellation, automatic on-demand `yt-dlp` setup, and automatic insertion into the audio track with waveform extraction.
+- **Audio Import Source Popover:** clicking the music icon in the Edit toolbar now opens a compact floating popover to choose between **Do computador** (local file dialog) and **Por URL**.
+- **Expanded Audio Format Support:** added `.mpeg`, `.mpga`, `.opus`, `.oga`, `.wma`, `.weba`, `.amr`, and `.aiff`/`.aif` (including WhatsApp and mobile audio files) to the local file picker, OS drag-and-drop timeline import, and direct URL import.
+
 ## [0.2.8] - 2026-12-27
 
 ### Added
@@ -119,7 +126,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Magnetic timeline (`RF01`) with progressive video filmstrips, audio waveforms, drag-and-drop reordering, edge trimming, interactive Text/Image/PiP overlays (`RF05`–`RF07`), batch clip editing (`RF04`), and synchronized live voiceover (`RF08`, `RF10`).
 - Signed GitHub Releases self-updater verified with Ed25519 signatures and SHA-256 checksums (`TASK-21`).
 
-[Unreleased]: https://github.com/luishperna/nitiscut/compare/v0.2.8...HEAD
+[Unreleased]: https://github.com/luishperna/nitiscut/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/luishperna/nitiscut/compare/v0.2.8...v0.3.0
 [0.2.8]: https://github.com/luishperna/nitiscut/compare/v0.2.7...v0.2.8
 [0.2.7]: https://github.com/luishperna/nitiscut/compare/v0.2.6...v0.2.7
 [0.2.6]: https://github.com/luishperna/nitiscut/compare/v0.2.5...v0.2.6
