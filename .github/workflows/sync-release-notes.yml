@@ -1,0 +1,44 @@
+name: Sync GitHub Release Notes
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Specific release tag to update (leave empty to sync all published releases)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  sync-notes:
+    name: Update Release Descriptions from CHANGELOG.md
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Sync release notes without modifying assets or signatures
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_TAG: ${{ inputs.tag }}
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          if (-not [string]::IsNullOrWhiteSpace($env:TARGET_TAG)) {
+            $tags = @($env:TARGET_TAG.Trim())
+          } else {
+            $tags = @(gh release list --limit 100 --json tagName --jq '.[].tagName')
+          }
+
+          foreach ($tag in $tags) {
+            if ([string]::IsNullOrWhiteSpace($tag)) { continue }
+            $outFile = Join-Path $env:RUNNER_TEMP "release_notes_$tag.md"
+            ./scripts/extract-release-notes.ps1 -Version $tag -OutBody $outFile
+            Write-Host "==> Updating release notes for $tag..."
+            gh release edit $tag --notes-file $outFile
+          }
