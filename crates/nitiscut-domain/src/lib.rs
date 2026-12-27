@@ -32,8 +32,9 @@ pub use ports::{
 };
 pub use project::{sanitize_folder_name, ProjectSummary, ProjectWorkspace};
 pub use timeline::{
-    AudioClip, AudioClipId, AudioTrack, ClipId, ClipPlacement, LayerId, MagneticTrack,
-    OverlayContent, OverlayId, OverlayItem, OverlayLayer, OverlayPosition, Timeline, VideoClip,
+    snap_position_ms, snap_range_ms, AudioClip, AudioClipId, AudioTrack, ClipId, ClipPlacement,
+    LayerId, MagneticTrack, OverlayContent, OverlayId, OverlayItem, OverlayLayer, OverlayPosition,
+    Timeline, VideoClip,
 };
 pub use updater::{
     evaluate_manifest, is_newer_version, normalize_sha256_hex, parse_semver,

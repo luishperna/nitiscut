@@ -909,6 +909,26 @@ impl AudioClip {
         self.duration_ms = next;
     }
 
+    /// Trims or extends the left edge of this audio clip toward an absolute timeline timestamp
+    /// (`target_start_ms`), keeping its right edge (`end_ms`) fixed and clamping safely.
+    pub fn trim_start_to(&mut self, target_start_ms: u64) {
+        let delta_ms = if target_start_ms >= self.start_ms {
+            (target_start_ms - self.start_ms).min(i64::MAX as u64) as i64
+        } else {
+            -((self.start_ms - target_start_ms).min(i64::MAX as u64) as i64)
+        };
+        self.trim_start_by_delta(delta_ms);
+    }
+
+    /// Trims or extends the right edge of this audio clip to an absolute timeline timestamp
+    /// (`target_end_ms`), preserving at least `250 ms` of clip duration.
+    pub fn trim_end_to(&mut self, target_end_ms: u64) {
+        const MIN_AUDIO_MS: u64 = 250;
+        self.duration_ms = target_end_ms
+            .saturating_sub(self.start_ms)
+            .max(MIN_AUDIO_MS);
+    }
+
     /// Splits this audio clip at a timeline timestamp `split_ms` into two contiguous clips,
     /// preserving the exact source audio offset for the right-hand half.
     pub fn split_at(&self, split_ms: u64) -> Result<(Self, Self), DomainError> {
@@ -1199,6 +1219,51 @@ impl Timeline {
         Self::ruler_scale_for_duration(self.total_duration_ms())
     }
 
+    /// Collects sorted, deduplicated magnetic snap target timestamps (in ms) across the timeline:
+    /// `0`, every base video clip start/end (including the exact end of the video), visible
+    /// overlay boundaries, other audio clip boundaries, and optionally the active playhead.
+    #[must_use]
+    pub fn snap_targets_ms(
+        &self,
+        exclude_audio: Option<AudioClipId>,
+        include_playhead_ms: Option<u64>,
+    ) -> Vec<u64> {
+        let mut points =
+            Vec::with_capacity(2 + self.base_track.len() * 2 + self.audio_track.clips().len() * 2);
+        points.push(0);
+
+        for placement in self.base_track.placements() {
+            points.push(placement.start_ms);
+            points.push(placement.end_ms);
+        }
+
+        for layer in &self.overlay_layers {
+            if !layer.visible {
+                continue;
+            }
+            for item in layer.items() {
+                points.push(item.start_ms);
+                points.push(item.end_ms());
+            }
+        }
+
+        for clip in self.audio_track.clips() {
+            if Some(clip.id) == exclude_audio {
+                continue;
+            }
+            points.push(clip.start_ms);
+            points.push(clip.end_ms());
+        }
+
+        if let Some(ph) = include_playhead_ms {
+            points.push(ph);
+        }
+
+        points.sort_unstable();
+        points.dedup();
+        points
+    }
+
     /// Pure helper computing `(display_duration_ms, tick_step_ms)` for any duration in milliseconds.
     #[must_use]
     pub fn ruler_scale_for_duration(total_ms: u64) -> (u64, u64) {
@@ -1277,5 +1342,112 @@ impl Timeline {
         }
         self.overlay_layers.retain(|l| !l.items.is_empty());
         self.audio_track.clips.retain(|c| c.source_path.is_file());
+    }
+}
+
+/// Returns the closest snap target in `targets` within `threshold_ms` of `raw_ms`.
+#[must_use]
+pub fn snap_position_ms(raw_ms: u64, targets: &[u64], threshold_ms: u64) -> Option<u64> {
+    if threshold_ms == 0 || targets.is_empty() {
+        return None;
+    }
+    targets
+        .iter()
+        .copied()
+        .filter_map(|t| {
+            let dist = raw_ms.abs_diff(t);
+            (dist <= threshold_ms).then_some((dist, t))
+        })
+        .min_by_key(|&(dist, t)| (dist, t))
+        .map(|(_, t)| t)
+}
+
+/// Snaps a moving clip interval `[raw_start_ms, raw_start_ms + duration_ms]` to `targets`
+/// by checking both its left edge (`start`) and right edge (`end`).
+///
+/// Returns `Some((snapped_start_ms, guide_ms))` where `guide_ms` is the exact target edge
+/// that engaged the magnetic snap.
+#[must_use]
+pub fn snap_range_ms(
+    raw_start_ms: u64,
+    duration_ms: u64,
+    targets: &[u64],
+    threshold_ms: u64,
+) -> Option<(u64, u64)> {
+    if threshold_ms == 0 || targets.is_empty() {
+        return None;
+    }
+    let raw_end_ms = raw_start_ms.saturating_add(duration_ms);
+
+    let left_snap = snap_position_ms(raw_start_ms, targets, threshold_ms)
+        .map(|t| (raw_start_ms.abs_diff(t), t, t));
+
+    let right_snap = snap_position_ms(raw_end_ms, targets, threshold_ms).and_then(|t| {
+        let start = t.checked_sub(duration_ms)?;
+        Some((raw_end_ms.abs_diff(t), start, t))
+    });
+
+    match (left_snap, right_snap) {
+        (Some(l), Some(r)) => {
+            if l.0 <= r.0 {
+                Some((l.1, l.2))
+            } else {
+                Some((r.1, r.2))
+            }
+        }
+        (Some(l), None) => Some((l.1, l.2)),
+        (None, Some(r)) => Some((r.1, r.2)),
+        (None, None) => None,
+    }
+}
+
+#[cfg(test)]
+mod snap_tests {
+    use super::*;
+
+    #[test]
+    fn snaps_position_to_closest_target_within_threshold() {
+        let targets = [0, 5_000, 12_500, 30_000];
+        assert_eq!(snap_position_ms(29_750, &targets, 400), Some(30_000));
+        assert_eq!(snap_position_ms(5_180, &targets, 400), Some(5_000));
+        assert_eq!(snap_position_ms(8_000, &targets, 400), None);
+    }
+
+    #[test]
+    fn snaps_moving_audio_range_on_both_left_and_right_edges() {
+        let targets = [0, 10_000, 30_000];
+        // Left edge near 10s
+        assert_eq!(
+            snap_range_ms(9_820, 8_000, &targets, 300),
+            Some((10_000, 10_000))
+        );
+        // Right edge near 30s (raw_start = 21_900, raw_end = 29_900 -> start = 22_000, guide = 30_000)
+        assert_eq!(
+            snap_range_ms(21_900, 8_000, &targets, 300),
+            Some((22_000, 30_000))
+        );
+    }
+
+    #[test]
+    fn absolute_audio_trim_clamps_without_oscillating() {
+        let mut clip = AudioClip::new(PathBuf::from("song.mp3"), 2_000, 10_000, false).unwrap();
+        clip.trim_start_to(5_000);
+        assert_eq!(clip.start_ms, 5_000);
+        assert_eq!(clip.source_start_ms, 3_000);
+        assert_eq!(clip.end_ms(), 12_000);
+
+        // Trimming to the same position again is idempotent
+        clip.trim_start_to(5_000);
+        assert_eq!(clip.start_ms, 5_000);
+        assert_eq!(clip.end_ms(), 12_000);
+
+        clip.trim_end_to(9_000);
+        assert_eq!(clip.start_ms, 5_000);
+        assert_eq!(clip.duration_ms, 4_000);
+        assert_eq!(clip.end_ms(), 9_000);
+
+        // Cannot shrink below 250ms
+        clip.trim_end_to(5_050);
+        assert_eq!(clip.duration_ms, 250);
     }
 }
