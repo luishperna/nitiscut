@@ -22,8 +22,9 @@ $CargoTomlPath = Join-Path $RepoRoot "Cargo.toml"
 $AppSlintPath = Join-Path $RepoRoot "ui\app.slint"
 $IssPath = Join-Path $RepoRoot "packaging\windows\nitis-cut.iss"
 
-# 1. Read current workspace version from Cargo.toml
-$cargoContent = Get-Content $CargoTomlPath -Raw
+# 1. Read current workspace version from Cargo.toml (UTF-8 explicit for Windows PowerShell 5.1 safety)
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+$cargoContent = [System.IO.File]::ReadAllText($CargoTomlPath, $utf8NoBom)
 if ($cargoContent -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
     throw "Could not find workspace version in Cargo.toml"
 }
@@ -64,12 +65,12 @@ function Update-FilePattern {
         [string]$Pattern,
         [string]$Replacement
     )
-    $raw = Get-Content $Path -Raw
+    $raw = [System.IO.File]::ReadAllText($Path, $utf8NoBom)
     $updated = [regex]::Replace($raw, $Pattern, $Replacement, 1)
     if ($updated -eq $raw) {
         throw "Failed to update version in $Path (pattern not matched)."
     }
-    [System.IO.File]::WriteAllText($Path, $updated, [System.Text.UTF8Encoding]::new($false))
+    [System.IO.File]::WriteAllText($Path, $updated, $utf8NoBom)
     Write-Host "    Updated $(Resolve-Path -Relative $Path)" -ForegroundColor Green
 }
 
@@ -91,9 +92,12 @@ try {
         -Pattern '(?m)^(  #define MyAppVersion ")[^"]+(")' `
         -Replacement "`${1}$newVersion`${2}"
 
-    # 4. Sync Cargo.lock
+    # 4. Sync Cargo.lock (omit --no-deps so Cargo actually refreshes workspace member versions in Cargo.lock)
     Write-Host "==> Syncing Cargo.lock..." -ForegroundColor Cyan
-    cargo metadata --format-version 1 --no-deps | Out-Null
+    cargo metadata --format-version 1 --offline | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        cargo metadata --format-version 1 | Out-Null
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "cargo metadata failed while syncing Cargo.lock"
     }
